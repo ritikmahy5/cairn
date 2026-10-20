@@ -20,7 +20,9 @@ import (
 
 var (
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	runIDPattern  = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{7}-(\d+)(-\d+)?$`)
+	// The configuration tag at the end is absent from ids written before it
+	// existed.
+	runIDPattern = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{7}-(\d+)(-\d+)?(-[0-9a-f]{6})?$`)
 )
 
 // ValidateDir checks that dir is a complete run directory: every required
@@ -86,6 +88,9 @@ func ValidateDir(dir string) error {
 	cfg, err := config.Parse(resolved)
 	if err != nil {
 		return fmt.Errorf("config.resolved.yaml: %w", err)
+	}
+	if match != nil && match[3] != "" && match[3][1:] != ConfigTag(resolved) {
+		fail("manifest: run_id ends in config tag %s, but config.resolved.yaml has tag %s", match[3][1:], ConfigTag(resolved))
 	}
 	if cfg.Experiment != m.Experiment || string(cfg.Mode) != m.Mode || cfg.Seed != m.Seed || len(cfg.Sweep) > 0 {
 		fail("config.resolved.yaml: experiment, mode or seed differ from the manifest, or it still has a sweep")

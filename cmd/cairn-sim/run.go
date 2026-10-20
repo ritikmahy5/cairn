@@ -117,16 +117,17 @@ func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes strin
 		defer func() { _ = f.Close() }()
 		workload.SHA256, trace = sum, f
 	}
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		return "", "", err
+	}
 	run, err := results.Create(root, results.Manifest{
-		RunID: results.RunID(started, build.Commit, cfg.Seed) + suffix, Experiment: cfg.Experiment, Mode: string(cfg.Mode),
+		RunID:      results.RunID(started, build.Commit, cfg.Seed) + suffix + "-" + results.ConfigTag(resolved),
+		Experiment: cfg.Experiment, Mode: string(cfg.Mode),
 		Seed: cfg.Seed, GitCommit: build.Commit, GitDirty: build.Dirty, GoVersion: build.GoVersion,
 		Host: results.LocalHost(), StartedAt: started.UTC().Format(time.RFC3339), Workload: workload,
 		CostModelProvenance: cfg.Fleet.CostModel.Provenance, Notes: notes,
 	})
-	if err != nil {
-		return "", "", err
-	}
-	resolved, err := cfg.Marshal()
 	if err != nil {
 		return "", "", err
 	}
