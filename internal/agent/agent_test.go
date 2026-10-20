@@ -1,0 +1,268 @@
+package agent
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+var ns = keys.Namespace{ModelID: "sim-8b", ModelRevision: "v0", KVLayout: "bf16", BlockSize: 4}
+
+func testConfig() Config {
+	return Config{
+		Worker: 7, WorkerEpoch: 1, Namespace: ns, SegmentLen: 2, MapEpoch: 1,
+		Shards:   []Shard{{ID: 0, Replicas: []sm.NodeID{"r0", "r1"}}},
+		Routers:  []sm.NodeID{"router"},
+		MaxBatch: 3, BatchDelay: 5 * time.Millisecond, ReplayBuffer: 8, RetransmitAfter: 20 * time.Millisecond,
+	}
+}
+
+const ms = sm.Time(time.Millisecond)
+
+func tokens(start, n int) []uint32 {
+	t := make([]uint32, n)
+	for i := range t {
+		t[i] = uint32(start + i)
+	}
+	return t
+}
+
+func stored(hashes []uint64, parent uint64, hasParent bool, toks []uint32) EngineEvent {
+	return EngineEvent{Kind: BlocksStored, BlockHashes: hashes, ParentHash: parent, HasParent: hasParent, TokenIDs: toks, BlockSize: 4}
+}
+
+// batches returns the batches in out, failing unless each was sent to every
+// replica.
+func batches(t *testing.T, out []sm.Envelope) []*sm.MutationBatch {
+	t.Helper()
+	var bs []*sm.MutationBatch
+	for i := 0; i < len(out); i += 2 {
+		if i+1 >= len(out) || out[i].To != "r0" || out[i+1].To != "r1" || out[i].Msg != out[i+1].Msg {
+			t.Fatalf("batch not sent to both replicas: %+v", out)
+		}
+		bs = append(bs, out[i].Msg.(*sm.MutationBatch))
+	}
+	return bs
+}
+
+func TestCanonicalKeysAreDerivedFromTokensAcrossEvents(t *testing.T) {
+	cfg := testConfig()
+	cfg.BatchDelay = 0 // every mutation flushes, which makes the stream easy to read
+	a := New(cfg)
+	toks := tokens(100, 16) // four blocks
+	want := keys.DeriveChain(ns.ID(), 4, toks)
+
+	// The engine reports the first two blocks, then the next two with the
+	// second block's engine hash as parent. Engine hashes are arbitrary.
+	out := a.OnEngineEvent(0, stored([]uint64{901, 902}, 0, false, toks[:8]))
+	out = append(out, a.OnEngineEvent(1, stored([]uint64{903, 904}, 902, true, toks[8:]))...)
+	var got []keys.BlockKey
+	var depths []uint32
+	for _, b := range batches(t, out) {
+		for _, m := range b.Mutations {
+			if m.Op != sm.OpPut || m.Namespace != ns.ID() {
+				t.Fatalf("mutation %+v", m)
+			}
+			got, depths = append(got, m.Key), append(depths, m.Depth)
+		}
+	}
+	if !slices.Equal(got, want) || !slices.Equal(depths, []uint32{0, 1, 2, 3}) {
+		t.Fatalf("keys %v depths %v, want %v and 0..3", got, depths, want)
+	}
+	// Segments of two blocks: blocks 0-1 start at key 0, blocks 2-3 at key 2.
+	for h, head := range map[uint64]keys.BlockKey{901: want[0], 902: want[0], 903: want[2], 904: want[2]} {
+		if a.blocks[h].head != head {
+			t.Errorf("block %d has segment head %s, want %s", h, a.blocks[h].head, head)
+		}
+	}
+	if len(a.Resident()) != 4 {
+		t.Fatalf("resident %d, want 4", len(a.Resident()))
+	}
+}
+
+func TestEventsThatCannotBeCanonicalizedAreCounted(t *testing.T) {
+	a := New(testConfig())
+	if out := a.OnEngineEvent(0, stored([]uint64{1}, 555, true, tokens(0, 4))); out != nil || a.Stats().UnknownParent != 1 {
+		t.Fatalf("unknown parent: out %v stats %+v", out, a.Stats())
+	}
+	if out := a.OnEngineEvent(0, stored([]uint64{1, 2}, 0, false, tokens(0, 4))); out != nil || a.Stats().InvalidEvents != 1 {
+		t.Fatalf("short tokens: out %v stats %+v", out, a.Stats())
+	}
+	a.OnEngineEvent(0, EngineEvent{Kind: BlocksRemoved, BlockHashes: []uint64{42}})
+	if a.Stats().UnknownBlock != 1 || len(a.Resident()) != 0 {
+		t.Fatalf("unknown removal: stats %+v", a.Stats())
+	}
+}
+
+func TestMutationsAreBatchedBySizeAndDelay(t *testing.T) {
+	a := New(testConfig()) // max 3, delay 5 ms
+	if out := a.OnEngineEvent(0, stored([]uint64{1, 2}, 0, false, tokens(0, 8))); out != nil {
+		t.Fatalf("flushed early: %+v", out)
+	}
+	if next, ok := a.NextTick(); !ok || next != 5*ms {
+		t.Fatalf("NextTick %v %v, want 5ms", next, ok)
+	}
+	b := batches(t, a.Tick(5*ms))
+	if len(b) != 1 || b[0].FirstSeq != 1 || len(b[0].Mutations) != 2 {
+		t.Fatalf("delay flush %+v", b)
+	}
+	// Three more mutations fill a batch at once.
+	b = batches(t, a.OnEngineEvent(6*ms, stored([]uint64{3, 4, 5}, 2, true, tokens(8, 12))))
+	if len(b) != 1 || b[0].FirstSeq != 3 || len(b[0].Mutations) != 3 {
+		t.Fatalf("size flush %+v", b)
+	}
+	versions := []uint64{}
+	for _, m := range b[0].Mutations {
+		versions = append(versions, m.OpVersion)
+	}
+	if !slices.Equal(versions, []uint64{3, 4, 5}) {
+		t.Fatalf("op versions %v", versions)
+	}
+	// Removing a block produces a delete with the next op version.
+	a.OnEngineEvent(7*ms, EngineEvent{Kind: BlocksRemoved, BlockHashes: []uint64{5}})
+	b = batches(t, a.Tick(12*ms))
+	if m := b[0].Mutations[0]; m.Op != sm.OpDel || m.OpVersion != 6 || b[0].FirstSeq != 6 {
+		t.Fatalf("delete %+v in batch %+v", m, b[0])
+	}
+}
+
+func ack(shard uint32, watermark uint64) *sm.Ack {
+	return &sm.Ack{Stream: sm.StreamID{Worker: 7, WorkerEpoch: 1, Shard: shard, MapEpoch: 1}, Watermark: watermark}
+}
+
+func TestReplayBufferKeepsBatchesUntilEveryReplicaAcks(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch = 1
+	a := New(cfg)
+	for i := range uint64(3) {
+		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
+	}
+	st := a.streams[0]
+	a.Handle(1, "r0", ack(0, 3))
+	if len(st.buffer) != 3 {
+		t.Fatalf("trimmed before r1 acked: %d left", len(st.buffer))
+	}
+	a.Handle(1, "r1", ack(0, 2))
+	if len(st.buffer) != 1 || st.buffer[0].FirstSeq != 3 {
+		t.Fatalf("after both acks: %d left", len(st.buffer))
+	}
+}
+
+func TestGapsAreReplayedAndSilenceIsRetransmitted(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch = 1
+	a := New(cfg)
+	for i := range uint64(4) {
+		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
+	}
+	// r0 lost batch 2: it asks for a replay from 2 and gets 2, 3 and 4.
+	replay := &sm.Ack{Stream: ack(0, 1).Stream, Watermark: 1, NeedsReplay: true, ReplayFrom: 2}
+	out := a.Handle(1*ms, "r0", replay)
+	var seqs []uint64
+	for _, e := range out {
+		if e.To != "r0" {
+			t.Fatalf("replay sent to %s", e.To)
+		}
+		seqs = append(seqs, e.Msg.(*sm.MutationBatch).FirstSeq)
+	}
+	if !slices.Equal(seqs, []uint64{2, 3, 4}) {
+		t.Fatalf("replayed %v, want 2 3 4", seqs)
+	}
+	// r1 never acknowledged: after RetransmitAfter it gets everything again.
+	if next, ok := a.NextTick(); !ok || next != 20*ms {
+		t.Fatalf("NextTick %v %v, want 20ms", next, ok)
+	}
+	out = a.Tick(20 * ms)
+	var toR1 int
+	for _, e := range out {
+		if e.To == "r1" {
+			toR1++
+		}
+	}
+	if toR1 != 4 || a.Stats().Retransmits != 4 {
+		t.Fatalf("retransmitted %d to r1, stats %+v", toR1, a.Stats())
+	}
+	// Once everyone has acknowledged, nothing is pending.
+	a.Handle(21*ms, "r0", ack(0, 4))
+	a.Handle(21*ms, "r1", ack(0, 4))
+	if _, ok := a.NextTick(); ok || len(a.streams[0].buffer) != 0 {
+		t.Fatal("work remains after full acknowledgement")
+	}
+}
+
+func TestAcksFromOtherIncarnationsAreIgnored(t *testing.T) {
+	a := New(testConfig())
+	old := &sm.Ack{Stream: sm.StreamID{Worker: 7, WorkerEpoch: 0, Shard: 0, MapEpoch: 1}, Watermark: 99}
+	if out := a.Handle(0, "r0", old); out != nil || a.Stats().StaleAcks != 1 || a.streams[0].replicas["r0"].acked != 0 {
+		t.Fatalf("stale ack applied: stats %+v", a.Stats())
+	}
+	if out := a.Handle(0, "stranger", ack(0, 1)); out != nil || a.Stats().StaleAcks != 2 {
+		t.Fatal("ack from an unknown replica applied")
+	}
+}
+
+func TestReplayBufferOverflowIsCounted(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch, cfg.ReplayBuffer = 1, 2
+	a := New(cfg)
+	for i := range uint64(3) {
+		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
+	}
+	if a.Stats().BufferOverflow != 1 || len(a.streams[0].buffer) != 2 {
+		t.Fatalf("stats %+v", a.Stats())
+	}
+	out := a.Handle(0, "r0", &sm.Ack{Stream: ack(0, 0).Stream, NeedsReplay: true, ReplayFrom: 1})
+	if a.Stats().ReplayOutOfRange != 1 || len(out) != 2 {
+		t.Fatalf("out-of-range replay: %d resent, stats %+v", len(out), a.Stats())
+	}
+}
+
+func TestClearingTheCacheDeletesEverything(t *testing.T) {
+	cfg := testConfig()
+	cfg.BatchDelay = 0
+	a := New(cfg)
+	a.OnEngineEvent(0, stored([]uint64{1, 2}, 0, false, tokens(0, 8)))
+	out := a.OnEngineEvent(1, EngineEvent{Kind: AllCleared})
+	dels := 0
+	for _, b := range batches(t, out) {
+		for _, m := range b.Mutations {
+			if m.Op == sm.OpDel {
+				dels++
+			}
+		}
+	}
+	if dels != 2 || len(a.Resident()) != 0 {
+		t.Fatalf("%d deletes, %d resident", dels, len(a.Resident()))
+	}
+}
+
+func TestLoadSamplesGoToEveryRouter(t *testing.T) {
+	a := New(testConfig())
+	out := a.ReportLoad(3*ms, Load{QueuedTokens: 1200, Running: 2, Queued: 1, Used: 50})
+	if len(out) != 1 || out[0].To != "router" {
+		t.Fatalf("%+v", out)
+	}
+	s := out[0].Msg.(*sm.LoadSample)
+	if s.Worker != 7 || s.At != 3*ms || s.QueuedTokens != 1200 || s.Running != 2 || s.KVUsedBlocks != 50 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestConfigValidation(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"segment": func(c *Config) { c.SegmentLen = 0 },
+		"shards":  func(c *Config) { c.Shards = nil },
+		"batch":   func(c *Config) { c.MaxBatch = 0 },
+		"replica": func(c *Config) { c.Shards[0].Replicas = nil },
+		"ns":      func(c *Config) { c.Namespace.BlockSize = 0 },
+	} {
+		c := testConfig()
+		mutate(&c)
+		if c.Validate() == nil {
+			t.Errorf("%s: invalid config accepted", name)
+		}
+	}
+}

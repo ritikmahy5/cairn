@@ -1,0 +1,412 @@
+// Package agent implements the agent that runs next to each serving worker.
+//
+// The agent consumes the worker's cache events, turns the engine's block
+// hashes into canonical block keys (derived from token IDs, so they do not
+// depend on the engine's hashing), keeps the worker's resident set, and
+// ships the resulting mutations to the index replicas that own them:
+//
+//   - every mutation gets the next op version of this worker incarnation;
+//   - mutations are grouped per owning shard into one stream, numbered
+//     1, 2, 3, ... without gaps, and flushed as a batch when MaxBatch are
+//     waiting or BatchDelay after the first, whichever comes first;
+//   - each batch is sent to every replica of the shard and kept in a bounded
+//     replay buffer until all of them acknowledge it. A replica that
+//     reports a gap gets the missing batches again, and batches that stay
+//     unacknowledged are retransmitted after RetransmitAfter, so even a lost
+//     final batch is recovered.
+//
+// The agent is a sans-I/O state machine: it never reads a clock, starts
+// goroutines or does I/O.
+package agent
+
+import (
+	"encoding/binary"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+// Shard names one index shard and its replicas.
+type Shard struct {
+	ID       uint32
+	Replicas []sm.NodeID
+}
+
+// Config configures an agent.
+type Config struct {
+	Worker      sm.WorkerID
+	WorkerEpoch uint32
+	Namespace   keys.Namespace
+	// SegmentLen is the number of consecutive blocks of a chain that live on
+	// the shard of the segment's first key.
+	SegmentLen int
+	MapEpoch   uint64
+	// Shards are the index shards. Until the consistent-hashing shard map
+	// exists, a segment belongs to Shards[h mod len(Shards)], where h is the
+	// first 8 bytes of its first key.
+	Shards []Shard
+	// Routers receive load samples.
+	Routers []sm.NodeID
+
+	MaxBatch        int
+	BatchDelay      time.Duration
+	ReplayBuffer    int // batches kept per stream for replay
+	RetransmitAfter time.Duration
+}
+
+// Validate reports invalid settings.
+func (c Config) Validate() error {
+	switch {
+	case c.SegmentLen < 1:
+		return fmt.Errorf("agent: segment length must be at least 1, got %d", c.SegmentLen)
+	case len(c.Shards) == 0:
+		return fmt.Errorf("agent: no shards")
+	case c.MaxBatch < 1 || c.BatchDelay < 0 || c.ReplayBuffer < 1 || c.RetransmitAfter <= 0:
+		return fmt.Errorf("agent: max batch %d, batch delay %v, replay buffer %d, retransmit %v out of range",
+			c.MaxBatch, c.BatchDelay, c.ReplayBuffer, c.RetransmitAfter)
+	}
+	for _, s := range c.Shards {
+		if len(s.Replicas) == 0 {
+			return fmt.Errorf("agent: shard %d has no replicas", s.ID)
+		}
+	}
+	return c.Namespace.Validate()
+}
+
+// EventKind is the kind of an engine cache event.
+type EventKind uint8
+
+// Engine event kinds.
+const (
+	BlocksStored  EventKind = iota + 1 // full blocks became cached
+	BlocksRemoved                      // cached blocks were evicted
+	AllCleared                         // the whole cache was dropped
+)
+
+// EngineEvent is one cache event from the serving engine, in the engine's
+// own terms: blocks are named by the engine's hashes.
+type EngineEvent struct {
+	Kind EventKind
+	// BlockHashes are the engine's hashes of the blocks, in chain order for
+	// BlocksStored.
+	BlockHashes []uint64
+	// ParentHash is the engine hash of the block before BlockHashes[0];
+	// HasParent is false when the first block starts a sequence.
+	ParentHash uint64
+	HasParent  bool
+	// TokenIDs are the tokens of the stored blocks, BlockSize per block.
+	TokenIDs  []uint32
+	BlockSize uint32
+	Tier      uint8
+}
+
+type block struct {
+	key   keys.BlockKey
+	depth uint32
+	head  keys.BlockKey // first key of the block's segment
+	tier  uint8
+}
+
+type replicaState struct {
+	acked    uint64  // highest acknowledged sequence number
+	lastSent sm.Time // last send of an unacknowledged batch, or of an ack's progress
+}
+
+type stream struct {
+	shard        Shard
+	nextSeq      uint64
+	pending      []sm.Mutation
+	pendingSince sm.Time
+	buffer       []*sm.MutationBatch // unacknowledged by at least one replica, in order
+	replicas     map[sm.NodeID]*replicaState
+}
+
+// Stats counts what the agent has done.
+type Stats struct {
+	Events, Mutations, Batches, Retransmits, Replays uint64
+	UnknownParent, UnknownBlock, InvalidEvents       uint64
+	ReplayOutOfRange, BufferOverflow, StaleAcks      uint64
+}
+
+// Agent is the agent of one worker incarnation.
+type Agent struct {
+	cfg       Config
+	ns        keys.NamespaceID
+	blocks    map[uint64]block // by engine hash
+	resident  map[keys.BlockKey]uint8
+	opVersion uint64
+	streams   map[uint32]*stream // by shard
+	stats     Stats
+}
+
+// New returns an agent with an empty resident set. It panics on an invalid
+// config, which callers validate first.
+func New(cfg Config) *Agent {
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
+	a := &Agent{
+		cfg: cfg, ns: cfg.Namespace.ID(),
+		blocks: map[uint64]block{}, resident: map[keys.BlockKey]uint8{}, streams: map[uint32]*stream{},
+	}
+	for _, s := range cfg.Shards {
+		st := &stream{shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
+		for _, r := range s.Replicas {
+			st.replicas[r] = &replicaState{}
+		}
+		a.streams[s.ID] = st
+	}
+	return a
+}
+
+// Stats returns the agent's counters.
+func (a *Agent) Stats() Stats { return a.stats }
+
+// Resident returns a copy of the worker's resident set as the agent knows it:
+// canonical key to tier.
+func (a *Agent) Resident() map[keys.BlockKey]uint8 { return maps.Clone(a.resident) }
+
+func (a *Agent) streamID(shard uint32) sm.StreamID {
+	return sm.StreamID{Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, Shard: shard, MapEpoch: a.cfg.MapEpoch}
+}
+
+// shardOf returns the shard that owns the segment starting at head.
+func (a *Agent) shardOf(head keys.BlockKey) uint32 {
+	h := binary.LittleEndian.Uint64(head[:8])
+	return a.cfg.Shards[h%uint64(len(a.cfg.Shards))].ID
+}
+
+// OnEngineEvent processes one cache event and returns the batches to send.
+func (a *Agent) OnEngineEvent(now sm.Time, ev EngineEvent) []sm.Envelope {
+	a.stats.Events++
+	var out []sm.Envelope
+	switch ev.Kind {
+	case BlocksStored:
+		out = a.stored(now, ev)
+	case BlocksRemoved:
+		for _, h := range ev.BlockHashes {
+			b, ok := a.blocks[h]
+			if !ok {
+				a.stats.UnknownBlock++
+				continue
+			}
+			delete(a.blocks, h)
+			delete(a.resident, b.key)
+			out = append(out, a.add(now, b, sm.OpDel)...)
+		}
+	case AllCleared:
+		hashes := slices.Sorted(maps.Keys(a.blocks))
+		for _, h := range hashes {
+			b := a.blocks[h]
+			delete(a.blocks, h)
+			delete(a.resident, b.key)
+			out = append(out, a.add(now, b, sm.OpDel)...)
+		}
+	default:
+		a.stats.InvalidEvents++
+	}
+	return out
+}
+
+func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
+	bs := int(ev.BlockSize)
+	if ev.BlockSize != a.cfg.Namespace.BlockSize || len(ev.TokenIDs) != bs*len(ev.BlockHashes) {
+		a.stats.InvalidEvents++
+		return nil
+	}
+	var parent block
+	if ev.HasParent {
+		p, ok := a.blocks[ev.ParentHash]
+		if !ok {
+			// Without the parent's canonical key the chain cannot be
+			// continued; the blocks are not indexed.
+			a.stats.UnknownParent++
+			return nil
+		}
+		parent = p
+	}
+	var out []sm.Envelope
+	for i, h := range ev.BlockHashes {
+		b := block{tier: ev.Tier}
+		b.key = keys.DeriveKey(a.ns, parent.key, ev.TokenIDs[i*bs:(i+1)*bs], nil)
+		if ev.HasParent || i > 0 {
+			b.depth = parent.depth + 1
+		}
+		b.head = parent.head
+		if int(b.depth)%a.cfg.SegmentLen == 0 {
+			b.head = b.key
+		}
+		a.blocks[h] = b
+		if tier, ok := a.resident[b.key]; !ok || tier != b.tier {
+			a.resident[b.key] = b.tier
+			out = append(out, a.add(now, b, sm.OpPut)...)
+		}
+		parent = b
+	}
+	return out
+}
+
+// add queues one mutation for its shard and flushes the shard's batch if it
+// is full.
+func (a *Agent) add(now sm.Time, b block, op sm.Op) []sm.Envelope {
+	a.opVersion++
+	a.stats.Mutations++
+	st := a.streams[a.shardOf(b.head)]
+	if len(st.pending) == 0 {
+		st.pendingSince = now
+	}
+	st.pending = append(st.pending, sm.Mutation{
+		Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: op, Tier: b.tier,
+	})
+	if len(st.pending) >= a.cfg.MaxBatch || a.cfg.BatchDelay == 0 {
+		return a.flush(now, st)
+	}
+	return nil
+}
+
+func (a *Agent) flush(now sm.Time, st *stream) []sm.Envelope {
+	b := &sm.MutationBatch{Stream: a.streamID(st.shard.ID), FirstSeq: st.nextSeq, Mutations: st.pending}
+	st.nextSeq += uint64(len(st.pending))
+	st.pending = nil
+	a.stats.Batches++
+	st.buffer = append(st.buffer, b)
+	if len(st.buffer) > a.cfg.ReplayBuffer {
+		// A replica that still needs the oldest batch must recover by other
+		// means (digest comparison and snapshots).
+		st.buffer = slices.Delete(st.buffer, 0, 1)
+		a.stats.BufferOverflow++
+	}
+	out := make([]sm.Envelope, 0, len(st.shard.Replicas))
+	for _, r := range st.shard.Replicas {
+		rs := st.replicas[r]
+		if rs.acked == b.FirstSeq-1 {
+			rs.lastSent = now // the replica was fully caught up: restart its timer
+		}
+		out = append(out, sm.Envelope{To: r, Msg: b})
+	}
+	return out
+}
+
+// Handle processes a message from a replica.
+func (a *Agent) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+	ack, ok := m.(*sm.Ack)
+	if !ok {
+		panic(fmt.Sprintf("agent: cannot handle %T", m))
+	}
+	st := a.streams[ack.Stream.Shard]
+	if st == nil || ack.Stream != a.streamID(ack.Stream.Shard) {
+		a.stats.StaleAcks++ // another incarnation's or another shard map's stream
+		return nil
+	}
+	rs := st.replicas[from]
+	if rs == nil {
+		a.stats.StaleAcks++
+		return nil
+	}
+	if ack.Watermark > rs.acked {
+		rs.acked = ack.Watermark
+		rs.lastSent = now
+		a.trim(st)
+	}
+	if !ack.NeedsReplay {
+		return nil
+	}
+	a.stats.Replays++
+	if len(st.buffer) > 0 && ack.ReplayFrom < st.buffer[0].FirstSeq {
+		a.stats.ReplayOutOfRange++
+	}
+	rs.lastSent = now
+	return a.resend(st, from, ack.ReplayFrom)
+}
+
+// trim drops buffered batches every replica has acknowledged.
+func (a *Agent) trim(st *stream) {
+	low := st.nextSeq - 1
+	for _, rs := range st.replicas {
+		low = min(low, rs.acked)
+	}
+	n := 0
+	for n < len(st.buffer) && st.buffer[n].FirstSeq+uint64(len(st.buffer[n].Mutations))-1 <= low {
+		n++
+	}
+	st.buffer = slices.Delete(st.buffer, 0, n)
+}
+
+// resend returns the buffered batches that contain sequence numbers from
+// onwards, addressed to one replica.
+func (a *Agent) resend(st *stream, to sm.NodeID, from uint64) []sm.Envelope {
+	var out []sm.Envelope
+	for _, b := range st.buffer {
+		if b.FirstSeq+uint64(len(b.Mutations))-1 >= from {
+			out = append(out, sm.Envelope{To: to, Msg: b})
+		}
+	}
+	return out
+}
+
+// Tick flushes batches whose delay has passed and retransmits batches that
+// a replica has not acknowledged in time.
+func (a *Agent) Tick(now sm.Time) []sm.Envelope {
+	var out []sm.Envelope
+	for _, id := range slices.Sorted(maps.Keys(a.streams)) {
+		st := a.streams[id]
+		if len(st.pending) > 0 && now.Sub(st.pendingSince) >= a.cfg.BatchDelay {
+			out = append(out, a.flush(now, st)...)
+		}
+		for _, r := range st.shard.Replicas {
+			rs := st.replicas[r]
+			if rs.acked < st.nextSeq-1 && now.Sub(rs.lastSent) >= a.cfg.RetransmitAfter {
+				resent := a.resend(st, r, rs.acked+1)
+				a.stats.Retransmits += uint64(len(resent))
+				rs.lastSent = now
+				out = append(out, resent...)
+			}
+		}
+	}
+	return out
+}
+
+// NextTick returns when Tick next has work to do.
+func (a *Agent) NextTick() (sm.Time, bool) {
+	var next sm.Time
+	ok := false
+	consider := func(t sm.Time) {
+		if !ok || t < next {
+			next, ok = t, true
+		}
+	}
+	for _, st := range a.streams {
+		if len(st.pending) > 0 {
+			consider(st.pendingSince.Add(a.cfg.BatchDelay))
+		}
+		for _, rs := range st.replicas {
+			if rs.acked < st.nextSeq-1 {
+				consider(rs.lastSent.Add(a.cfg.RetransmitAfter))
+			}
+		}
+	}
+	return next, ok
+}
+
+// Load is a worker's current load.
+type Load struct {
+	QueuedTokens          int64
+	Running, Queued, Used int32
+}
+
+// ReportLoad returns a load sample for every router. The driver calls it
+// at the configured sample interval.
+func (a *Agent) ReportLoad(now sm.Time, l Load) []sm.Envelope {
+	out := make([]sm.Envelope, 0, len(a.cfg.Routers))
+	for _, r := range a.cfg.Routers {
+		out = append(out, sm.Envelope{To: r, Msg: &sm.LoadSample{
+			Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, At: now,
+			QueuedTokens: l.QueuedTokens, Running: l.Running, Queued: l.Queued, KVUsedBlocks: l.Used,
+		}})
+	}
+	return out
+}
