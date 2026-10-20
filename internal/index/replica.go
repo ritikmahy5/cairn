@@ -92,6 +92,11 @@ type stream struct {
 	asked     bool
 }
 
+type forgotten struct {
+	epoch   uint32
+	version [digest.Buckets]uint64
+}
+
 type tombstone struct {
 	expires   sm.Time
 	key       keys.BlockKey
@@ -111,6 +116,10 @@ type Stats struct {
 	// Anti-entropy: offers received, offers that matched, snapshots
 	// requested and applied, and the mismatched buckets they covered.
 	DigestOffers, DigestMatches, SnapshotRequests, Snapshots, SnapshotBuckets uint64
+	// BehindForgotten counts mutations ignored because they are older than
+	// a delete in their digest bucket whose tombstone has been collected:
+	// applied, they might undo it.
+	BehindForgotten uint64
 }
 
 // Plus returns the field-by-field sum of s and o.
@@ -124,7 +133,7 @@ func (s Stats) Plus(o Stats) Stats {
 		Lookups: s.Lookups + o.Lookups, OutOfOrder: s.OutOfOrder + o.OutOfOrder,
 		DigestOffers: s.DigestOffers + o.DigestOffers, DigestMatches: s.DigestMatches + o.DigestMatches,
 		SnapshotRequests: s.SnapshotRequests + o.SnapshotRequests, Snapshots: s.Snapshots + o.Snapshots,
-		SnapshotBuckets: s.SnapshotBuckets + o.SnapshotBuckets,
+		SnapshotBuckets: s.SnapshotBuckets + o.SnapshotBuckets, BehindForgotten: s.BehindForgotten + o.BehindForgotten,
 	}
 }
 
@@ -141,6 +150,10 @@ type Replica struct {
 	// current incarnation since it last saw a mismatch; cold until warm.
 	synced map[sm.WorkerID]bool
 	cold   bool
+	// forgotten[w] holds, per digest bucket, the newest op version of worker
+	// w whose tombstone has been collected: an older mutation of a key with
+	// no entry may be one that delete (or a snapshot) already superseded.
+	forgotten map[sm.WorkerID]*forgotten
 	// warmFromPassed is set once a tick has run at or after WarmFrom; from
 	// then on offers and snapshots alone can make the replica warm.
 	warmFromPassed bool
@@ -159,6 +172,7 @@ func NewReplica(cfg Config) *Replica {
 		digests:     map[sm.WorkerID]*digest.Digest{},
 		streams:     map[sm.StreamID]*stream{},
 		synced:      map[sm.WorkerID]bool{},
+		forgotten:   map[sm.WorkerID]*forgotten{},
 		cold:        cfg.Cold,
 	}
 }
@@ -321,6 +335,15 @@ func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
 func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mutation) {
 	if m.Op != sm.OpPut && m.Op != sm.OpDel {
 		r.stats.InvalidMutations++
+		return
+	}
+	if f := r.forgotten[worker]; f != nil && f.epoch == epoch && m.OpVersion < f.version[digest.Bucket(m.Key)] &&
+		!r.hasEntry(m.Key, worker, epoch) {
+		// Last-writer-wins cannot judge a key whose newer entry has been
+		// forgotten: a delayed snapshot, or a batch the snapshot already
+		// reflects, would bring back a deleted key. Leave it out; if the
+		// key is live, the next digest offer finds it missing.
+		r.stats.BehindForgotten++
 		return
 	}
 	live := m.Op == sm.OpPut
@@ -503,6 +526,14 @@ func (r *Replica) collect(t *tombstone) {
 	for i := range es {
 		e := &es[i]
 		if e.worker == t.worker && !e.live && e.epoch == t.epoch && e.opVersion == t.opVersion {
+			f := r.forgotten[t.worker]
+			if f == nil || t.epoch > f.epoch {
+				f = &forgotten{epoch: t.epoch}
+				r.forgotten[t.worker] = f
+			}
+			if b := digest.Bucket(t.key); t.epoch == f.epoch && t.opVersion > f.version[b] {
+				f.version[b] = t.opVersion
+			}
 			es[i] = es[len(es)-1]
 			es = es[:len(es)-1]
 			if len(es) == 0 {
@@ -568,6 +599,17 @@ func (r *Replica) LongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
 
 func (r *Replica) current(e *entry) bool {
 	return e.live && e.epoch == r.workerEpoch[e.worker]
+}
+
+// hasEntry reports whether the replica has an entry, live or a tombstone,
+// of incarnation epoch of w for k.
+func (r *Replica) hasEntry(k keys.BlockKey, w sm.WorkerID, epoch uint32) bool {
+	for _, e := range r.entries[k] {
+		if e.worker == w && e.epoch == epoch {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Replica) holds(es []entry, w sm.WorkerID) bool {
