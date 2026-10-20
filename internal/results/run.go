@@ -106,6 +106,15 @@ func RunID(started time.Time, commit string, seed uint64) string {
 	return fmt.Sprintf("%s-%s-%d", started.UTC().Format("20060102T150405Z"), short, seed)
 }
 
+// ConfigTag returns the run-id component that names a run's resolved
+// configuration: the first 6 hex digits of its SHA-256. Runs of different
+// configurations started in the same second with the same seed (parallel
+// runs of one experiment) then still get different ids.
+func ConfigTag(resolved []byte) string {
+	sum := sha256.Sum256(resolved)
+	return hex.EncodeToString(sum[:3])
+}
+
 var experimentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // Run is a run directory being written.

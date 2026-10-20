@@ -21,15 +21,15 @@ func writeRun(t *testing.T) string {
 		t.Fatal(err)
 	}
 	started := time.Date(2026, 10, 20, 1, 2, 3, 0, time.UTC)
+	resolved, _ := cfg.Marshal()
 	run, err := Create(t.TempDir(), Manifest{
-		RunID: RunID(started, commit, 3), Experiment: "smoke", Mode: "des", Seed: 3, GitCommit: commit,
+		RunID: RunID(started, commit, 3) + "-" + ConfigTag(resolved), Experiment: "smoke", Mode: "des", Seed: 3, GitCommit: commit,
 		GoVersion: "go1.27.3", Host: LocalHost(), StartedAt: started.Format(time.RFC3339),
 		Workload: WorkloadInfo{Kind: "synthetic"}, CostModelProvenance: "synthetic",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, _ := cfg.Marshal()
 	if err := run.WriteFile("config.resolved.yaml", resolved); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +94,10 @@ func TestTamperedRunDirectoriesFail(t *testing.T) {
 		"summary policy differs": func(dir string) {
 			data, _ := os.ReadFile(filepath.Join(dir, "summary.json"))
 			_ = os.WriteFile(filepath.Join(dir, "summary.json"), []byte(strings.Replace(string(data), `"policy": "cairn"`, `"policy": "oracle"`, 1)), 0o644)
+		},
+		"config edited after the run": func(dir string) {
+			data, _ := os.ReadFile(filepath.Join(dir, "config.resolved.yaml"))
+			_ = os.WriteFile(filepath.Join(dir, "config.resolved.yaml"), []byte(strings.Replace(string(data), "timeout_ms: 50", "timeout_ms: 51", 1)), 0o644)
 		},
 		"unknown manifest field": func(dir string) {
 			data, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
