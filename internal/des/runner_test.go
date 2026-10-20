@@ -258,3 +258,17 @@ func TestImbalanceIsMaxOverMeanOfFirstReplicas(t *testing.T) {
 		t.Fatal("imbalance without an index")
 	}
 }
+
+func TestRecordsCountTheHedgesRoutersSent(t *testing.T) {
+	cfg := smallConfig(t, "cairn")
+	// Hedge after the median, with a long-tailed network: hedges happen.
+	cfg.Router.Lookup.HedgeAfterQuantile = 0.5
+	out, recs := runCollect(t, cfg, nil)
+	sum := 0
+	for _, r := range recs {
+		sum += r.Hedged
+	}
+	if out.Hedges == 0 || uint64(sum) != out.Hedges {
+		t.Fatalf("records count %d hedges, routers sent %d", sum, out.Hedges)
+	}
+}

@@ -47,6 +47,8 @@ type RunOutput struct {
 	Shards []ShardStats
 	// Retries counts requests sent again because their worker had died.
 	Retries int
+	// Hedges counts second lookups the routers sent to slow segments.
+	Hedges uint64
 }
 
 // Imbalance returns, for each of applied mutations, entries and lookups,
@@ -188,6 +190,9 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	r.out.Network = r.net.Stats()
 	r.out.Invariants = r.audit()
 	r.out.Shards = r.shardStats()
+	for _, rt := range r.routers {
+		r.out.Hedges += rt.Stats().Hedges
+	}
 	if m, ok := r.src.(*sim.Mooncake); ok {
 		st := m.Stats()
 		r.out.Mooncake = &st
@@ -554,7 +559,7 @@ func (r *runner) decided(router sm.NodeID, ds []route.Decision) {
 		f.record.LookupNs = int64(d.Decided.Sub(d.Submitted))
 		f.record.Worker = uint32(d.Worker)
 		f.record.ClaimedBlocks = d.Claimed
-		f.record.SegmentsQueried, f.record.SegmentsFailed = d.SegmentsQueried, d.SegmentsFailed
+		f.record.SegmentsQueried, f.record.SegmentsFailed, f.record.Hedged = d.SegmentsQueried, d.SegmentsFailed, d.Hedged
 		limit := keys.ReusableBlocks(len(f.req.Prompt), r.bs)
 		f.record.OracleBlocks = 0
 		for i, w := range r.workers {
