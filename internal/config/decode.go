@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -24,6 +25,7 @@ type decoder struct {
 var (
 	nodeType        = reflect.TypeFor[yaml.Node]()
 	unmarshalerType = reflect.TypeFor[yaml.Unmarshaler]()
+	zeroPadded      = regexp.MustCompile(`^[-+]?0[0-9_]`)
 )
 
 func (d *decoder) fail(path string, n *yaml.Node, format string, args ...any) {
@@ -94,6 +96,12 @@ func (d *decoder) decode(n *yaml.Node, v reflect.Value, path string) {
 		// field becomes 1), so the resolved YAML type must match the field's.
 		if !tagFits(n.ShortTag(), v.Kind()) {
 			d.fail(path, n, "cannot use %q as %s", n.Value, typeName(v.Type()))
+			return
+		}
+		// yaml.v3 reads a leading zero as octal (0042 is 34). Nobody writes a
+		// seed or a count that way on purpose, so require an explicit prefix.
+		if v.Kind() != reflect.String && n.ShortTag() == "!!int" && n.Style == 0 && zeroPadded.MatchString(n.Value) {
+			d.fail(path, n, "%q has a leading zero, which YAML reads as octal; write it without the zero, or use 0o for octal", n.Value)
 			return
 		}
 		tmp := reflect.New(v.Type())

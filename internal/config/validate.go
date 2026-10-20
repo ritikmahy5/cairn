@@ -15,10 +15,16 @@ var experimentName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // *FieldError naming the field. Checks that depend on which keys a document
 // spelled out (required fields, network settings in live mode) are made by
 // Load and Parse.
+//
+// With a sweep, every run it expands to is validated, so a combination such
+// as warmup_s=500 with duration_s=200 is caught even though each value is
+// valid on its own.
 func (c *Config) Validate() error {
-	errs := c.validateFields()
-	errs = append(errs, c.validateSweep()...)
-	return errors.Join(errs...)
+	if errs := c.validateSweepAxes(); len(errs) > 0 {
+		// The points cannot be built; report the unswept fields as they stand.
+		return errors.Join(append(errs, c.validateFields()...)...)
+	}
+	return errors.Join(c.validatePoints()...)
 }
 
 // validateFields checks every field except the sweep.
@@ -32,7 +38,9 @@ func (c *Config) validateFields() []error {
 		v.add("mode", `must be "des" or "live"; got %q`, c.Mode)
 	}
 	v.positive("duration_s", c.DurationS)
+	v.fitsNanos("duration_s", c.DurationS, 1e9)
 	v.nonNegative("warmup_s", c.WarmupS)
+	v.fitsNanos("warmup_s", c.WarmupS, 1e9)
 	if c.WarmupS >= c.DurationS {
 		v.add("warmup_s", "must be less than duration_s (%g); got %g", c.DurationS, c.WarmupS)
 	}
@@ -43,9 +51,11 @@ func (c *Config) validateFields() []error {
 	cm := c.Fleet.CostModel
 	v.oneOf("fleet.cost_model.kind", cm.Kind, "linear_attn")
 	v.nonNegative("fleet.cost_model.a_ms", cm.AMs)
+	v.fitsNanos("fleet.cost_model.a_ms", cm.AMs, 1e6)
 	v.nonNegative("fleet.cost_model.b_us_per_tok", cm.BUsPerTok)
 	v.nonNegative("fleet.cost_model.c_ns_per_tok2", cm.CNsPerTok2)
 	v.nonNegative("fleet.cost_model.t_decode_ms", cm.TDecodeMs)
+	v.fitsNanos("fleet.cost_model.t_decode_ms", cm.TDecodeMs, 1e6)
 	if run, calibrated := strings.CutPrefix(cm.Provenance, "calibrated:"); cm.Provenance != "synthetic" && (!calibrated || run == "") {
 		v.add("fleet.cost_model.provenance", `must be "synthetic" or "calibrated:<run-id>"; got %q`, cm.Provenance)
 	}
@@ -77,8 +87,10 @@ func (c *Config) validateFields() []error {
 	v.atLeast("index.vnodes_per_node", ix.VnodesPerNode, 1)
 	v.atLeast("index.batch.max_mutations", ix.Batch.MaxMutations, 1)
 	v.nonNegative("index.batch.max_delay_ms", ix.Batch.MaxDelayMs)
+	v.fitsNanos("index.batch.max_delay_ms", ix.Batch.MaxDelayMs, 1e6)
 	v.atLeast("index.replay_buffer_batches", ix.ReplayBufferBatches, 1)
 	v.positive("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS)
+	v.fitsNanos("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS, 1e9)
 
 	r := c.Router
 	v.atLeast("router.replicas", r.Replicas, 1)
@@ -102,12 +114,15 @@ func (c *Config) validateFields() []error {
 		switch lat.Dist {
 		case "lognormal":
 			v.positive("network.latency.median_us", lat.MedianUs)
-			if lat.P99Us < lat.MedianUs {
+			v.fitsNanos("network.latency.median_us", lat.MedianUs, 1e3)
+			if v.finite("network.latency.p99_us", lat.P99Us) && lat.P99Us < lat.MedianUs {
 				v.add("network.latency.p99_us", "must be at least median_us (%g); got %g", lat.MedianUs, lat.P99Us)
 			}
+			v.fitsNanos("network.latency.p99_us", lat.P99Us, 1e3)
 		case "constant":
 			v.nonNegative("network.latency.median_us", lat.MedianUs)
-			if lat.P99Us != lat.MedianUs {
+			v.fitsNanos("network.latency.median_us", lat.MedianUs, 1e3)
+			if v.finite("network.latency.p99_us", lat.P99Us) && lat.P99Us != lat.MedianUs {
 				v.add("network.latency.p99_us", "must equal median_us (%g) for a constant distribution; got %g", lat.MedianUs, lat.P99Us)
 			}
 		default:
@@ -153,6 +168,15 @@ func (v *validator) positive(field string, got float64) {
 func (v *validator) nonNegative(field string, got float64) {
 	if v.finite(field, got) && got < 0 {
 		v.add(field, "must not be negative; got %g", got)
+	}
+}
+
+// fitsNanos reports values that overflow a 64-bit nanosecond count once
+// multiplied by nsPerUnit (1e9 for seconds, 1e6 for milliseconds, ...).
+// Non-finite values are left to the finite check.
+func (v *validator) fitsNanos(field string, got, nsPerUnit float64) {
+	if !math.IsInf(got, 0) && got*nsPerUnit >= math.MaxInt64 {
+		v.add(field, "is too large: %g does not fit in a 64-bit count of nanoseconds", got)
 	}
 }
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -266,13 +267,113 @@ func TestSweepValidation(t *testing.T) {
 		{base + "sweep:\n  index.segment_len: []\n", "sweep[index.segment_len]"},
 		{base + "sweep:\n  experiment: [a, b]\n", "sweep[experiment]"},
 		{base + "sweep:\n  index.segment_len: [16, many]\n", "sweep[index.segment_len][1]"},
-		{base + "sweep:\n  index.segment_len: [16, 0]\n", "sweep[index.segment_len][1]"},
-		{base + "sweep:\n  router.policy: [cairn, shared_store]\n", "sweep[router.policy][1]"},
+		{base + "sweep:\n  network.loss: [0, .nan]\n", "network.loss"},
+		{"experiment: test\nmode: live\nseed: 1\nworkload:\n  kind: synthetic\nsweep:\n  network.loss: [5]\n",
+			"sweep[network.loss]"},
 	} {
 		fe := fieldError(t, tc.doc, tc.field)
 		if fe.Line == 0 {
 			t.Errorf("%s: error has no line: %v", tc.field, fe)
 		}
+	}
+}
+
+// A swept value that is invalid at some points is reported under the field it
+// breaks, with the first failing point.
+func TestSweepValueErrorsNameFieldAndPoint(t *testing.T) {
+	fe := fieldError(t, base+"sweep:\n  index.segment_len: [16, 0]\n", "index.segment_len")
+	if fe.Line != 7 || !strings.Contains(fe.Msg, "in 1 of 2 sweep points, first at index.segment_len=0") {
+		t.Fatalf("got %v", fe)
+	}
+	fe = fieldError(t, base+"sweep:\n  router.policy: [cairn, shared_store]\n", "router.policy")
+	if !strings.Contains(fe.Msg, "first at router.policy=shared_store") {
+		t.Fatalf("got %v", fe)
+	}
+}
+
+// Every point of the Cartesian product is validated, not each value against
+// the unswept configuration.
+func TestSweepIsValidatedPointByPoint(t *testing.T) {
+	fe := fieldError(t, base+"sweep:\n  warmup_s: [100, 500]\n  duration_s: [200, 1000]\n", "warmup_s")
+	if !strings.Contains(fe.Msg, "in 1 of 4 sweep points, first at warmup_s=500, duration_s=200") {
+		t.Fatalf("got %v", fe)
+	}
+	mustParse(t, base+"sweep:\n  warmup_s: [700]\n  duration_s: [1000]\n")
+	mustParse(t, base+"sweep:\n  workload.kind: [mooncake]\n  workload.path: [traces/a.jsonl]\n")
+}
+
+// A problem in the unswept part of a configuration is reported once, at its
+// own field and line, however many points the sweep has.
+func TestBaseErrorsAreNotRepeatedPerSweepPoint(t *testing.T) {
+	errs := parseErrors(t, base+"fleet:\n  workers: 0\nsweep:\n  seed: [1, 2, 3]\n  index.segment_len: [4, 8]\n")
+	if len(errs) != 1 {
+		t.Fatalf("got %d errors, want 1:\n%v", len(errs), errors.Join(errs...))
+	}
+	var fe *FieldError
+	if !errors.As(errs[0], &fe) || fe.Field != "fleet.workers" || fe.Line != 7 || strings.Contains(fe.Msg, "sweep") {
+		t.Fatalf("got %v", errs[0])
+	}
+}
+
+func TestExpandVisitsEveryPointInOrder(t *testing.T) {
+	cfg := mustParse(t, base+"sweep:\n  index.segment_len: [1, 4]\n  router.policy: [random, cairn]\n")
+	points, err := cfg.Expand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range points {
+		if p.Sweep != nil {
+			t.Fatal("expanded point still has a sweep")
+		}
+		got = append(got, fmt.Sprintf("%d/%s", p.Index.SegmentLen, p.Router.Policy))
+	}
+	if want := []string{"1/random", "1/cairn", "4/random", "4/cairn"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("points %v, want %v", got, want)
+	}
+	if cfg.Index.SegmentLen != 16 || cfg.Router.Policy != "cairn" || len(cfg.Sweep) != 2 {
+		t.Fatalf("Expand modified the original: %+v", cfg)
+	}
+	single, err := mustParse(t, base).Expand()
+	if err != nil || len(single) != 1 {
+		t.Fatalf("unswept config expanded to %d points, err %v", len(single), err)
+	}
+}
+
+func TestSweepSizeIsBounded(t *testing.T) {
+	values := "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"
+	doc := base + "sweep:\n  seed: " + values + "\n  fleet.workers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n" +
+		"  index.shards: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n  index.replicas: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n" +
+		"  index.segment_len: [1, 2]\n"
+	fe := fieldError(t, doc, "sweep")
+	if !strings.Contains(fe.Msg, "more than 10000 runs") {
+		t.Fatalf("got %v", fe)
+	}
+}
+
+func TestLeadingZeroIntegersAreRejected(t *testing.T) {
+	_ = fieldError(t, "experiment: test\nmode: des\nseed: 0042\nworkload:\n  kind: synthetic\n", "seed")
+	_ = fieldError(t, base+"fleet:\n  workers: 010\n", "fleet.workers")
+	_ = fieldError(t, base+"duration_s: 0600\n", "duration_s")
+	cfg := mustParse(t, "experiment: test\nmode: des\nseed: 0o52\nworkload:\n  kind: synthetic\nnamespace:\n  model_revision: 0042\n")
+	if cfg.Seed != 42 || cfg.Namespace.ModelRevision != "0042" {
+		t.Fatalf("seed %d, revision %q; want 42 and the literal \"0042\"", cfg.Seed, cfg.Namespace.ModelRevision)
+	}
+	mustParse(t, "experiment: test\nmode: des\nseed: 0\nworkload:\n  kind: synthetic\n")
+}
+
+func TestTimeValuesMustFitNanoseconds(t *testing.T) {
+	for doc, field := range map[string]string{
+		base + "duration_s: 1e12\n":                             "duration_s",
+		base + "index:\n  anti_entropy_interval_s: 1e10\n":      "index.anti_entropy_interval_s",
+		base + "network:\n  latency:\n    p99_us: .inf\n":       "network.latency.p99_us",
+		base + "network:\n  latency:\n    p99_us: .nan\n":       "network.latency.p99_us",
+		base + "fleet:\n  cost_model:\n    t_decode_ms: 1e13\n": "fleet.cost_model.t_decode_ms",
+	} {
+		if errs := parseErrors(t, doc); len(errs) != 1 {
+			t.Errorf("%s: want exactly one error, got:\n%v", field, errors.Join(errs...))
+		}
+		_ = fieldError(t, doc, field)
 	}
 }
 

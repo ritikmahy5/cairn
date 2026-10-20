@@ -56,15 +56,75 @@ func (s *Sweep) UnmarshalYAML(n *yaml.Node) error {
 
 func sweepField(path string) string { return "sweep[" + path + "]" }
 
-// validateSweep checks that every axis names a field that can vary and that
-// every value is valid for it: each value is applied to a copy of c, and the
-// copy must pass validation.
-func (c *Config) validateSweep() []error {
+// maxSweepPoints bounds the number of runs one configuration may expand to.
+const maxSweepPoints = 10_000
+
+// Expand returns one configuration per point of the sweep's Cartesian
+// product, each with its sweep removed; the first axis varies slowest.
+// Without a sweep it returns a copy of c. It does not validate the points.
+func (c *Config) Expand() ([]Config, error) {
+	points, _, err := c.expand()
+	return points, err
+}
+
+// expand also returns a label such as "index.segment_len=4, seed=2" for each
+// point.
+func (c *Config) expand() ([]Config, []string, error) {
+	if len(c.Sweep) == 0 {
+		return []Config{*c}, []string{""}, nil
+	}
+	total := 1
+	for _, axis := range c.Sweep {
+		total *= len(axis.Values)
+		if total > maxSweepPoints {
+			return nil, nil, &FieldError{Field: "sweep", Line: c.Sweep[0].Line,
+				Msg: fmt.Sprintf("expands to more than %d runs", maxSweepPoints)}
+		}
+	}
+	points := make([]Config, 0, total)
+	labels := make([]string, 0, total)
+	idx := make([]int, len(c.Sweep))
+	for {
+		point := *c
+		point.Sweep = nil
+		coords := make([]string, len(c.Sweep))
+		for i, axis := range c.Sweep {
+			value := &axis.Values[idx[i]]
+			if err := point.set(axis.Field, value, fmt.Sprintf("%s[%d]", sweepField(axis.Field), idx[i])); err != nil {
+				return nil, nil, err
+			}
+			coords[i] = axis.Field + "=" + value.Value
+		}
+		points = append(points, point)
+		labels = append(labels, strings.Join(coords, ", "))
+
+		// Advance the last axis first, carrying into earlier ones.
+		k := len(idx) - 1
+		for ; k >= 0; k-- {
+			if idx[k]++; idx[k] < len(c.Sweep[k].Values) {
+				break
+			}
+			idx[k] = 0
+		}
+		if k < 0 {
+			return points, labels, nil
+		}
+	}
+}
+
+// validateSweepAxes checks that every axis names a field that can vary in
+// this mode and that every value has the field's type.
+func (c *Config) validateSweepAxes() []error {
 	var errs []error
 	for _, axis := range c.Sweep {
 		field := sweepField(axis.Field)
-		if axis.Field == "experiment" || axis.Field == "mode" || axis.Field == "sweep" {
+		switch {
+		case axis.Field == "experiment" || axis.Field == "mode" || axis.Field == "sweep":
 			errs = append(errs, &FieldError{Field: field, Line: axis.Line, Msg: "cannot be swept: it defines the run itself"})
+			continue
+		case strings.HasPrefix(axis.Field, "network.") && c.Mode != ModeDES:
+			errs = append(errs, &FieldError{Field: field, Line: axis.Line,
+				Msg: `only applies to mode "des"; live runs use the real network`})
 			continue
 		}
 		if _, err := scalarField(reflect.ValueOf(c).Elem(), axis.Field); err != nil {
@@ -72,25 +132,60 @@ func (c *Config) validateSweep() []error {
 			continue
 		}
 		for i := range axis.Values {
-			point := *c
-			point.Sweep = nil
-			valueField := fmt.Sprintf("%s[%d]", field, i)
-			if err := point.set(axis.Field, &axis.Values[i], valueField); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			for _, e := range point.validateFields() {
-				msg := e.Error()
-				var fe *FieldError
-				if errors.As(e, &fe) {
-					msg = fe.Msg
-				}
-				errs = append(errs, &FieldError{
-					Field: valueField, Line: axis.Values[i].Line,
-					Msg: fmt.Sprintf("value %q is invalid: %s", axis.Values[i].Value, msg),
-				})
+			probe := *c
+			if err := probe.set(axis.Field, &axis.Values[i], fmt.Sprintf("%s[%d]", field, i)); err != nil {
+				errs = append(errs, flatten(err)...)
 			}
 		}
+	}
+	return errs
+}
+
+// validatePoints validates every run the configuration expands to. A problem
+// shared by every point is reported once, as for an unswept configuration;
+// a problem only some points have names the first such point.
+func (c *Config) validatePoints() []error {
+	points, labels, err := c.expand()
+	if err != nil {
+		return flatten(err)
+	}
+	type problem struct {
+		err   *FieldError
+		count int
+		first string
+	}
+	var order []string
+	seen := map[string]*problem{}
+	for i := range points {
+		for _, e := range points[i].validateFields() {
+			var fe *FieldError
+			if !errors.As(e, &fe) {
+				panic(fmt.Sprintf("config: validateFields returned %T, want *FieldError", e))
+			}
+			key := fe.Field + "\x00" + fe.Msg
+			if p, ok := seen[key]; ok {
+				p.count++
+				continue
+			}
+			seen[key] = &problem{err: fe, count: 1, first: labels[i]}
+			order = append(order, key)
+		}
+	}
+	errs := make([]error, 0, len(order))
+	for _, key := range order {
+		p := seen[key]
+		if p.count == len(points) {
+			errs = append(errs, p.err)
+			continue
+		}
+		line := p.err.Line
+		for _, axis := range c.Sweep {
+			if axis.Field == p.err.Field {
+				line = axis.Line
+			}
+		}
+		errs = append(errs, &FieldError{Field: p.err.Field, Line: line,
+			Msg: fmt.Sprintf("%s (in %d of %d sweep points, first at %s)", p.err.Msg, p.count, len(points), p.first)})
 	}
 	return errs
 }
