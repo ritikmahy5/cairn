@@ -109,37 +109,40 @@ func (l *inlineLayout) each(k keys.BlockKey, f func(*entry)) {
 	}
 }
 
-// layout is what the benchmarks need from a candidate.
+// layout is what the benchmarks need from a candidate. Lookups are methods
+// with direct loops rather than going through a callback, because a closure
+// passed through an interface escapes to the heap and would make the
+// benchmark measure allocation instead of the layout.
 type layout interface {
 	apply(k keys.BlockKey, worker, epoch uint32, opVersion uint64, tier uint8, live bool)
 	each(k keys.BlockKey, f func(*entry))
+	longestPrefix(chain []keys.BlockKey, out []match) []match
 }
 
-// longestPrefix returns, for each worker holding chain[0], how many leading
-// keys of chain it holds live. The result is appended to out (worker,
-// matched pairs) to avoid allocating.
-func longestPrefix(l layout, chain []keys.BlockKey, out []match) []match {
+// match is one worker's number of leading live keys of a chain.
+type match struct {
+	worker  uint32
+	matched uint32
+}
+
+// longestPrefix returns, for each worker holding chain[0] live, how many
+// leading keys of chain it holds live, appending to out[:0].
+func (l *sliceLayout) longestPrefix(chain []keys.BlockKey, out []match) []match {
 	out = out[:0]
 	if len(chain) == 0 {
 		return out
 	}
-	l.each(chain[0], func(e *entry) {
+	for _, e := range l.m[chain[0]] {
 		if e.live {
 			out = append(out, match{worker: e.worker, matched: 1})
 		}
-	})
-	active := len(out) // matches in out[:active] are still extending
+	}
+	active := len(out) // out[:active] are still extending
 	for i := 1; i < len(chain) && active > 0; i++ {
+		es := l.m[chain[i]]
 		next := 0
-		for j := 0; j < active; j++ {
-			w := out[j].worker
-			present := false
-			l.each(chain[i], func(e *entry) {
-				if e.worker == w && e.live {
-					present = true
-				}
-			})
-			if present {
+		for j := range active {
+			if holdsLive(es, out[j].worker) {
 				out[j].matched++
 				out[next], out[j] = out[j], out[next]
 				next++
@@ -150,7 +153,45 @@ func longestPrefix(l layout, chain []keys.BlockKey, out []match) []match {
 	return out
 }
 
-type match struct {
-	worker  uint32
-	matched uint32
+// longestPrefix is sliceLayout.longestPrefix for the inline layout.
+func (l *inlineLayout) longestPrefix(chain []keys.BlockKey, out []match) []match {
+	out = out[:0]
+	if len(chain) == 0 {
+		return out
+	}
+	first := l.m[chain[0]]
+	for _, e := range first.first[:first.n] {
+		if e.live {
+			out = append(out, match{worker: e.worker, matched: 1})
+		}
+	}
+	for _, e := range first.more {
+		if e.live {
+			out = append(out, match{worker: e.worker, matched: 1})
+		}
+	}
+	active := len(out)
+	for i := 1; i < len(chain) && active > 0; i++ {
+		s := l.m[chain[i]]
+		next := 0
+		for j := range active {
+			w := out[j].worker
+			if holdsLive(s.first[:s.n], w) || holdsLive(s.more, w) {
+				out[j].matched++
+				out[next], out[j] = out[j], out[next]
+				next++
+			}
+		}
+		active = next
+	}
+	return out
+}
+
+func holdsLive(es []entry, worker uint32) bool {
+	for i := range es {
+		if es[i].worker == worker {
+			return es[i].live
+		}
+	}
+	return false
 }

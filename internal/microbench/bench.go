@@ -195,11 +195,11 @@ func benchLookup(b *testing.B, p Params, name string, g int) {
 		l.apply(k, uint32(r.IntN(64)), 1, version, 0, true)
 		version++
 	}
-	out := make([]match, 0, p.LookupWorkers)
+	out := make([]match, 0, 64)
 	b.ReportAllocs()
 	i := 0
 	for b.Loop() {
-		out = longestPrefix(l, all[i%chains], out)
+		out = l.longestPrefix(all[i%chains], out)
 		i++
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*g), "ns/key")

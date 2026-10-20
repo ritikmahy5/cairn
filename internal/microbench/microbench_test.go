@@ -33,8 +33,8 @@ func TestLayoutsAgreeOnRandomHistories(t *testing.T) {
 		}
 	}
 	for g := 1; g <= 50; g += 7 {
-		ma := longestPrefix(slice, ks[:g], nil)
-		mb := longestPrefix(inline, ks[:g], nil)
+		ma := slice.longestPrefix(ks[:g], nil)
+		mb := inline.longestPrefix(ks[:g], nil)
 		sortMatches(ma)
 		sortMatches(mb)
 		if !slices.Equal(ma, mb) {
@@ -76,7 +76,7 @@ func TestLongestPrefixCountsContiguousLiveKeys(t *testing.T) {
 		}
 		l.apply(ks[1], 3, 1, 1, 0, true)   // worker 3 lacks the first key: no match
 		l.apply(ks[2], 1, 1, 99, 0, false) // worker 1 lost key 2
-		got := longestPrefix(l, ks, nil)
+		got := l.longestPrefix(ks, nil)
 		sortMatches(got)
 		if want := []match{{1, 2}, {2, 3}}; !slices.Equal(got, want) {
 			t.Fatalf("%s: got %v, want %v", name, got, want)
@@ -119,6 +119,24 @@ func sortMatches(ms []match) {
 
 // BenchmarkSuite runs the same suite as `cairn-sim microbench`, with a
 // smaller memory load so `make bench` stays quick.
+// Lookups must not allocate once the output slice has room, or the
+// benchmark measures the allocator rather than the layout.
+func TestLookupsDoNotAllocate(t *testing.T) {
+	ks := randomKeys(rand.New(rand.NewPCG(3, 3)), 64)
+	for _, name := range []string{"slice", "inline"} {
+		l := newLayout(name)
+		for i, k := range ks {
+			for w := range 8 {
+				l.apply(k, uint32(w), 1, uint64(i+1), 0, true)
+			}
+		}
+		out := make([]match, 0, 64)
+		if allocs := testing.AllocsPerRun(100, func() { out = l.longestPrefix(ks, out) }); allocs != 0 {
+			t.Errorf("%s: lookup allocates %.0f times", name, allocs)
+		}
+	}
+}
+
 func BenchmarkSuite(b *testing.B) {
 	p := DefaultParams()
 	p.MemoryKeys = 100_000
