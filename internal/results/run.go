@@ -77,12 +77,23 @@ func ReadBuild() (Build, error) {
 			modified = s.Value
 		}
 	}
-	if b.Commit == "" || modified == "" {
+	if b.Commit == "" && stampCommit != "" {
+		// Built outside a checkout (a container image built from an
+		// exported commit), which the build stamped instead.
+		b.Commit, modified = stampCommit, stampModified
+	}
+	if !commitPattern.MatchString(b.Commit) || (modified != "true" && modified != "false") {
 		return Build{}, errors.New("results: binary has no version-control stamp; build it inside the repository with `make build`")
 	}
 	b.Dirty = modified == "true"
 	return b, nil
 }
+
+// Set with -ldflags -X by builds that have no repository to stamp from.
+var (
+	stampCommit   string
+	stampModified string
+)
 
 // RunID returns "<UTC yyyymmddThhmmssZ>-<short commit>-<seed>". Points of
 // one sweep add "-<n>", their 1-based position, because they can share a

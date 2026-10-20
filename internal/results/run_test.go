@@ -62,3 +62,21 @@ func TestLocalHostDescribesThisMachine(t *testing.T) {
 		t.Fatalf("host %+v", h)
 	}
 }
+
+// A binary built outside a checkout carries the commit its build stamped.
+// Test binaries have no version-control information of their own, so the
+// stamp is what ReadBuild finds.
+func TestReadBuildUsesTheStampedCommit(t *testing.T) {
+	defer func(c, m string) { stampCommit, stampModified = c, m }(stampCommit, stampModified)
+	stampCommit, stampModified = "0123456789abcdef0123456789abcdef01234567", "false"
+	b, err := ReadBuild()
+	if err != nil || b.Commit != stampCommit || b.Dirty {
+		t.Fatalf("ReadBuild() = %+v, %v", b, err)
+	}
+	for _, bad := range [][2]string{{"", "false"}, {"abc", "false"}, {stampCommit, ""}} {
+		stampCommit, stampModified = bad[0], bad[1]
+		if _, err := ReadBuild(); err == nil {
+			t.Errorf("stamp %q/%q accepted", bad[0], bad[1])
+		}
+	}
+}
