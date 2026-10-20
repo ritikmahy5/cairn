@@ -84,12 +84,20 @@ buf-lint: $(BUF_STAMP)
 	$(BUF) format --diff --exit-code
 
 .PHONY: buf-breaking
+# Skips only when there is genuinely nothing to compare against: the first
+# push of a branch (an all-zero SHA) or a baseline without protos. A ref that
+# does not resolve is an error, never a silent pass.
 buf-breaking: $(BUF_STAMP)
-	@if git cat-file -e "$(BREAKING_REF):api/proto" 2>/dev/null; then \
-		echo "$(BUF) breaking --against .git#ref=$(BREAKING_REF)"; \
-		$(BUF) breaking --against ".git#ref=$(BREAKING_REF)"; \
+	@ref="$(BREAKING_REF)"; \
+	if [ "$$ref" = "0000000000000000000000000000000000000000" ]; then \
+		echo "buf breaking: no earlier commit to compare against; skipped"; \
+	elif ! git rev-parse --verify --quiet "$$ref^{commit}" >/dev/null; then \
+		echo "buf breaking: BREAKING_REF=$$ref is not a commit in this clone" >&2; exit 1; \
+	elif ! git cat-file -e "$$ref:api/proto" 2>/dev/null; then \
+		echo "buf breaking: $$ref has no api/proto to compare against; skipped"; \
 	else \
-		echo "buf breaking: $(BREAKING_REF) has no api/proto to compare against; skipped"; \
+		echo "$(BUF) breaking --against .git#ref=$$ref"; \
+		$(BUF) breaking --against ".git#ref=$$ref"; \
 	fi
 
 .PHONY: generate

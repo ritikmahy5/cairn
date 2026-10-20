@@ -7,9 +7,13 @@ fuzztime=${1:?usage: scripts/fuzz_all.sh <fuzztime, e.g. 30s>}
 go=${GO:-go}
 
 found=0
-for pkg in $("$go" list ./...); do
+pkgs=$("$go" list ./...)
+for pkg in $pkgs; do
+  # Listing builds the package's tests, so a compile error stops the script
+  # here instead of looking like a package without fuzz targets.
+  listing=$("$go" test -list '^Fuzz' "$pkg")
   # `go test -fuzz` accepts exactly one target per invocation.
-  for target in $("$go" test -list '^Fuzz' "$pkg" | grep '^Fuzz' || true); do
+  for target in $(grep '^Fuzz' <<<"$listing" || true); do
     found=1
     echo "== $pkg $target ($fuzztime)"
     "$go" test -run '^$' -fuzz "^${target}\$" -fuzztime "$fuzztime" "$pkg"
