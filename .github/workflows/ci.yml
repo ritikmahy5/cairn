@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # buf breaking compares the protos against an earlier commit
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -26,6 +28,10 @@ jobs:
         with:
           python-version: "3.10"
       - name: Lint, test and run deterministic simulation tests
-        run: make ci
+        env:
+          # Protos are checked for breaking changes against the pull request's
+          # base, or against the commit before this push.
+          BREAKING_REF: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
+        run: make ci BREAKING_REF="$BREAKING_REF"
       - name: Check for known vulnerabilities
         run: make vulncheck

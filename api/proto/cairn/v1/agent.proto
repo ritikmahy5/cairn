@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package cairn.v1;
+
+import "cairn/v1/mutation.proto";
+
+// AgentService is served by the agent next to each worker. Index replicas
+// call it to recover state they missed.
+service AgentService {
+  // Replay resends the batches of one stream from from_seq onwards. It fails
+  // with OUT_OF_RANGE when from_seq has already left the agent's bounded
+  // replay buffer; the replica then falls back to digests and snapshots.
+  rpc Replay(ReplayRequest) returns (stream ReplayResponse);
+  // Snapshot streams the worker's resident keys owned by one shard, as PUTs.
+  rpc Snapshot(SnapshotRequest) returns (stream SnapshotResponse);
+  // Digest returns per-bucket checksums of the worker's resident keys owned
+  // by one shard, so a replica can find which buckets disagree.
+  rpc Digest(DigestRequest) returns (DigestResponse);
+}
+
+message ReplayRequest {
+  uint32 worker_id = 1;
+  uint32 shard_id = 2;
+  uint64 map_epoch = 3;
+  uint64 from_seq = 4;
+}
+
+message ReplayResponse {
+  MutationBatch batch = 1;
+}
+
+message SnapshotRequest {
+  uint32 worker_id = 1;
+  uint32 shard_id = 2;
+  uint64 map_epoch = 3;
+  // Digest buckets to include; empty means every bucket.
+  repeated uint32 buckets = 4;
+}
+
+message SnapshotResponse {
+  uint32 worker_epoch = 1;
+  uint64 map_epoch = 2;
+  // Every mutation is a PUT whose op_version is the agent's op_version at
+  // the moment the snapshot was taken.
+  repeated Mutation mutations = 3;
+}
+
+message DigestRequest {
+  uint32 worker_id = 1;
+  uint32 shard_id = 2;
+  uint64 map_epoch = 3;
+}
+
+message DigestResponse {
+  uint32 worker_epoch = 1;
+  uint64 map_epoch = 2;
+  // The agent's op_version when the digest was computed.
+  uint64 op_version = 3;
+  // One checksum per bucket: the sum, modulo 2^64, of a 64-bit hash of
+  // (key, tier) over the live keys in that bucket.
+  repeated fixed64 buckets = 4;
+}

@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package cairn.v1;
+
+// Mutation is one change to the index: a block became resident on a worker
+// (OP_PUT) or stopped being resident (OP_DEL).
+message Mutation {
+  // Op is the kind of change. The zero value is deliberately not a valid
+  // operation, so a sender that forgets to set it is rejected instead of
+  // silently writing a PUT.
+  enum Op {
+    OP_UNSPECIFIED = 0;
+    OP_PUT = 1;
+    OP_DEL = 2;
+  }
+
+  // The 16-byte block key.
+  bytes key = 1;
+  uint64 namespace_id = 2;
+  // Position of the block in its chain; 0 is the first block.
+  uint32 depth = 3;
+  // Per-worker version, increasing across all of the worker's mutations.
+  // For a given (key, worker) the mutation with the higher
+  // (worker_epoch, op_version) wins, whatever order mutations arrive in.
+  uint64 op_version = 4;
+  Op op = 5;
+  // Storage tier that holds the block: 0 GPU, 1 CPU, 2 local disk, 3 remote.
+  uint32 tier = 6;
+}
+
+// MutationBatch carries consecutive mutations of one stream. A stream is
+// identified by (worker_id, shard_id, map_epoch) and numbers its mutations
+// 1, 2, 3, ... without gaps, so a replica can detect a lost batch from
+// first_seq alone.
+message MutationBatch {
+  uint32 worker_id = 1;
+  // Incarnation of the worker. It increases when the worker restarts or
+  // clears its cache; entries from older incarnations are dead.
+  uint32 worker_epoch = 2;
+  uint64 map_epoch = 3;
+  uint32 shard_id = 4;
+  // Sequence number of mutations[0]; mutations[i] has first_seq + i.
+  uint64 first_seq = 5;
+  repeated Mutation mutations = 6;
+}
+
+// Ack reports how far a replica has applied one stream.
+message Ack {
+  uint32 worker_id = 1;
+  uint64 map_epoch = 2;
+  // Highest sequence number up to which every mutation has been applied.
+  uint64 watermark = 3;
+  // Set when the replica saw a gap; the agent should resend from replay_from.
+  bool needs_replay = 4;
+  uint64 replay_from = 5;
+  uint32 shard_id = 6;
+}
+
+// WrongEpoch is attached as an error detail (with gRPC status
+// FAILED_PRECONDITION) when a request names a shard-map epoch the server has
+// not adopted, or keys the server does not own in that epoch. The caller
+// refreshes its shard map and retries.
+message WrongEpoch {
+  uint64 server_map_epoch = 1;
+}

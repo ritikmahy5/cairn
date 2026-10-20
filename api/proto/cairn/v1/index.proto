@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package cairn.v1;
+
+import "cairn/v1/mutation.proto";
+
+// IndexService is served by every index replica.
+service IndexService {
+  // Ingest receives mutation batches from one agent and returns
+  // acknowledgements as the replica applies them.
+  rpc Ingest(stream IngestRequest) returns (stream IngestResponse);
+  // LongestPrefix reports, for every worker, how many leading keys of the
+  // request it holds.
+  rpc LongestPrefix(LongestPrefixRequest) returns (LongestPrefixResponse);
+}
+
+message IngestRequest {
+  MutationBatch batch = 1;
+}
+
+message IngestResponse {
+  Ack ack = 1;
+}
+
+message LongestPrefixRequest {
+  uint64 namespace_id = 1;
+  // Consecutive 16-byte block keys of one chain, starting at first_depth.
+  repeated bytes keys = 2;
+  uint32 first_depth = 3;
+  uint64 map_epoch = 4;
+}
+
+message LongestPrefixResponse {
+  message WorkerMatch {
+    uint32 worker_id = 1;
+    // Number of keys, counted from the start of the request's key list, that
+    // are all present on this worker.
+    uint32 matched = 2;
+    // Tier of each matched key, in order.
+    repeated uint32 tiers = 3;
+    // Incarnation the entries belong to; routers ignore matches whose epoch
+    // differs from the worker's current lease.
+    uint32 worker_epoch = 4;
+  }
+
+  repeated WorkerMatch matches = 1;
+  // Shard-map epoch the replica served the request under, so the router can
+  // detect a stale shard map.
+  uint64 served_map_epoch = 2;
+}

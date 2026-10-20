@@ -19,14 +19,24 @@ FUZZTIME ?= 30s
 TOOLS      := $(CURDIR)/.tools/bin
 GO_VERSION := $(shell $(GO) env GOVERSION)
 
-GOLANGCI_LINT_VERSION := v2.14.0
-GOVULNCHECK_VERSION   := v1.8.0
+GOLANGCI_LINT_VERSION      := v2.14.0
+GOVULNCHECK_VERSION        := v1.8.0
+BUF_VERSION                := v1.73.0
+PROTOC_GEN_GO_VERSION      := v1.36.12
+PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 
 GOLANGCI_LINT := $(TOOLS)/golangci-lint
 GOVULNCHECK   := $(TOOLS)/govulncheck
+BUF           := $(TOOLS)/buf
 
 GOLANGCI_LINT_STAMP := $(TOOLS)/.golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GO_VERSION)
 GOVULNCHECK_STAMP   := $(TOOLS)/.govulncheck-$(GOVULNCHECK_VERSION)-$(GO_VERSION)
+BUF_STAMP           := $(TOOLS)/.buf-$(BUF_VERSION)-$(GO_VERSION)
+PROTOC_GEN_STAMP    := $(TOOLS)/.protoc-gen-$(PROTOC_GEN_GO_VERSION)-$(PROTOC_GEN_GO_GRPC_VERSION)-$(GO_VERSION)
+
+# Git ref that `buf breaking` compares the protos against. Locally this is the
+# last commit on main; CI passes the pull request's base or the previous push.
+BREAKING_REF ?= main
 
 .PHONY: help
 help: ## Show this help
@@ -48,7 +58,7 @@ simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
 	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout 120m ./...
 
 .PHONY: lint
-lint: fmt-check vet golangci-lint tidy-check ## Formatting, vet, golangci-lint and module tidiness
+lint: fmt-check vet golangci-lint tidy-check buf-lint buf-breaking generate-check ## Formatting, vet, linters, proto checks, generated code
 
 .PHONY: fmt-check
 fmt-check:
@@ -67,6 +77,33 @@ golangci-lint: $(GOLANGCI_LINT_STAMP)
 .PHONY: tidy-check
 tidy-check:
 	$(GO) mod tidy -diff
+
+.PHONY: buf-lint
+buf-lint: $(BUF_STAMP)
+	$(BUF) lint
+	$(BUF) format --diff --exit-code
+
+.PHONY: buf-breaking
+buf-breaking: $(BUF_STAMP)
+	@if git cat-file -e "$(BREAKING_REF):api/proto" 2>/dev/null; then \
+		echo "$(BUF) breaking --against .git#ref=$(BREAKING_REF)"; \
+		$(BUF) breaking --against ".git#ref=$(BREAKING_REF)"; \
+	else \
+		echo "buf breaking: $(BREAKING_REF) has no api/proto to compare against; skipped"; \
+	fi
+
+.PHONY: generate
+generate: $(BUF_STAMP) $(PROTOC_GEN_STAMP) ## Regenerate Go code from the protos into gen/
+	PATH="$(TOOLS):$$PATH" $(BUF) generate
+
+# Fails when gen/ differs from what the protos produce. Compares against the
+# index, so freshly regenerated and staged code passes before it is committed.
+.PHONY: generate-check
+generate-check: generate
+	@if ! git diff --quiet -- gen || [ -n "$$(git ls-files --others --exclude-standard -- gen)" ]; then \
+		echo "gen/ is out of date with api/proto: run 'make generate' and commit the result"; \
+		git status --short -- gen; exit 1; \
+	fi
 
 .PHONY: ci
 ci: lint test simtest ## Everything that must pass before a commit
@@ -89,7 +126,7 @@ compose-up compose-down:
 	docker compose -f deploy/compose/compose.yaml $(if $(filter compose-up,$@),up -d --build,down)
 
 .PHONY: tools
-tools: $(GOLANGCI_LINT_STAMP) $(GOVULNCHECK_STAMP) ## Install pinned development tools into .tools/bin
+tools: $(GOLANGCI_LINT_STAMP) $(GOVULNCHECK_STAMP) $(BUF_STAMP) $(PROTOC_GEN_STAMP) ## Install pinned development tools into .tools/bin
 
 $(GOLANGCI_LINT_STAMP):
 	@mkdir -p $(TOOLS)
@@ -99,6 +136,17 @@ $(GOLANGCI_LINT_STAMP):
 $(GOVULNCHECK_STAMP):
 	@mkdir -p $(TOOLS)
 	GOBIN=$(TOOLS) $(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	@touch $@
+
+$(BUF_STAMP):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(TOOLS) $(GO) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@touch $@
+
+$(PROTOC_GEN_STAMP):
+	@mkdir -p $(TOOLS)
+	GOBIN=$(TOOLS) $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	GOBIN=$(TOOLS) $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 	@touch $@
 
 .PHONY: clean
