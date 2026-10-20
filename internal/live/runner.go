@@ -60,6 +60,7 @@ type RunOutput struct {
 	Rejected    int // requests too large for a worker's cache
 	Invariants  []results.Invariant
 	MapEpoch    uint64
+	StartUnixNs int64 // when the run's clock read zero; record times count from it
 	Routers     []string
 	Transport   TransportStats
 }
@@ -523,7 +524,7 @@ func (r *liveRun) route(ctx context.Context, router sm.NodeID, req *sim.Request)
 
 func (r *liveRun) output() *RunOutput {
 	out := &RunOutput{Requests: r.finished, Unfinished: len(r.pending), RouteErrors: int(r.routeErrors.Load()),
-		Rejected: r.rejected, MapEpoch: r.smap.Map.Epoch()}
+		Rejected: r.rejected, MapEpoch: r.smap.Map.Epoch(), StartUnixNs: int64(r.start)}
 	for _, n := range r.routers {
 		out.Routers = append(out.Routers, string(n))
 	}
