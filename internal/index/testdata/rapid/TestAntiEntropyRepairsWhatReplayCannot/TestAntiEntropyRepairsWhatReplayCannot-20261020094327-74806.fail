@@ -1,0 +1,333 @@
+# 2026/10/20 09:43:27.606427 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop%: 10
+# 2026/10/20 09:43:27.606439 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup%: 1
+# 2026/10/20 09:43:27.606440 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw maxDelayUs: 2101
+# 2026/10/20 09:43:27.606440 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw window: 1
+# 2026/10/20 09:43:27.606441 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw graceMs: 1
+# 2026/10/20 09:43:27.606442 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw workers: 1
+# 2026/10/20 09:43:27.606443 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw maxBatch: 1
+# 2026/10/20 09:43:27.606443 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw batchDelayMs: 0
+# 2026/10/20 09:43:27.606443 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw replayBuffer: 1
+# 2026/10/20 09:43:27.606444 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw antiEntropyMs: 7
+# 2026/10/20 09:43:27.606453 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw history: []index_test.op{index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:true, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:true, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:true, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}, index_test.op{worker:0x1, store:false, block:0x1}}
+# 2026/10/20 09:43:27.606465 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606468 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606469 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606470 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606470 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606471 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 1
+# 2026/10/20 09:43:27.606471 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606472 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606472 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 0
+# 2026/10/20 09:43:27.606472 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606473 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 2100
+# 2026/10/20 09:43:27.606474 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606476 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606477 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606478 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606479 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606479 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606479 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 1
+# 2026/10/20 09:43:27.606479 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606480 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606480 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 1
+# 2026/10/20 09:43:27.606481 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606482 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606482 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 0
+# 2026/10/20 09:43:27.606482 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606482 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 2101
+# 2026/10/20 09:43:27.606484 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606486 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 10
+# 2026/10/20 09:43:27.606486 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw dup: 1
+# 2026/10/20 09:43:27.606486 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606487 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw drop: 0
+# 2026/10/20 09:43:27.606489 [TestAntiEntropyRepairsWhatReplayCannot] [rapid] draw delay: 0
+# 2026/10/20 09:43:27.606489 [TestAntiEntropyRepairsWhatReplayCannot] worker 1: key 1b906a9949b2a60a0730085ca7f14e33 went back from version 6 to 5 (live true)
+# 
+v0.4.8#16623540498749011350
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x16502e2e6c40bf
+0x835
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x38e38e38e38e4
+0x2
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x167e80b1291cff
+0x834
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x1ef43b360147a1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x9867f1f40f739
+0xa
+0x0
+0x0
+0x1
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0

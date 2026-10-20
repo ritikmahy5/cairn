@@ -3,6 +3,7 @@ package index
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
@@ -175,5 +176,29 @@ func TestColdReplicaWaitsForAWorkerStillOutOfSync(t *testing.T) {
 		Mutations: []sm.Mutation{put(keyIn(1, 1), 0)}})
 	if !r.Warm() || len(out) != 2 {
 		t.Fatalf("after the snapshot: warm %v, %d envelopes", r.Warm(), len(out))
+	}
+}
+
+// A snapshot delayed past a newer delete whose tombstone has since been
+// collected must not bring the deleted key back.
+func TestDelayedSnapshotDoesNotResurrectAForgottenDelete(t *testing.T) {
+	r := NewReplica(testConfig()) // tombstones kept for one second
+	k := keyIn(1, 1)
+	r.Handle(0, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 1, Mutations: []sm.Mutation{put(k, 1)}})
+	r.Handle(0, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 2, Mutations: []sm.Mutation{del(k, 6)}})
+	r.Tick(sm.Time(2 * time.Second)) // the delete's tombstone is collected
+	if r.Stats().TombstonesCollected != 1 {
+		t.Fatalf("%d tombstones collected, want 1", r.Stats().TombstonesCollected)
+	}
+	r.Handle(sm.Time(3*time.Second), "agent-1", &sm.Snapshot{Stream: streamOf(1, 1), OpVersion: 5, HighSeq: 1,
+		Buckets: []uint32{uint32(digest.Bucket(k))}, Mutations: []sm.Mutation{put(k, 5)}})
+	if got := r.LongestPrefix([]keys.BlockKey{k}); len(got) != 0 || r.Stats().BehindForgotten != 1 {
+		t.Fatalf("matches %+v after a snapshot older than the delete (%d ignored)", got, r.Stats().BehindForgotten)
+	}
+	// A snapshot newer than the delete still restores the key.
+	r.Handle(sm.Time(4*time.Second), "agent-1", &sm.Snapshot{Stream: streamOf(1, 1), OpVersion: 7, HighSeq: 3,
+		Buckets: []uint32{uint32(digest.Bucket(k))}, Mutations: []sm.Mutation{put(k, 7)}})
+	if got := r.LongestPrefix([]keys.BlockKey{k}); len(got) != 1 {
+		t.Fatalf("matches %+v after a snapshot newer than the delete", got)
 	}
 }

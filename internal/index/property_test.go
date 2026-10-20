@@ -49,6 +49,9 @@ type world struct {
 	// so repairs come from digests and snapshots rather than the stream.
 	antiEntropy          bool
 	dropP, dupP, maxWait int // drop and duplicate odds in percent; max delay in µs
+	// newest[w][k] is the newest op version the replica has held for k of
+	// worker w, live or as a tombstone, at any step so far.
+	newest map[sm.WorkerID]map[keys.BlockKey]uint64
 }
 
 func agentNode(w sm.WorkerID) sm.NodeID { return sm.NodeID(fmt.Sprintf("agent-%d", w)) }
@@ -164,7 +167,15 @@ func (w *world) checkEveryStep() {
 		// Snapshots write state the stream never carried and close gaps by
 		// moving the watermark, so the replica is no longer the in-order
 		// application of its stream; convergence is checked at the end.
+		// What must hold at every step is that no key goes back to an
+		// older version: that would be a delete (or newer put) undone.
+		w.checkNoKeyGoesBack()
 		return
+	}
+	// In order, a stream never carries a mutation older than one already
+	// applied, so nothing may be ignored as behind a forgotten delete.
+	if n := w.replica.Stats().BehindForgotten; n != 0 {
+		w.t.Fatalf("%d in-order mutations ignored as older than a collected tombstone", n)
 	}
 	for wk := range w.agents {
 		id := sm.StreamID{Worker: wk, WorkerEpoch: 1, Shard: 0, MapEpoch: 1}
@@ -400,4 +411,28 @@ func TestAntiEntropyRepairsWhatReplayCannot(t *testing.T) {
 			}
 		}
 	})
+}
+
+// checkNoKeyGoesBack asserts that the op version the replica holds for each
+// key of each worker never decreases, even after its tombstone is
+// collected; only a collected tombstone may leave the key absent.
+func (w *world) checkNoKeyGoesBack() {
+	if w.newest == nil {
+		w.newest = map[sm.WorkerID]map[keys.BlockKey]uint64{}
+	}
+	for wk, log := range w.log {
+		if w.newest[wk] == nil {
+			w.newest[wk] = map[keys.BlockKey]uint64{}
+		}
+		for _, m := range log {
+			exists, live, _, ver := w.replica.Entry(m.Key, wk)
+			if !exists {
+				continue
+			}
+			if prev := w.newest[wk][m.Key]; ver < prev {
+				w.t.Fatalf("worker %d: key %s went back from version %d to %d (live %v)", wk, m.Key, prev, ver, live)
+			}
+			w.newest[wk][m.Key] = ver
+		}
+	}
 }
