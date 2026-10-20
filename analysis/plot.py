@@ -30,7 +30,8 @@ import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
 
-def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_failed: bool = False):
+def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_failed=frozenset()):
+    """Loads usable runs. A run failing only invariants named in keep_failed is kept, marked as failed."""
     runs, excluded = [], []
     for d in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name != "figures"):
         if not (d / "summary.json").exists():
@@ -43,7 +44,7 @@ def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_fa
         manifest = json.loads((d / "manifest.json").read_text())
         invariants = json.loads((d / "invariants.json").read_text())
         failed = [i["name"] for i in invariants if not i["passed"]]
-        if failed and not keep_failed:
+        if failed and not set(failed) <= keep_failed:
             excluded.append({"run_id": d.name, "reason": "failed invariants: " + ", ".join(failed)})
             continue
         if manifest["git_dirty"] and not include_dirty:
@@ -281,8 +282,11 @@ def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
             pts = {d: [r["summary"][key] for r in lag if fault_of(r)["delay_ms"] == d and r["summary"][key] is not None] for d in delays}
             xs = [xpos(d, zero) for d in delays if pts[d]]
             ax.plot(xs, [statistics.median(pts[d]) for d in delays if pts[d]], marker="o", label=label, color=color)
-            for d in delays:
-                ax.scatter([xpos(d, zero)] * len(pts[d]), pts[d], s=10, alpha=0.5, zorder=3, color=color)
+            for r in lag:
+                if r["summary"][key] is not None:
+                    ax.scatter([xpos(fault_of(r)["delay_ms"], zero)], [r["summary"][key]], s=14, alpha=0.6, zorder=3,
+                               facecolors="none" if r["failed"] else color,
+                               edgecolors="tab:red" if r["failed"] else color)
         for ax in axes[:2]:
             ax.set_xscale("log")
             ax.set_xlabel(f"injected ingest lag (ms, log; 0 drawn at {zero:g})")
@@ -416,8 +420,9 @@ def main() -> int:
         print(f"plot: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
     # Staleness runs whose index never converged are results, not mistakes:
-    # they are kept and drawn marked.
-    runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim, keep_failed=args.experiment == "staleness")
+    # they are kept and drawn marked. Any other failed invariant excludes a run.
+    keep = frozenset({"settled", "convergence"}) if args.experiment == "staleness" else frozenset()
+    runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim, keep_failed=keep)
     for e in excluded:
         print(f"plot: excluded {e['run_id']}: {e['reason']}", file=sys.stderr)
     if not runs:
