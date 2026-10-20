@@ -65,13 +65,15 @@ func TestSimRecovery_LostEngineEventsStartAColdIncarnation(t *testing.T) {
 	}
 }
 
-// A replica that restarts empty is rebuilt from the agents' digest offers.
+// A replica that restarts empty is rebuilt from the agents' digest offers;
+// until then it answers as cold and routers ask its warm peer.
 func TestSimRecovery_ReplicaRestartRebuildsFromAgents(t *testing.T) {
 	for _, seed := range simSeeds(t) {
 		out, _ := runFaulty(t, faultConfig(t, seed,
 			config.Fault{Kind: "replica_restart", AtS: 10, UntilS: 11, Node: "replica-0-0"}))
-		if out.Faults.ReplicaRestarts != 1 || out.ReplicaStats.Snapshots == 0 {
-			t.Fatalf("seed %d: %d restarts, %d snapshots", seed, out.Faults.ReplicaRestarts, out.ReplicaStats.Snapshots)
+		if out.Faults.ReplicaRestarts != 1 || out.ReplicaSnapshots["replica-0-0"] == 0 {
+			t.Fatalf("seed %d: %d restarts, %d snapshots applied by the restarted replica", seed,
+				out.Faults.ReplicaRestarts, out.ReplicaSnapshots["replica-0-0"])
 		}
 	}
 }
@@ -182,8 +184,9 @@ func TestSimRecovery_ReshardingMovesKeysToTheirNewOwners(t *testing.T) {
 		cfg := faultConfig(t, seed, config.Fault{Kind: "reshard", AtS: 10, Shards: 3})
 		cfg.Index.ReshardGraceS = 5
 		out, _ := runFaulty(t, cfg)
-		if out.Faults.Reshards != 1 || out.MapSwitches != uint64(cfg.Router.Replicas) {
-			t.Fatalf("seed %d: %d reshards, %d router switches (want one per router)", seed, out.Faults.Reshards, out.MapSwitches)
+		if out.Faults.Reshards != 1 || out.MapSwitches != uint64(cfg.Router.Replicas) || out.ForcedSwitches != 0 {
+			t.Fatalf("seed %d: %d reshards, %d router switches (want one per router), %d before the new shards were warm",
+				seed, out.Faults.Reshards, out.MapSwitches, out.ForcedSwitches)
 		}
 	}
 }
@@ -216,6 +219,20 @@ func TestSimRecovery_ShrinkingShardMapRetiresNodes(t *testing.T) {
 		out, _ := runFaulty(t, cfg)
 		if out.Faults.Reshards != 1 || out.MapSwitches != uint64(cfg.Router.Replicas) {
 			t.Fatalf("seed %d: %d reshards, %d router switches (want one per router)", seed, out.Faults.Reshards, out.MapSwitches)
+		}
+	}
+}
+
+// Routers that learn of the new map after its replicas have already warmed
+// up switch as soon as they do: the warm notices that came first are kept.
+func TestSimRecovery_LateRoutersSwitchOnEarlierWarmNotices(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		cfg := faultConfig(t, seed, config.Fault{Kind: "reshard", AtS: 10, Shards: 3, DelayMs: 4000})
+		cfg.Index.ReshardGraceS = 10
+		out, _ := runFaulty(t, cfg)
+		if out.MapSwitches != uint64(cfg.Router.Replicas) || out.ForcedSwitches != 0 {
+			t.Fatalf("seed %d: %d router switches (want one per router), %d forced by an answer under the new map",
+				seed, out.MapSwitches, out.ForcedSwitches)
 		}
 	}
 }

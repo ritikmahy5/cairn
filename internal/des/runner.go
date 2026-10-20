@@ -51,13 +51,17 @@ type RunOutput struct {
 	Hedges uint64
 	// Faults counts what injected faults did.
 	Faults FaultStats
-	// MapSwitches counts routers' moves to a new shard map.
-	MapSwitches uint64
+	// MapSwitches counts routers' moves to a new shard map, and
+	// ForcedSwitches those made before every new shard was known warm.
+	MapSwitches, ForcedSwitches uint64
+	// ColdAnswers counts lookup answers from replicas still being rebuilt.
+	ColdAnswers uint64
 	// FrozenDecisions were made by load alone while routers had heard no
 	// membership heartbeat for longer than their maximum freeze.
 	FrozenDecisions uint64
-	// ReplicaLookups counts the lookups each index replica answered.
-	ReplicaLookups map[sm.NodeID]uint64
+	// ReplicaLookups counts the lookups each index replica answered, and
+	// ReplicaSnapshots the snapshots each applied.
+	ReplicaLookups, ReplicaSnapshots map[sm.NodeID]uint64
 	// AgentStats and ReplicaStats are the counters of every agent and of
 	// every replica (routers' full replicas included), summed.
 	AgentStats   agent.Stats
@@ -226,11 +230,14 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	for _, rt := range r.routers {
 		r.out.FrozenDecisions += rt.Stats().FrozenDecisions
 		r.out.MapSwitches += rt.Stats().MapSwitches
+		r.out.ForcedSwitches += rt.Stats().ForcedSwitches
+		r.out.ColdAnswers += rt.Stats().ColdAnswers
 	}
-	r.out.ReplicaLookups = map[sm.NodeID]uint64{}
+	r.out.ReplicaLookups, r.out.ReplicaSnapshots = map[sm.NodeID]uint64{}, map[sm.NodeID]uint64{}
 	for s, reps := range r.replicas {
 		for i, rep := range reps {
 			r.out.ReplicaLookups[replicaNode(s, i)] = rep.Stats().Lookups
+			r.out.ReplicaSnapshots[replicaNode(s, i)] = rep.Stats().Snapshots
 		}
 	}
 	if r.feed {
