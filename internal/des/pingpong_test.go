@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,5 +151,34 @@ func simSeeds(t *testing.T) []uint64 {
 	for i := range seeds {
 		seeds[i] = uint64(i) + 1
 	}
+	// Seeds that once failed run every time, whatever the count.
+	for _, s := range regressionSeeds(t) {
+		if s > n {
+			seeds = append(seeds, s)
+		}
+	}
 	return seeds
+}
+
+// regressionSeeds reads testdata/sim_regression_seeds.txt: one seed per
+// line, each with a comment naming the failure it reproduced.
+func regressionSeeds(t *testing.T) []uint64 {
+	t.Helper()
+	data, err := os.ReadFile("testdata/sim_regression_seeds.txt")
+	if err != nil {
+		t.Fatalf("regression seeds: %v", err)
+	}
+	var out []uint64
+	for n, line := range strings.Split(string(data), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		s, err := strconv.ParseUint(line, 10, 64)
+		if err != nil {
+			t.Fatalf("testdata/sim_regression_seeds.txt line %d: %q is not a seed", n+1, line)
+		}
+		out = append(out, s)
+	}
+	return out
 }

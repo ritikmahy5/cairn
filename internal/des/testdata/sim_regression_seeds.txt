@@ -1,0 +1,4 @@
+# Simulation seeds that once made a simulation test fail. Every seed listed
+# here runs in every simulation test, however many seeds are requested, so a
+# fixed failure stays fixed. Add the seed a failing run printed, with a
+# comment naming the test and the failure.
