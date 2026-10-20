@@ -4,6 +4,7 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -69,69 +70,81 @@ func listenLoopback(t *testing.T) net.Listener {
 	return l
 }
 
-// A whole live run over real loopback gRPC: two replicas and a router
-// served from this process, workers and agents run by Run, membership and
-// discovery through a real etcd.
-func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
+// testCluster is a deployment served from the test process over real
+// loopback gRPC: one replica per shard (each serving metrics), optionally a
+// router, and a real etcd for membership and discovery.
+type testCluster struct {
+	m   *membership.Etcd
+	ctx context.Context
+}
+
+func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool) *testCluster {
+	t.Helper()
 	e := etcdtest.Start(t)
-	cfg := liveConfig(t)
 	log := slog.New(slog.DiscardHandler)
 	m, err := membership.Connect([]string{e.ClientURL()}, membership.EtcdConfig{Prefix: "/cairn",
 		WorkerTTL: 2 * time.Second, CallTimeout: 2 * time.Second}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = m.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cancel()
+	t.Cleanup(func() { cancel(); wg.Wait(); _ = m.Close() })
 
-	// Replicas, one per shard.
-	lis := []net.Listener{listenLoopback(t), listenLoopback(t)}
-	smap, err := shardmap.Uniform(1, 2, 1, cfg.Index.VnodesPerNode, setup.ReplicaNode)
+	n := cfg.Index.Shards
+	smap, err := shardmap.Uniform(1, n, 1, cfg.Index.VnodesPerNode, setup.ReplicaNode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addrs := map[sm.NodeID]string{"replica-0-0": lis[0].Addr().String(), "replica-1-0": lis[1].Addr().String()}
+	lis := make([]net.Listener, n)
+	addrs := map[sm.NodeID]string{}
+	for s := range n {
+		lis[s] = listenLoopback(t)
+		addrs[setup.ReplicaNode(s, 0)] = lis[s].Addr().String()
+	}
 	if err := m.PublishShardMap(ctx, membership.ShardMap{Map: smap, Addrs: addrs}); err != nil {
 		t.Fatal(err)
 	}
-	for s := range 2 {
+	for s := range n {
 		srv := NewIndexServer(index.NewReplica(setup.Replica(cfg, uint32(s), 1)), NewClock())
 		gs := grpc.NewServer()
 		cairnv1.RegisterIndexServiceServer(gs, srv)
 		node := setup.ReplicaNode(s, 0)
-		ann := membership.Announcement{Kind: "replica", Node: node, Addr: addrs[node], MapEpoch: 1}
-		if s == 0 { // one replica serves metrics, to check scraping
-			reg := obs.NewRegistry()
-			reg.MustRegister(srv.ReplicaCollector(prometheus.Labels{"node": string(node)}))
-			ml := listenLoopback(t)
-			ann.MetricsAddr = ml.Addr().String()
-			wg.Go(func() { _ = obs.Serve(ctx, ml, reg) })
-		}
+		reg := obs.NewRegistry()
+		reg.MustRegister(srv.ReplicaCollector(prometheus.Labels{"node": string(node)}))
+		ml := listenLoopback(t)
+		ann := membership.Announcement{Kind: "replica", Node: node, Addr: addrs[node], MapEpoch: 1, MetricsAddr: ml.Addr().String()}
+		wg.Go(func() { _ = obs.Serve(ctx, ml, reg) })
 		wg.Go(func() { srv.Run(ctx) })
 		wg.Go(func() { _ = ServeAnnounced(ctx, gs, lis[s], m, ann, 2*time.Second) })
 	}
-
-	// The router.
-	source, policy, err := setup.Policy(cfg, nil)
-	if err != nil {
-		t.Fatal(err)
+	if withRouter {
+		source, policy, err := setup.Policy(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
+		t.Cleanup(pool.Close)
+		rsrv := NewRouterServer(route.New(setup.Router(cfg, setup.Workers(cfg), source, policy, smap)), setup.Namespace(cfg).ID(),
+			NewClock(), IndexClientsAt(pool, addrs), setup.Ms(cfg.Router.Lookup.TimeoutMs))
+		rl := listenLoopback(t)
+		rgs := grpc.NewServer()
+		cairnv1.RegisterRouterServiceServer(rgs, rsrv)
+		wg.Go(func() { _ = rsrv.Run(ctx, m) })
+		wg.Go(func() {
+			_ = ServeAnnounced(ctx, rgs, rl, m, membership.Announcement{Kind: "router", Node: "router-1", Addr: rl.Addr().String(), MapEpoch: 1}, 2*time.Second)
+		})
 	}
-	pool := NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
-	defer pool.Close()
-	rsrv := NewRouterServer(route.New(setup.Router(cfg, setup.Workers(cfg), source, policy, smap)), setup.Namespace(cfg).ID(),
-		NewClock(), IndexClientsAt(pool, addrs), setup.Ms(cfg.Router.Lookup.TimeoutMs))
-	rl := listenLoopback(t)
-	rgs := grpc.NewServer()
-	cairnv1.RegisterRouterServiceServer(rgs, rsrv)
-	wg.Go(func() { _ = rsrv.Run(ctx, m) })
-	wg.Go(func() {
-		_ = ServeAnnounced(ctx, rgs, rl, m, membership.Announcement{Kind: "router", Node: "router-1", Addr: rl.Addr().String(), MapEpoch: 1}, 2*time.Second)
-	})
+	return &testCluster{m: m, ctx: ctx}
+}
 
+// A whole live run over real loopback gRPC: two replicas and a router
+// served from this process, workers and agents run by Run, membership and
+// discovery through a real etcd.
+func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
+	cfg := liveConfig(t)
+	cl := startTestCluster(t, cfg, true)
+	m, ctx, log := cl.m, cl.ctx, slog.New(slog.DiscardHandler)
 	sink := &memorySink{}
 	var mu sync.Mutex
 	scrapes := map[string]int{}
@@ -173,4 +186,73 @@ func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
 		t.Fatalf("scrapes %v, want at least the first and the last of replica-0-0", scrapes)
 	}
 	t.Logf("%d requests, %d blocks claimed, %d reused, transport %+v, scrapes %v", out.Requests, claimed, reused, out.Transport, scrapes)
+}
+
+type scrapeStore struct {
+	mu      sync.Mutex
+	scrapes []results.Scrape
+}
+
+func (s *scrapeStore) add(node string, at time.Time, body []byte) error {
+	head := fmt.Sprintf("# scraped_at %s unix_ns %d\n", at.UTC().Format(time.RFC3339Nano), at.UnixNano())
+	sc, err := results.ParseScrape(node, append([]byte(head), body...))
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scrapes = append(s.scrapes, sc)
+	return nil
+}
+
+func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
+	c := config.Default()
+	c.Experiment, c.Mode, c.Seed, c.Workload.Kind = "index-scaling", config.ModeLive, 1, "mutations"
+	c.DurationS, c.WarmupS = 3, 1
+	c.Fleet.Workers = 8
+	c.Workload.Mutations = config.Mutations{RatePerWorker: 2000, BlocksPerWorker: 256, ChainBlocks: 16}
+	c.Index.Shards, c.Index.Replicas = 2, 1
+	c.Membership.LeaseTTLMs, c.Membership.RenewMs = 2000, 500
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cl := startTestCluster(t, &c, false)
+	store := &scrapeStore{}
+	out, err := LoadGen(cl.ctx, RunConfig{Config: &c, Members: cl.m, Log: slog.New(slog.DiscardHandler), Wait: 10 * time.Second,
+		Drain: 20 * time.Second, ScrapeEvery: 500 * time.Millisecond, Scrape: store.add})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Invariants[0].Passed {
+		t.Fatalf("invariant: %+v", out.Invariants[0])
+	}
+	last := out.Series[len(out.Series)-1]
+	if last.Pending+last.Unacked != 0 || last.Acked != last.Offered {
+		t.Fatalf("backlog never drained: %+v", last)
+	}
+	sum := results.ComputeLoadSummary(out.Series, store.scrapes, &c, out.StartUnixNs, out.OfferEndNs)
+	// With one replica per shard, every offered mutation is applied exactly
+	// once, so the final scrapes account for every mutation.
+	var applied float64
+	for _, r := range sum.Replicas {
+		var final float64
+		for _, s := range store.scrapes {
+			if s.Node == r.Node {
+				final = s.Value["cairn_replica_mutations_applied_total"]
+			}
+		}
+		applied += final
+	}
+	if uint64(applied) != last.Offered || len(sum.Replicas) != 2 {
+		t.Fatalf("replicas applied %.0f mutations, agents offered %d (%d replicas scraped)", applied, last.Offered, len(sum.Replicas))
+	}
+	// The generator's pacing, loosely: 8 workers at 2,000 mutations/s.
+	if sum.OfferedPerS < 0.65*16000 || sum.OfferedPerS > 1.35*16000 {
+		t.Fatalf("offered %.0f mutations/s, configured 16,000", sum.OfferedPerS)
+	}
+	if sum.DrainedAtNs == nil {
+		t.Fatal("summary says the backlog never drained")
+	}
+	t.Logf("offered %.0f/s, acked %.0f/s, applied %.0f/s, backlog max %d, drained %.2f s after offering stopped, transport %+v",
+		sum.OfferedPerS, sum.AckedPerS, sum.AppliedPerS, sum.BacklogMax, float64(*sum.DrainedAtNs-sum.OfferEndNs)/1e9, out.Transport)
 }

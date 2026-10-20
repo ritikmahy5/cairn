@@ -109,6 +109,9 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 	if err := run.WriteFile("config.resolved.yaml", resolved); err != nil {
 		return "", "", err
 	}
+	if cfg.Workload.Kind == "mutations" {
+		return runLoadGen(cfg, run, lo, stderr)
+	}
 	records, err := run.CreateRecords("requests.jsonl.gz")
 	if err != nil {
 		return "", "", err
