@@ -66,6 +66,7 @@ func runLive(cfg *config.Config, run *results.Run, trace io.Reader, records *res
 	summary.Extra["policy"] = cfg.Router.Policy
 	summary.Extra["labels"] = labels(cfg)
 	summary.Extra["map_epoch"] = out.MapEpoch
+	summary.Extra["start_unix_ns"] = out.StartUnixNs
 	summary.Extra["routers"] = out.Routers
 	summary.Extra["transport"] = out.Transport
 	summary.Extra["unfinished"] = out.Unfinished
