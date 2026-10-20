@@ -15,8 +15,9 @@ they are.
 
 ## Building and testing
 
-Requirements: Go 1.27.1 or newer, GNU Make, Git, and Python 3.10+ for the
-helper scripts. Development tools (golangci-lint and friends) are installed
+Requirements: Go 1.27.3 (any Go 1.21+ downloads it automatically from the
+version in `go.mod`), GNU Make, Git, and Python 3.10+ for the helper scripts.
+Development tools (golangci-lint and friends) are installed
 automatically into `.tools/bin` at pinned versions the first time a target
 needs them.
 
