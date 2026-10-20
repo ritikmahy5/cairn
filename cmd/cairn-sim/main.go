@@ -3,6 +3,7 @@
 // Usage:
 //
 //	cairn-sim validate <config.yaml>   check a run configuration and exit
+//	cairn-sim microbench               run the microbenchmarks into results/microbench/
 //
 // Exit status: 0 on success, 1 if the configuration is invalid, 2 on a usage
 // error.
@@ -21,6 +22,7 @@ const usage = `usage: cairn-sim <command> [arguments]
 
 commands:
   validate <config.yaml>   check a run configuration and report every problem
+  microbench               run the microbenchmark suite into results/microbench/<run-id>/
 `
 
 func main() {
@@ -41,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return validate(args[1], stdout, stderr)
+	case "microbench":
+		return microbenchCmd(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		_, _ = fmt.Fprint(stdout, usage)
 		return 0

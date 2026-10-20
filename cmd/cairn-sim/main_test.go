@@ -45,3 +45,12 @@ func TestUsageErrors(t *testing.T) {
 		t.Errorf("help: exit %d, stdout: %s", code, stdout)
 	}
 }
+
+// Test binaries carry no version-control stamp, so microbench must refuse
+// to write results rather than record an unknown commit.
+func TestMicrobenchRefusesUnstampedBinary(t *testing.T) {
+	code, _, stderr := runCLI("microbench", "-results", t.TempDir())
+	if code != 1 || !strings.Contains(stderr, "version-control stamp") {
+		t.Fatalf("exit %d, stderr: %s", code, stderr)
+	}
+}
