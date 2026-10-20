@@ -139,3 +139,18 @@ func TestSummaryMetricsFollowTheContractFormulas(t *testing.T) {
 		t.Error("empty summary reports values")
 	}
 }
+
+func TestRunIDPartsAreUnambiguous(t *testing.T) {
+	for id, want := range map[string][3]string{
+		"20261020T010203Z-abcdef0-3":              {"3", "", ""},
+		"20261020T010203Z-abcdef0-3-24":           {"3", "-24", ""},
+		"20261020T010203Z-abcdef0-3-d94631":       {"3", "", "-d94631"},
+		"20261020T010203Z-abcdef0-3-123456":       {"3", "", "-123456"}, // a tag of digits only
+		"20261020T010203Z-abcdef0-3-10000-123456": {"3", "-10000", "-123456"},
+	} {
+		m := runIDPattern.FindStringSubmatch(id)
+		if m == nil || [3]string{m[1], m[2], m[3]} != want {
+			t.Errorf("%s: parts %q, want %q", id, m, want)
+		}
+	}
+}

@@ -75,6 +75,8 @@ func (s Sweep) MarshalYAML() (any, error) {
 func sweepField(path string) string { return "sweep[" + path + "]" }
 
 // maxSweepPoints bounds the number of runs one configuration may expand to.
+// Run ids rely on it: a point's position has at most five digits, so it
+// cannot be confused with the six-digit configuration tag after it.
 const maxSweepPoints = 10_000
 
 // Expand returns one configuration per point of the sweep's Cartesian

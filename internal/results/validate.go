@@ -21,8 +21,10 @@ import (
 var (
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// The configuration tag at the end is absent from ids written before it
-	// existed.
-	runIDPattern = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{7}-(\d+)(-\d+)?(-[0-9a-f]{6})?$`)
+	// existed. A sweep point's position has at most five digits (a sweep
+	// expands to at most 10,000 runs) and a tag exactly six, so a tag made
+	// only of digits is not mistaken for a position.
+	runIDPattern = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{7}-(\d+)(-\d{1,5})?(-[0-9a-f]{6})?$`)
 )
 
 // ValidateDir checks that dir is a complete run directory: every required
