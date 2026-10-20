@@ -468,3 +468,19 @@ func TestLookupsGoToTheFasterReplica(t *testing.T) {
 		t.Fatalf("hedge delay for the fast replica %v, want 1ms", d)
 	}
 }
+
+// A replica that has not yet heard of a worker's restart still reports the
+// old incarnation's blocks; a router that knows the new lease ignores them.
+func TestMatchesOfAReplacedIncarnationAreIgnored(t *testing.T) {
+	g := newLookupRig(t, 4, map[sm.WorkerID]int{1: 8}) // held by incarnation 1
+	g.router.Handle(0, "registry", &sm.MembershipUpdate{Worker: 1, Incarnation: 2, Alive: true})
+	_, out := g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	var d []Decision
+	for _, e := range out {
+		ds, _ := g.answer(1, e)
+		d = append(d, ds...)
+	}
+	if len(d) != 1 || d[0].Claimed != 0 || g.router.Stats().StaleIncarnationMatches == 0 {
+		t.Fatalf("decision %+v stats %+v", d, g.router.Stats())
+	}
+}

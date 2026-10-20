@@ -20,6 +20,15 @@
 //     resident keys it owns, and answers with a snapshot of the buckets
 //     the replica finds different.
 //
+// When the worker's cache is cleared, or the agent misses engine events
+// and so can no longer trust its resident set, the agent starts a new
+// incarnation of the worker: a higher worker epoch, empty streams and an
+// empty resident set. It announces the new epoch to every replica at once
+// (an empty digest offer), which makes the old incarnation's entries dead,
+// and renews the lease under it, which tells routers to ignore them. Until
+// the worker's cache refills the index knows less than the worker: lost
+// reuse, never a false match.
+//
 // The agent is a sans-I/O state machine: it never reads a clock, starts
 // goroutines or does I/O.
 package agent
@@ -107,6 +116,9 @@ type EngineEvent struct {
 	TokenIDs  []uint32
 	BlockSize uint32
 	Tier      uint8
+	// Seq numbers the engine's events 1, 2, 3, ... so the agent can tell
+	// when it missed some; 0 means the engine does not number its events.
+	Seq uint64
 }
 
 type block struct {
@@ -136,6 +148,9 @@ type Stats struct {
 	UnknownParent, UnknownBlock, InvalidEvents       uint64
 	ReplayOutOfRange, BufferOverflow, StaleAcks      uint64
 	DigestOffers, Snapshots, SnapshotKeys            uint64
+	// EpochBumps counts new incarnations started, and EventGaps the times
+	// engine events were found missing.
+	EpochBumps, EventGaps uint64
 }
 
 // Plus returns the field-by-field sum of s and o.
@@ -147,7 +162,8 @@ func (s Stats) Plus(o Stats) Stats {
 		InvalidEvents: s.InvalidEvents + o.InvalidEvents, ReplayOutOfRange: s.ReplayOutOfRange + o.ReplayOutOfRange,
 		BufferOverflow: s.BufferOverflow + o.BufferOverflow, StaleAcks: s.StaleAcks + o.StaleAcks,
 		DigestOffers: s.DigestOffers + o.DigestOffers, Snapshots: s.Snapshots + o.Snapshots,
-		SnapshotKeys: s.SnapshotKeys + o.SnapshotKeys,
+		SnapshotKeys: s.SnapshotKeys + o.SnapshotKeys, EpochBumps: s.EpochBumps + o.EpochBumps,
+		EventGaps: s.EventGaps + o.EventGaps,
 	}
 }
 
@@ -162,6 +178,8 @@ type Agent struct {
 	digests   map[uint32]*digest.Digest // of the resident keys each shard owns
 	nextRenew sm.Time                   // when the lease is next renewed; 0 renews at once
 	nextOffer sm.Time                   // when digests are next offered; 0 offers at once
+	announce  bool                      // the current incarnation is not yet announced to the replicas
+	engineSeq uint64                    // the last engine event's sequence number
 	stats     Stats
 }
 
@@ -171,12 +189,16 @@ func New(cfg Config) *Agent {
 	if err := cfg.Validate(); err != nil {
 		panic(err)
 	}
-	a := &Agent{
-		cfg: cfg, ns: cfg.Namespace.ID(),
-		blocks: map[uint64]block{}, resident: map[keys.BlockKey]uint8{}, streams: map[uint32]*stream{},
-		digests: map[uint32]*digest.Digest{},
-	}
-	for _, s := range cfg.Map.Shards() {
+	a := &Agent{cfg: cfg, ns: cfg.Namespace.ID()}
+	a.reset()
+	return a
+}
+
+// reset empties the agent for a new incarnation of the worker.
+func (a *Agent) reset() {
+	a.blocks, a.resident = map[uint64]block{}, map[keys.BlockKey]uint8{}
+	a.streams, a.digests = map[uint32]*stream{}, map[uint32]*digest.Digest{}
+	for _, s := range a.cfg.Map.Shards() {
 		a.digests[s.ID] = &digest.Digest{}
 		st := &stream{shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
 		for _, r := range s.Replicas {
@@ -184,8 +206,21 @@ func New(cfg Config) *Agent {
 		}
 		a.streams[s.ID] = st
 	}
-	return a
+	a.announce = true
 }
+
+// bump starts a new incarnation of the worker with nothing resident: the
+// index drops the old incarnation's entries as soon as it hears of the new
+// one, which the next Tick announces at once and renews the lease under.
+func (a *Agent) bump() {
+	a.cfg.WorkerEpoch++
+	a.stats.EpochBumps++
+	a.reset()
+	a.nextRenew = 0
+}
+
+// WorkerEpoch returns the worker incarnation the agent speaks for.
+func (a *Agent) WorkerEpoch() uint32 { return a.cfg.WorkerEpoch }
 
 // Stats returns the agent's counters.
 func (a *Agent) Stats() Stats { return a.stats }
@@ -206,6 +241,15 @@ func (a *Agent) shardOf(head keys.BlockKey) uint32 {
 // OnEngineEvent processes one cache event and returns the batches to send.
 func (a *Agent) OnEngineEvent(now sm.Time, ev EngineEvent) []sm.Envelope {
 	a.stats.Events++
+	if ev.Seq != 0 {
+		if ev.Seq != a.engineSeq+1 && a.engineSeq != 0 {
+			// Events were lost: the resident set may be wrong in ways no
+			// later event reveals, so start over cold.
+			a.stats.EventGaps++
+			a.bump()
+		}
+		a.engineSeq = ev.Seq
+	}
 	var out []sm.Envelope
 	switch ev.Kind {
 	case BlocksStored:
@@ -221,12 +265,9 @@ func (a *Agent) OnEngineEvent(now sm.Time, ev EngineEvent) []sm.Envelope {
 			out = append(out, a.remove(now, b)...)
 		}
 	case AllCleared:
-		hashes := slices.Sorted(maps.Keys(a.blocks))
-		for _, h := range hashes {
-			b := a.blocks[h]
-			delete(a.blocks, h)
-			out = append(out, a.remove(now, b)...)
-		}
+		// One new incarnation instead of a delete per block: replicas drop
+		// the old incarnation's entries together, however many there were.
+		a.bump()
 	default:
 		a.stats.InvalidEvents++
 	}
@@ -460,8 +501,9 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 		out = append(out, sm.Envelope{To: a.cfg.Registry, Msg: &sm.LeaseRenew{Worker: a.cfg.Worker, Incarnation: a.cfg.WorkerEpoch}})
 		a.nextRenew = now.Add(a.cfg.RenewEvery)
 	}
-	offer := a.cfg.AntiEntropyEvery > 0 && now >= a.nextOffer
+	offer := a.announce || a.cfg.AntiEntropyEvery > 0 && now >= a.nextOffer
 	if offer {
+		a.announce = false
 		a.nextOffer = now.Add(a.cfg.AntiEntropyEvery)
 	}
 	for _, id := range slices.Sorted(maps.Keys(a.streams)) {
@@ -497,7 +539,9 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 	if a.cfg.Registry != "" {
 		consider(a.nextRenew)
 	}
-	if a.cfg.AntiEntropyEvery > 0 {
+	if a.announce {
+		consider(0)
+	} else if a.cfg.AntiEntropyEvery > 0 {
 		consider(a.nextOffer)
 	}
 	for _, st := range a.streams {
