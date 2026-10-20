@@ -36,6 +36,7 @@ router:
   score: { alpha: 2.0, beta: 0.5, epsilon: 0.1 }
   lookup: { parallelism: 2, hedge_after_quantile: 0.9, timeout_ms: 20 }
   load_sample_ms: 50
+membership: { lease_ttl_ms: 2000, renew_ms: 500, grace_ms: 300 }
 network:
   latency: { dist: lognormal, median_us: 300, p99_us: 3000 }
   loss: 0.01
