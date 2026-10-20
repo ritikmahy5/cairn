@@ -27,7 +27,7 @@ commands:
   validate <config.yaml>   check a run configuration and report every problem
   run <config.yaml>        run every point of the configuration into results/<experiment>/<run-id>/
   check <run-dir>...       validate run directories against the results format
-  points <config.yaml>     list sweep points: point, shards, replicas, routers
+  points <config.yaml>     list sweep points: point, shards, replicas, routers, policy
   microbench               run the microbenchmark suite into results/microbench/<run-id>/
 `
 

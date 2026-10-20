@@ -26,6 +26,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&lo.wait, "wait", time.Minute, "live mode: how long to wait for the shard map and routers")
 	fs.DurationVar(&lo.drain, "drain", time.Minute, "live mode: how long to wait for requests in flight after the last one is issued")
 	fs.DurationVar(&lo.scrapeEvery, "scrape-every", 5*time.Second, "live mode: interval between metrics scrapes")
+	fs.StringVar(&lo.redis, "redis", "", "live mode, router.policy shared_store: the Redis holding the shared store")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -197,8 +198,8 @@ func labels(cfg *config.Config) map[string]any {
 }
 
 // pointsCmd lists a configuration's sweep points with the deployment each
-// needs, one per line: point, shards, replicas per shard, routers. A
-// script that brings up a cluster per point reads it.
+// needs, one per line: point, shards, replicas per shard, routers, routing
+// policy. A script that brings up a cluster per point reads it.
 func pointsCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim points <config.yaml>")
@@ -215,7 +216,7 @@ func pointsCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for i, p := range points {
-		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas)
+		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\t%s\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas, p.Router.Policy)
 	}
 	return 0
 }

@@ -58,6 +58,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	announceTTL := fs.Duration("announce-ttl", 3*time.Second, "lease time-to-live of this router's announcement (whole seconds)")
 	mapWait := fs.Duration("map-wait", time.Minute, "how long to wait for a shard map to be published")
 	metrics := fs.String("metrics", ":9100", "Prometheus metrics listen address (empty: no metrics)")
+	redisAddr := fs.String("redis", "", "for router.policy shared_store: the Redis holding the shared store")
 	metricsAdvertise := fs.String("metrics-advertise", "", "address others scrape metrics at (default: the advertised host with the metrics port)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -68,7 +69,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
-	err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *advertise, *metrics, *metricsAdvertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait)
+	err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *advertise, *metrics, *metricsAdvertise, *redisAddr, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait)
 	if err != nil {
 		log.Error("cairn-router failed", "err", err)
 		return 1
@@ -77,7 +78,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, advertise, metrics, metricsAdvertise string, endpoints []string,
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, advertise, metrics, metricsAdvertise, redisAddr string, endpoints []string,
 	prefix string, announceTTL, mapWait time.Duration) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -106,21 +107,34 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	first, _, err := live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
-		log.Warn("a newer shard map was published; this router keeps using the epoch it started with",
-			"new_epoch", s.Map.Epoch())
-	})
-	if err != nil {
-		return err
+	pool := live.NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
+	defer pool.Close()
+	var first membership.ShardMap
+	var clients live.IndexClients
+	if cfg.Router.Policy == "shared_store" {
+		// The shared-store baseline looks up every segment in one Redis.
+		if redisAddr == "" {
+			return fmt.Errorf("router.policy shared_store needs -redis")
+		}
+		store := live.NewSharedStore(redisAddr)
+		defer func() { _ = store.Close() }()
+		first, clients = membership.ShardMap{Map: live.StoreMap()}, store.Clients()
+	} else {
+		first, _, err = live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
+			log.Warn("a newer shard map was published; this router keeps using the epoch it started with",
+				"new_epoch", s.Map.Epoch())
+		})
+		if err != nil {
+			return err
+		}
+		clients = live.IndexClientsAt(pool, first.Addrs)
 	}
 	rc := setup.Router(cfg, setup.Workers(cfg), source, policy, first.Map)
 	if err := rc.Validate(); err != nil {
 		return err
 	}
-	pool := live.NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
-	defer pool.Close()
 	timeout := setup.Ms(cfg.Router.Lookup.TimeoutMs)
-	srv := live.NewRouterServer(route.New(rc), setup.Namespace(cfg).ID(), live.NewClock(), live.IndexClientsAt(pool, first.Addrs), timeout)
+	srv := live.NewRouterServer(route.New(rc), setup.Namespace(cfg).ID(), live.NewClock(), clients, timeout)
 
 	lis, err := net.Listen("tcp", listen)
 	if err != nil {

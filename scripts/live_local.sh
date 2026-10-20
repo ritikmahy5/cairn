@@ -19,11 +19,13 @@ fi
 bin/cairn-sim validate "$cfg" >/dev/null
 
 status=0
-while read -r n shards replicas routers <&3; do
+while read -r n shards replicas routers policy <&3; do
 	dir=$(mktemp -d)
 	cp "$cfg" "$dir/run.yaml"
+	store=()
+	if [ "$policy" = shared_store ]; then store=(--redis); fi
 	python3 scripts/compose_cluster.py --out "$dir" --shards "$shards" --replicas "$replicas" --routers "$routers" \
-		--no-toxiproxy --config ./run.yaml --point "$n"
+		--no-toxiproxy --config ./run.yaml --point "$n" ${store[@]+"${store[@]}"}
 	compose=(docker compose -p cairn-scaling -f "$dir/compose.yaml")
 	echo "== point $n: $shards shards x $replicas replicas, $routers routers"
 	"${compose[@]}" up -d --quiet-pull </dev/null >/dev/null 2>&1
@@ -36,7 +38,7 @@ while read -r n shards replicas routers <&3; do
 		"${compose[@]}" run --rm ctl </dev/null || true
 		echo "point $n: cluster never became healthy" >&2
 		status=1
-	elif ! "${compose[@]}" run --rm sim run -point "$n" -etcd etcd:2379 -drain 120s \
+	elif ! "${compose[@]}" run --rm sim run -point "$n" -etcd etcd:2379 -redis redis:6379 -drain 120s \
 		-notes "local cluster: $shards x $replicas replicas, $routers routers, image $CAIRN_IMAGE" /etc/cairn/cluster.yaml </dev/null; then
 		status=1
 	fi

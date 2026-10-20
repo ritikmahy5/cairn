@@ -45,6 +45,8 @@ type RunConfig struct {
 	// Drain bounds how long to wait, after the workload has issued its
 	// last request, for requests still in flight.
 	Drain time.Duration
+	// Store, set for policy "shared_store", replaces the index replicas.
+	Store *SharedStore
 	// Scrape receives the Prometheus metrics of every announced component
 	// that serves them, scraped at the start, every ScrapeEvery, and at
 	// the end of the run. Nil disables scraping.
@@ -109,6 +111,7 @@ type liveRun struct {
 	smap     membership.ShardMap
 	routers  []sm.NodeID
 	rclients RouterClients
+	iclients IndexClients
 	pool     *Pool
 	src      sim.Source
 	workers  []*liveWorker
@@ -150,18 +153,12 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 		feed: source == route.SourceIndex, pending: map[uint64]*liveRequest{}, done: make(chan finishedReq, 1024),
 		pool: NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))}
 
-	smap, _, err := FollowShardMap(ctx, rc.Members, rc.Wait, func(s membership.ShardMap) {
-		r.log.Warn("a newer shard map was published during the run; agents keep the epoch they started with", "new_epoch", s.Map.Epoch())
-	})
+	smap, clients, err := indexFor(ctx, rc, r.pool)
 	if err != nil {
 		r.pool.Close()
 		return nil, err
 	}
-	if err := matchesConfig(smap, c); err != nil {
-		r.pool.Close()
-		return nil, err
-	}
-	r.smap = smap
+	r.smap, r.iclients = smap, clients
 	if err := r.findRouters(ctx); err != nil {
 		r.pool.Close()
 		return nil, err
@@ -252,7 +249,7 @@ func (r *liveRun) buildWorkers() {
 		lw := &liveWorker{id: id, worker: sim.NewWorker(sim.WorkerConfig{ID: id, BlockSize: r.bs,
 			CapacityBlocks: c.Fleet.CapacityBlocks, MaxConcurrency: c.Fleet.MaxConcurrency, Cost: cost, Namespace: r.ns})}
 		lw.agent = agent.New(setup.Agent(c, id, incarnation, m, r.routers, "registry"))
-		lw.host = NewAgentHost(lw.agent, r.clock, IndexClientsAt(r.pool, r.smap.Addrs), r.rclients, r.rc.Members, "registry",
+		lw.host = NewAgentHost(lw.agent, r.clock, r.iclients, r.rclients, r.rc.Members, "registry",
 			r.log.With("worker", id))
 		lw.loop = NewLoop(r.clock, func(now sm.Time) []sm.Envelope {
 			r.workerOutput(lw, lw.worker.Advance(now))
@@ -650,4 +647,26 @@ func scrape(ctx context.Context, client *http.Client, addr string) ([]byte, erro
 		return nil, fmt.Errorf("status %s", resp.Status)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
+// indexFor returns the shard map agents and routers use and the clients
+// for its nodes: the shared store under that baseline, otherwise the
+// replicas of the map published in etcd, which must match the config.
+func indexFor(ctx context.Context, rc RunConfig, pool *Pool) (membership.ShardMap, IndexClients, error) {
+	if rc.Config.Router.Policy == "shared_store" {
+		if rc.Store == nil {
+			return membership.ShardMap{}, nil, fmt.Errorf("live: router.policy shared_store needs the store's address")
+		}
+		return membership.ShardMap{Map: StoreMap()}, rc.Store.Clients(), nil
+	}
+	smap, _, err := FollowShardMap(ctx, rc.Members, rc.Wait, func(s membership.ShardMap) {
+		rc.Log.Warn("a newer shard map was published during the run; agents keep the epoch they started with", "new_epoch", s.Map.Epoch())
+	})
+	if err != nil {
+		return membership.ShardMap{}, nil, err
+	}
+	if err := matchesConfig(smap, rc.Config); err != nil {
+		return membership.ShardMap{}, nil, err
+	}
+	return smap, IndexClientsAt(pool, smap.Addrs), nil
 }
