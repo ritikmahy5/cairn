@@ -1,0 +1,8 @@
+# Invalid: "wrokers" is a typo for fleet.workers.
+experiment: config-typo
+mode: des
+seed: 1
+fleet:
+  wrokers: 64
+workload:
+  kind: synthetic

@@ -1,0 +1,299 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const fixtures = "../../testdata/"
+
+// base is a minimal valid document that tests extend.
+const base = "experiment: test\nmode: des\nseed: 1\nworkload:\n  kind: synthetic\n"
+
+func mustParse(t *testing.T, doc string) *Config {
+	t.Helper()
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse failed:\n%v\ndocument:\n%s", err, doc)
+	}
+	return cfg
+}
+
+// parseErrors returns every individual error Parse reported.
+func parseErrors(t *testing.T, doc string) []error {
+	t.Helper()
+	_, err := Parse([]byte(doc))
+	if err == nil {
+		t.Fatalf("Parse accepted an invalid document:\n%s", doc)
+	}
+	return flatten(err)
+}
+
+// fieldError returns the *FieldError for field, failing the test if Parse
+// did not report one.
+func fieldError(t *testing.T, doc, field string) *FieldError {
+	t.Helper()
+	errs := parseErrors(t, doc)
+	for _, e := range errs {
+		var fe *FieldError
+		if errors.As(e, &fe) && fe.Field == field {
+			return fe
+		}
+	}
+	t.Fatalf("no error for field %q; got:\n%v\ndocument:\n%s", field, errors.Join(errs...), doc)
+	return nil
+}
+
+func TestMinimalConfigTakesDefaults(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Default()
+	want.Experiment, want.Mode, want.Seed, want.Workload.Kind = "config-minimal", ModeDES, 1, "synthetic"
+	if !reflect.DeepEqual(*cfg, want) {
+		t.Fatalf("got  %+v\nwant %+v", *cfg, want)
+	}
+}
+
+func TestFullConfigSetsEveryField(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every field in the fixture differs from its default, so comparing with
+	// Default field by field shows that each one was read.
+	assertAllDiffer(t, "", reflect.ValueOf(*cfg), reflect.ValueOf(Default()))
+	if cfg.Namespace.TenantSalt != "tenant-7" || cfg.Index.SegmentLen != 64 || cfg.Router.Policy != "full_replica" {
+		t.Fatalf("unexpected values: %+v", cfg)
+	}
+	if len(cfg.Sweep) != 2 || cfg.Sweep[0].Field != "index.segment_len" || cfg.Sweep[1].Field != "seed" ||
+		len(cfg.Sweep[0].Values) != 5 {
+		t.Fatalf("sweep axes not read in document order: %+v", cfg.Sweep)
+	}
+}
+
+func assertAllDiffer(t *testing.T, path string, got, def reflect.Value) {
+	t.Helper()
+	if got.Kind() == reflect.Struct {
+		for i := range got.NumField() {
+			name := strings.Split(got.Type().Field(i).Tag.Get("yaml"), ",")[0]
+			switch joinPath(path, name) {
+			case "faults", "sweep": // empty by default and checked separately
+				continue
+			case "fleet.cost_model.kind", "fleet.cost_model.provenance", "network.latency.dist":
+				continue // the default is the only value valid without other changes
+			}
+			assertAllDiffer(t, joinPath(path, name), got.Field(i), def.Field(i))
+		}
+		return
+	}
+	if reflect.DeepEqual(got.Interface(), def.Interface()) {
+		t.Errorf("%s still has its default value %v; the fixture should set it", path, got.Interface())
+	}
+}
+
+func TestUnknownFieldsAreReportedWithPathAndLine(t *testing.T) {
+	_, err := Load(fixtures + "synthetic_config_unknown_field.yaml")
+	var unknown *UnknownFieldError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("want an UnknownFieldError, got %v", err)
+	}
+	if unknown.Field != "fleet.wrokers" || unknown.Line != 6 {
+		t.Fatalf("got field %q line %d, want fleet.wrokers line 6", unknown.Field, unknown.Line)
+	}
+	if !strings.Contains(err.Error(), "fleet.wrokers") {
+		t.Fatalf("message %q does not name the field", err)
+	}
+
+	errs := parseErrors(t, base+"colour: blue\nindex:\n  batch:\n    max_mutation: 5\n")
+	var fields []string
+	for _, e := range errs {
+		if errors.As(e, &unknown) {
+			fields = append(fields, unknown.Field)
+		}
+	}
+	if want := []string{"colour", "index.batch.max_mutation"}; !reflect.DeepEqual(fields, want) {
+		t.Fatalf("unknown fields %v, want %v (all of them, in document order)", fields, want)
+	}
+}
+
+func TestDuplicateKeysAreRejected(t *testing.T) {
+	fe := fieldError(t, base+"index:\n  shards: 2\n  shards: 4\n", "index.shards")
+	if fe.Msg != "duplicate key" || fe.Line != 8 {
+		t.Fatalf("got %v, want a duplicate-key error on line 8", fe)
+	}
+	_ = fieldError(t, base+"sweep:\n  seed: [1]\n  seed: [2]\n", "sweep[seed]")
+}
+
+func TestWrongTypesNameTheField(t *testing.T) {
+	for doc, field := range map[string]string{
+		base + "fleet:\n  workers: many\n":          "fleet.workers",
+		base + "fleet: 3\n":                         "fleet",
+		base + "duration_s: [1, 2]\n":               "duration_s",
+		base + "namespace:\n  block_size: 1.5\n":    "namespace.block_size",
+		base + "namespace:\n  block_size: \"16\"\n": "namespace.block_size",
+		base + "fleet:\n  workers: 1e3\n":           "fleet.workers",
+		"experiment: test\nmode: des\nseed: 2.0\n":  "seed",
+		base + "namespace:\n  block_size: -16\n":    "namespace.block_size",
+		base + "namespace:\n  lora_id:\n":           "namespace.lora_id",
+		base + "faults: {kind: crash}\n":            "faults",
+		base + "sweep: [index.segment_len]\n":       "sweep",
+		"experiment: test\nmode: des\nseed: -1\n":   "seed",
+	} {
+		fe := fieldError(t, doc, field)
+		if fe.Line == 0 {
+			t.Errorf("%s: error has no line: %v", field, fe)
+		}
+	}
+}
+
+func TestStringFieldsKeepTheirLiteralText(t *testing.T) {
+	cfg := mustParse(t, base+"namespace:\n  model_revision: 1e10\n  lora_id: 0x10\n")
+	if cfg.Namespace.ModelRevision != "1e10" || cfg.Namespace.LoRAID != "0x10" {
+		t.Fatalf("got revision %q, lora %q; want the literal text", cfg.Namespace.ModelRevision, cfg.Namespace.LoRAID)
+	}
+}
+
+func TestRequiredFields(t *testing.T) {
+	errs := parseErrors(t, "duration_s: 10\n")
+	var missing []string
+	for _, e := range errs {
+		var fe *FieldError
+		if errors.As(e, &fe) && fe.Msg == "is required" {
+			missing = append(missing, fe.Field)
+		}
+	}
+	if want := []string{"experiment", "mode", "seed", "workload.kind"}; !reflect.DeepEqual(missing, want) {
+		t.Fatalf("missing %v, want %v", missing, want)
+	}
+}
+
+func TestDocumentShape(t *testing.T) {
+	for name, doc := range map[string]string{
+		"empty":          "",
+		"comments only":  "# nothing here\n",
+		"two documents":  base + "---\n" + base,
+		"top-level list": "- experiment: test\n",
+		"bad syntax":     "experiment: [unclosed\n",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestValidationRules(t *testing.T) {
+	for _, tc := range []struct{ doc, field string }{
+		{"experiment: Bad_Name\nmode: des\nseed: 1\nworkload:\n  kind: synthetic\n", "experiment"},
+		{"experiment: test\nmode: sim\nseed: 1\nworkload:\n  kind: synthetic\n", "mode"},
+		{base + "duration_s: 0\n", "duration_s"},
+		{base + "duration_s: .nan\n", "duration_s"},
+		{base + "warmup_s: 600\n", "warmup_s"},
+		{base + "fleet:\n  workers: 0\n", "fleet.workers"},
+		{base + "fleet:\n  capacity_blocks: 0\n", "fleet.capacity_blocks"},
+		{base + "fleet:\n  max_concurrency: 0\n", "fleet.max_concurrency"},
+		{base + "fleet:\n  cost_model:\n    kind: quadratic\n", "fleet.cost_model.kind"},
+		{base + "fleet:\n  cost_model:\n    b_us_per_tok: -1\n", "fleet.cost_model.b_us_per_tok"},
+		{base + "fleet:\n  cost_model:\n    provenance: measured\n", "fleet.cost_model.provenance"},
+		{base + "fleet:\n  cost_model:\n    provenance: \"calibrated:\"\n", "fleet.cost_model.provenance"},
+		{base + "namespace:\n  model_id: \"\"\n", "namespace.model_id"},
+		{base + "namespace:\n  block_size: 0\n", "namespace.block_size"},
+		{"experiment: test\nmode: des\nseed: 1\nworkload:\n  kind: replay\n", "workload.kind"},
+		{"experiment: test\nmode: des\nseed: 1\nworkload:\n  kind: mooncake\n", "workload.path"},
+		{base + "  path: traces/x.jsonl\n", "workload.path"},
+		{base + "  time_scale: 0\n", "workload.time_scale"},
+		{base + "index:\n  shards: 0\n", "index.shards"},
+		{base + "index:\n  replicas: 0\n", "index.replicas"},
+		{base + "index:\n  segment_len: 0\n", "index.segment_len"},
+		{base + "index:\n  vnodes_per_node: 0\n", "index.vnodes_per_node"},
+		{base + "index:\n  batch:\n    max_mutations: 0\n", "index.batch.max_mutations"},
+		{base + "index:\n  batch:\n    max_delay_ms: -1\n", "index.batch.max_delay_ms"},
+		{base + "index:\n  replay_buffer_batches: 0\n", "index.replay_buffer_batches"},
+		{base + "index:\n  anti_entropy_interval_s: 0\n", "index.anti_entropy_interval_s"},
+		{base + "router:\n  replicas: 0\n", "router.replicas"},
+		{base + "router:\n  policy: smart\n", "router.policy"},
+		{base + "router:\n  policy: shared_store\n", "router.policy"},
+		{base + "router:\n  score:\n    alpha: -1\n", "router.score.alpha"},
+		{base + "router:\n  score:\n    epsilon: -0.1\n", "router.score.epsilon"},
+		{base + "router:\n  lookup:\n    parallelism: 0\n", "router.lookup.parallelism"},
+		{base + "router:\n  lookup:\n    hedge_after_quantile: 0\n", "router.lookup.hedge_after_quantile"},
+		{base + "router:\n  lookup:\n    hedge_after_quantile: 1.5\n", "router.lookup.hedge_after_quantile"},
+		{base + "network:\n  latency:\n    dist: pareto\n", "network.latency.dist"},
+		{base + "network:\n  latency:\n    median_us: 0\n", "network.latency.median_us"},
+		{base + "network:\n  latency:\n    p99_us: 100\n", "network.latency.p99_us"},
+		{base + "network:\n  latency:\n    dist: constant\n", "network.latency.p99_us"},
+		{base + "network:\n  loss: 1\n", "network.loss"},
+		{base + "network:\n  duplicate: -0.1\n", "network.duplicate"},
+		{base + "network:\n  reorder: 2\n", "network.reorder"},
+		{base + "faults:\n  - {}\n", "faults"},
+	} {
+		fe := fieldError(t, tc.doc, tc.field)
+		if fe.Line == 0 && strings.Contains(tc.doc, tc.field[strings.LastIndex(tc.field, ".")+1:]+":") {
+			t.Errorf("%s: written in the document but the error has no line: %v", tc.field, fe)
+		}
+	}
+}
+
+func TestConstantLatencyAllowsZero(t *testing.T) {
+	cfg := mustParse(t, base+"network:\n  latency: {dist: constant, median_us: 0, p99_us: 0}\n")
+	if cfg.Network.Latency.MedianUs != 0 {
+		t.Fatalf("got %+v", cfg.Network.Latency)
+	}
+}
+
+func TestModeSpecificSettings(t *testing.T) {
+	live := "experiment: test\nmode: live\nseed: 1\nworkload:\n  kind: synthetic\n"
+	mustParse(t, live)
+	mustParse(t, live+"router:\n  policy: shared_store\n")
+	_ = fieldError(t, live+"network:\n  loss: 0.1\n", "network")
+	_ = fieldError(t, live+"router:\n  policy: oracle\n", "router.policy")
+	mustParse(t, base+"router:\n  policy: oracle\n")
+}
+
+func TestSweepValidation(t *testing.T) {
+	cfg := mustParse(t, base+"sweep:\n  index.segment_len: [1, 16]\n  network.loss: [0, 0.1]\n  seed: [7]\n")
+	if len(cfg.Sweep) != 3 || cfg.Sweep[1].Field != "network.loss" {
+		t.Fatalf("got %+v", cfg.Sweep)
+	}
+	for _, tc := range []struct{ doc, field string }{
+		{base + "sweep:\n  index.segment_length: [1]\n", "sweep[index.segment_length]"},
+		{base + "sweep:\n  index: [1]\n", "sweep[index]"},
+		{base + "sweep:\n  index.segment_len: 16\n", "sweep[index.segment_len]"},
+		{base + "sweep:\n  index.segment_len: []\n", "sweep[index.segment_len]"},
+		{base + "sweep:\n  experiment: [a, b]\n", "sweep[experiment]"},
+		{base + "sweep:\n  index.segment_len: [16, many]\n", "sweep[index.segment_len][1]"},
+		{base + "sweep:\n  index.segment_len: [16, 0]\n", "sweep[index.segment_len][1]"},
+		{base + "sweep:\n  router.policy: [cairn, shared_store]\n", "sweep[router.policy][1]"},
+	} {
+		fe := fieldError(t, tc.doc, tc.field)
+		if fe.Line == 0 {
+			t.Errorf("%s: error has no line: %v", tc.field, fe)
+		}
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	for _, name := range []string{
+		"synthetic_config_minimal.yaml", "synthetic_config_full.yaml", "synthetic_config_unknown_field.yaml",
+	} {
+		data, err := os.ReadFile(fixtures + name)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(data)
+	}
+	f.Add([]byte(base + "sweep:\n  seed: [1, *a]\n"))
+	f.Add([]byte("a: &x {b: *x}\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		cfg, err := Parse(data)
+		if err == nil {
+			if verr := cfg.Validate(); verr != nil {
+				t.Fatalf("Parse accepted a config that fails Validate: %v", verr)
+			}
+		}
+	})
+}

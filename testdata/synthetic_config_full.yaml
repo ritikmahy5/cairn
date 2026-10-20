@@ -1,0 +1,38 @@
+# Every field of the run configuration, set to non-default values.
+experiment: config-full
+mode: des
+seed: 1234
+duration_s: 300
+warmup_s: 60
+fleet:
+  workers: 256
+  capacity_blocks: 20000
+  max_concurrency: 8
+  cost_model: { kind: linear_attn, a_ms: 4.0, b_us_per_tok: 50.0, c_ns_per_tok2: 0.25, t_decode_ms: 15.0, provenance: synthetic }
+namespace: { model_id: sim-70b, model_revision: v3, kv_layout: fp8, block_size: 32, lora_id: adapter-a, tenant_salt: tenant-7 }
+workload:
+  kind: mooncake
+  path: traces/example.jsonl
+  time_scale: 0.5
+index:
+  shards: 4
+  replicas: 3
+  segment_len: 64
+  vnodes_per_node: 32
+  batch: { max_mutations: 128, max_delay_ms: 2 }
+  replay_buffer_batches: 512
+  anti_entropy_interval_s: 10
+router:
+  replicas: 3
+  policy: full_replica
+  score: { alpha: 2.0, beta: 0.5, epsilon: 0.1 }
+  lookup: { parallelism: 2, hedge_after_quantile: 0.9 }
+network:
+  latency: { dist: lognormal, median_us: 300, p99_us: 3000 }
+  loss: 0.01
+  duplicate: 0.001
+  reorder: 0.05
+faults: []
+sweep:
+  index.segment_len: [1, 4, 16, 64, 256]
+  seed: [1, 2, 3, 4, 5]

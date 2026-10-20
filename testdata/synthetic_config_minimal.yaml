@@ -1,0 +1,7 @@
+# Smallest valid configuration: only the required fields; everything else
+# takes its default.
+experiment: config-minimal
+mode: des
+seed: 1
+workload:
+  kind: synthetic
