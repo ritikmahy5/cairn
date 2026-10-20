@@ -3,6 +3,7 @@ package des
 import (
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,44 @@ func TestSimConvergenceUnderLossWithinTheReplayWindow(t *testing.T) {
 				t.Fatalf("seed %d: the network dropped nothing", seed)
 			}
 		}
+	}
+}
+
+// Losses the agents' replay buffers cannot cover leave streams with gaps
+// that only anti-entropy closes: with it, every replica still converges.
+func TestSimConvergenceAfterLossBeyondTheReplayWindow(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		for _, policy := range []string{"cairn", "full_replica"} {
+			cfg := smallConfig(t, policy)
+			cfg.Seed = seed
+			cfg.Index.Shards, cfg.Index.Replicas = 2, 2
+			cfg.Index.Batch.MaxMutations, cfg.Index.ReplayBufferBatches = 4, 2
+			cfg.Index.AntiEntropyIntervalS = 1
+			cfg.Network.Loss, cfg.Network.Reorder = 0.2, 0.05
+			out, err := runWith(cfg, nil, nil, &collect{})
+			if err != nil {
+				t.Fatalf("seed %d %s: %v; reproduce with CAIRN_SIM_SEED=%d", seed, policy, err, seed)
+			}
+			invariantsHold(t, policy, out.Invariants)
+			if out.AgentStats.ReplayOutOfRange == 0 || out.ReplicaStats.Snapshots == 0 {
+				t.Fatalf("seed %d %s: %d replays out of range, %d snapshots: the scenario never needed anti-entropy",
+					seed, policy, out.AgentStats.ReplayOutOfRange, out.ReplicaStats.Snapshots)
+			}
+		}
+	}
+}
+
+// The same losses without anti-entropy are beyond repair: the run cannot
+// settle, which is what makes the test above meaningful.
+func TestLossBeyondTheReplayWindowCannotBeRepairedByReplayAlone(t *testing.T) {
+	cfg := smallConfig(t, "cairn")
+	cfg.Index.Shards, cfg.Index.Replicas = 2, 2
+	cfg.Index.Batch.MaxMutations, cfg.Index.ReplayBufferBatches = 4, 2
+	cfg.Index.AntiEntropyIntervalS = 0
+	cfg.Network.Loss, cfg.Network.Reorder = 0.2, 0.05
+	_, err := runWith(cfg, nil, nil, &collect{})
+	if err == nil || !strings.Contains(err.Error(), "did not settle") {
+		t.Fatalf("without anti-entropy the run ended with %v, want it never to settle", err)
 	}
 }
 

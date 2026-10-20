@@ -439,9 +439,9 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		}
 		l.routed = l.routed[n:]
 		return nil, nil
-	case *sm.MutationBatch:
+	case *sm.MutationBatch, *sm.DigestOffer, *sm.Snapshot:
 		if r.replica == nil {
-			panic("route: mutation batch sent to a router without a full replica")
+			panic(fmt.Sprintf("route: %T sent to a router without a full replica", m))
 		}
 		return nil, r.replica.Handle(now, from, m)
 	default:

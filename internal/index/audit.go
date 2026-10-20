@@ -2,7 +2,11 @@ package index
 
 import (
 	"cmp"
+	"fmt"
+	"maps"
+	"slices"
 
+	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -78,4 +82,38 @@ func (r *Replica) Quiescent() bool {
 		}
 	}
 	return true
+}
+
+// CheckDigests recomputes every worker's digest from the entries and
+// reports the first worker whose kept digest differs: the incremental
+// upkeep in apply must never drift from the entries themselves.
+func (r *Replica) CheckDigests() error {
+	want := map[sm.WorkerID]*digest.Digest{}
+	for k, es := range r.entries {
+		for i := range es {
+			if r.current(&es[i]) {
+				d := want[es[i].worker]
+				if d == nil {
+					d = &digest.Digest{}
+					want[es[i].worker] = d
+				}
+				d.Add(k, es[i].tier)
+			}
+		}
+	}
+	for _, w := range slices.Sorted(maps.Keys(r.digests)) {
+		got, exp := r.digests[w], want[w]
+		if exp == nil {
+			exp = &digest.Digest{}
+		}
+		if *got != *exp {
+			return fmt.Errorf("index: shard %d: worker %d's digest differs from its entries in buckets %v", r.cfg.Shard, w, got.Mismatched(exp))
+		}
+	}
+	for w := range want {
+		if r.digests[w] == nil {
+			return fmt.Errorf("index: shard %d: worker %d has live entries but no digest", r.cfg.Shard, w)
+		}
+	}
+	return nil
 }

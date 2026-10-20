@@ -101,7 +101,7 @@ func (c *Config) validateFields() []error {
 	v.nonNegative("index.batch.max_delay_ms", ix.Batch.MaxDelayMs)
 	v.fitsNanos("index.batch.max_delay_ms", ix.Batch.MaxDelayMs, 1e6)
 	v.atLeast("index.replay_buffer_batches", ix.ReplayBufferBatches, 1)
-	v.positive("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS)
+	v.nonNegative("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS) // 0 turns anti-entropy off
 	v.fitsNanos("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS, 1e9)
 	v.positive("index.retransmit_ms", ix.RetransmitMs)
 	v.fitsNanos("index.retransmit_ms", ix.RetransmitMs, 1e6)

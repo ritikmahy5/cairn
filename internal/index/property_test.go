@@ -44,7 +44,10 @@ type world struct {
 	// wakeAt is each node's pending wake-up; older scheduled ticks are stale.
 	wakeAt map[sm.NodeID]sm.Time
 	// lossy is false once the network has healed.
-	lossy                bool
+	lossy bool
+	// antiEntropy is set when replay buffers are too small for the losses,
+	// so repairs come from digests and snapshots rather than the stream.
+	antiEntropy          bool
 	dropP, dupP, maxWait int // drop and duplicate odds in percent; max delay in µs
 }
 
@@ -89,7 +92,15 @@ func (w *world) deliver(now sm.Time, from sm.NodeID, e sm.Envelope) {
 		w.send("replica", w.replica.Handle(now, from, m))
 		w.checkEveryStep()
 		w.wake("replica")
+	case *sm.DigestOffer, *sm.Snapshot:
+		w.send("replica", w.replica.Handle(now, from, e.Msg))
+		w.checkEveryStep()
+		w.wake("replica")
 	case *sm.Ack:
+		a := w.agents[m.Stream.Worker]
+		w.send(e.To, a.Handle(now, "replica", m))
+		w.wake(e.To)
+	case *sm.SnapshotRequest:
 		a := w.agents[m.Stream.Worker]
 		w.send(e.To, a.Handle(now, "replica", m))
 		w.wake(e.To)
@@ -139,6 +150,15 @@ func (w *world) wake(node sm.NodeID) {
 func (w *world) checkEveryStep() {
 	if n := w.replica.Stats().OutOfOrder; n != 0 {
 		w.t.Fatalf("stream order broken: %d mutations applied out of order", n)
+	}
+	if err := w.replica.CheckDigests(); err != nil {
+		w.t.Fatal(err)
+	}
+	if w.antiEntropy {
+		// Snapshots write state the stream never carried and close gaps by
+		// moving the watermark, so the replica is no longer the in-order
+		// application of its stream; convergence is checked at the end.
+		return
 	}
 	for wk := range w.agents {
 		id := sm.StreamID{Worker: wk, WorkerEpoch: 1, Shard: 0, MapEpoch: 1}
@@ -275,6 +295,102 @@ func TestStreamPropertiesUnderAdversarialDelivery(t *testing.T) {
 			}
 			if st, _ := w.replica.Stream(sm.StreamID{Worker: id, WorkerEpoch: 1, Shard: 0, MapEpoch: 1}); st.Watermark != uint64(len(w.log[id])) {
 				t.Fatalf("worker %d: watermark %d, %d mutations sent", id, st.Watermark, len(w.log[id]))
+			}
+		}
+	})
+}
+
+// With replay buffers far too small for the losses, the stream alone cannot
+// recover; digests and snapshots must still bring every worker's entries to
+// its agent's resident set, with the digests kept exact at every step.
+func TestAntiEntropyRepairsWhatReplayCannot(t *testing.T) {
+	var total struct{ cases, outOfRange, snapshots, matches uint64 }
+	defer func() {
+		t.Logf("over all cases: %+v", total)
+		if !t.Failed() && (total.outOfRange == 0 || total.snapshots == 0 || total.matches == 0) {
+			t.Errorf("anti-entropy was never needed: %+v", total)
+		}
+	}()
+	rapid.Check(t, func(t *rapid.T) {
+		w := &world{
+			t: t, sched: des.NewScheduler(), agents: map[sm.WorkerID]*agent.Agent{}, wakeAt: map[sm.NodeID]sm.Time{},
+			log: map[sm.WorkerID][]sm.Mutation{}, lossy: true, antiEntropy: true,
+			dropP:   rapid.IntRange(10, 50).Draw(t, "drop%"),
+			dupP:    rapid.IntRange(0, 30).Draw(t, "dup%"),
+			maxWait: rapid.IntRange(0, 5000).Draw(t, "maxDelayUs"),
+		}
+		w.replica = index.NewReplica(index.Config{
+			Shard: 0, MapEpoch: 1,
+			ReorderWindow:  rapid.IntRange(1, 4).Draw(t, "window"),
+			ReplayRetry:    2 * time.Millisecond,
+			TombstoneGrace: time.Duration(rapid.IntRange(1, 20).Draw(t, "graceMs")) * time.Millisecond,
+		})
+		workers := rapid.IntRange(1, 3).Draw(t, "workers")
+		for i := range workers {
+			id := sm.WorkerID(i + 1)
+			w.agents[id] = agent.New(agent.Config{
+				Worker: id, WorkerEpoch: 1, Namespace: ns, SegmentLen: 4,
+				Map:              shardmap.Single(1, "replica"),
+				MaxBatch:         rapid.IntRange(1, 4).Draw(t, "maxBatch"),
+				BatchDelay:       time.Duration(rapid.IntRange(0, 2).Draw(t, "batchDelayMs")) * time.Millisecond,
+				ReplayBuffer:     rapid.IntRange(1, 3).Draw(t, "replayBuffer"),
+				RetransmitAfter:  5 * time.Millisecond,
+				AntiEntropyEvery: time.Duration(rapid.IntRange(5, 50).Draw(t, "antiEntropyMs")) * time.Millisecond,
+			})
+		}
+		history := rapid.SliceOfN(rapid.Custom(func(t *rapid.T) op {
+			return op{
+				worker: sm.WorkerID(rapid.IntRange(1, workers).Draw(t, "w")),
+				store:  rapid.Bool().Draw(t, "store"),
+				block:  uint64(rapid.IntRange(1, 8).Draw(t, "block")),
+			}
+		}), 20, 150).Draw(t, "history")
+		stored := map[sm.WorkerID]map[uint64]bool{}
+		for i, o := range history {
+			at := sm.Time(time.Duration(i) * 300 * time.Microsecond)
+			w.sched.At(at, "op", func(now sm.Time) {
+				if stored[o.worker] == nil {
+					stored[o.worker] = map[uint64]bool{}
+				}
+				var ev agent.EngineEvent
+				switch {
+				case o.store && !stored[o.worker][o.block]:
+					ev = agent.EngineEvent{Kind: agent.BlocksStored, BlockHashes: []uint64{o.block},
+						TokenIDs: blockTokens(o.block), BlockSize: blockSize}
+				case !o.store && stored[o.worker][o.block]:
+					ev = agent.EngineEvent{Kind: agent.BlocksRemoved, BlockHashes: []uint64{o.block}}
+				default:
+					return
+				}
+				stored[o.worker][o.block] = o.store
+				node := agentNode(o.worker)
+				w.send(node, w.agents[o.worker].OnEngineEvent(now, ev))
+				w.wake(node)
+			})
+		}
+		for id := range w.agents {
+			w.wake(agentNode(id)) // first digest offers
+		}
+		healed := sm.Time(time.Duration(len(history)) * 300 * time.Microsecond)
+		w.sched.RunUntil(healed)
+		w.lossy = false
+		// Agents offer digests forever, so the run is bounded by time: a
+		// few anti-entropy periods after the network heals.
+		w.sched.RunUntil(healed.Add(time.Second))
+
+		total.cases++
+		for _, a := range w.agents {
+			total.outOfRange += a.Stats().ReplayOutOfRange
+		}
+		rs := w.replica.Stats()
+		total.snapshots += rs.Snapshots
+		total.matches += rs.DigestMatches
+		for id, a := range w.agents {
+			if got, want := w.replica.LiveKeys(id), a.Resident(); !maps.Equal(got, want) {
+				t.Fatalf("worker %d did not converge: replica has %d live keys, agent %d", id, len(got), len(want))
+			}
+			if !a.Quiescent() {
+				t.Fatalf("worker %d: batches still unacknowledged a second after the network healed", id)
 			}
 		}
 	})

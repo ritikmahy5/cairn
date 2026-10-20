@@ -13,18 +13,25 @@
 //     replay buffer until all of them acknowledge it. A replica that
 //     reports a gap gets the missing batches again, and batches that stay
 //     unacknowledged are retransmitted after RetransmitAfter, so even a lost
-//     final batch is recovered.
+//     final batch is recovered;
+//   - what replay cannot repair, anti-entropy does: every AntiEntropyEvery,
+//     and at once when a replica asks for batches already gone from the
+//     buffer, the agent offers each replica bucket digests of the worker's
+//     resident keys it owns, and answers with a snapshot of the buckets
+//     the replica finds different.
 //
 // The agent is a sans-I/O state machine: it never reads a clock, starts
 // goroutines or does I/O.
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -52,6 +59,9 @@ type Config struct {
 	BatchDelay      time.Duration
 	ReplayBuffer    int // batches kept per stream for replay
 	RetransmitAfter time.Duration
+	// AntiEntropyEvery is how often digests are offered to every replica;
+	// zero turns anti-entropy off, leaving replay as the only repair.
+	AntiEntropyEvery time.Duration
 }
 
 // Validate reports invalid settings.
@@ -63,6 +73,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("agent: no shard map")
 	case c.Registry != "" && c.RenewEvery <= 0:
 		return fmt.Errorf("agent: lease renewal interval must be positive, got %v", c.RenewEvery)
+	case c.AntiEntropyEvery < 0:
+		return fmt.Errorf("agent: anti-entropy interval must not be negative, got %v", c.AntiEntropyEvery)
 	case c.MaxBatch < 1 || c.BatchDelay < 0 || c.ReplayBuffer < 1 || c.RetransmitAfter <= 0:
 		return fmt.Errorf("agent: max batch %d, batch delay %v, replay buffer %d, retransmit %v out of range",
 			c.MaxBatch, c.BatchDelay, c.ReplayBuffer, c.RetransmitAfter)
@@ -123,6 +135,20 @@ type Stats struct {
 	Events, Mutations, Batches, Retransmits, Replays uint64
 	UnknownParent, UnknownBlock, InvalidEvents       uint64
 	ReplayOutOfRange, BufferOverflow, StaleAcks      uint64
+	DigestOffers, Snapshots, SnapshotKeys            uint64
+}
+
+// Plus returns the field-by-field sum of s and o.
+func (s Stats) Plus(o Stats) Stats {
+	return Stats{
+		Events: s.Events + o.Events, Mutations: s.Mutations + o.Mutations, Batches: s.Batches + o.Batches,
+		Retransmits: s.Retransmits + o.Retransmits, Replays: s.Replays + o.Replays,
+		UnknownParent: s.UnknownParent + o.UnknownParent, UnknownBlock: s.UnknownBlock + o.UnknownBlock,
+		InvalidEvents: s.InvalidEvents + o.InvalidEvents, ReplayOutOfRange: s.ReplayOutOfRange + o.ReplayOutOfRange,
+		BufferOverflow: s.BufferOverflow + o.BufferOverflow, StaleAcks: s.StaleAcks + o.StaleAcks,
+		DigestOffers: s.DigestOffers + o.DigestOffers, Snapshots: s.Snapshots + o.Snapshots,
+		SnapshotKeys: s.SnapshotKeys + o.SnapshotKeys,
+	}
 }
 
 // Agent is the agent of one worker incarnation.
@@ -132,8 +158,10 @@ type Agent struct {
 	blocks    map[uint64]block // by engine hash
 	resident  map[keys.BlockKey]uint8
 	opVersion uint64
-	streams   map[uint32]*stream // by shard
-	nextRenew sm.Time            // when the lease is next renewed; 0 renews at once
+	streams   map[uint32]*stream        // by shard
+	digests   map[uint32]*digest.Digest // of the resident keys each shard owns
+	nextRenew sm.Time                   // when the lease is next renewed; 0 renews at once
+	nextOffer sm.Time                   // when digests are next offered; 0 offers at once
 	stats     Stats
 }
 
@@ -146,8 +174,10 @@ func New(cfg Config) *Agent {
 	a := &Agent{
 		cfg: cfg, ns: cfg.Namespace.ID(),
 		blocks: map[uint64]block{}, resident: map[keys.BlockKey]uint8{}, streams: map[uint32]*stream{},
+		digests: map[uint32]*digest.Digest{},
 	}
 	for _, s := range cfg.Map.Shards() {
+		a.digests[s.ID] = &digest.Digest{}
 		st := &stream{shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
 		for _, r := range s.Replicas {
 			st.replicas[r] = &replicaState{}
@@ -188,16 +218,14 @@ func (a *Agent) OnEngineEvent(now sm.Time, ev EngineEvent) []sm.Envelope {
 				continue
 			}
 			delete(a.blocks, h)
-			delete(a.resident, b.key)
-			out = append(out, a.add(now, b, sm.OpDel)...)
+			out = append(out, a.remove(now, b)...)
 		}
 	case AllCleared:
 		hashes := slices.Sorted(maps.Keys(a.blocks))
 		for _, h := range hashes {
 			b := a.blocks[h]
 			delete(a.blocks, h)
-			delete(a.resident, b.key)
-			out = append(out, a.add(now, b, sm.OpDel)...)
+			out = append(out, a.remove(now, b)...)
 		}
 	default:
 		a.stats.InvalidEvents++
@@ -235,12 +263,27 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 		}
 		a.blocks[h] = b
 		if tier, ok := a.resident[b.key]; !ok || tier != b.tier {
+			d := a.digests[a.shardOf(b.head)]
+			if ok {
+				d.Remove(b.key, tier)
+			}
+			d.Add(b.key, b.tier)
 			a.resident[b.key] = b.tier
 			out = append(out, a.add(now, b, sm.OpPut)...)
 		}
 		parent = b
 	}
 	return out
+}
+
+// remove deletes b from the resident set, if it is there, and queues the
+// delete.
+func (a *Agent) remove(now sm.Time, b block) []sm.Envelope {
+	if tier, ok := a.resident[b.key]; ok {
+		a.digests[a.shardOf(b.head)].Remove(b.key, tier)
+		delete(a.resident, b.key)
+	}
+	return a.add(now, b, sm.OpDel)
 }
 
 // add queues one mutation for its shard and flushes the shard's batch if it
@@ -286,10 +329,16 @@ func (a *Agent) flush(now sm.Time, st *stream) []sm.Envelope {
 
 // Handle processes a message from a replica.
 func (a *Agent) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
-	ack, ok := m.(*sm.Ack)
-	if !ok {
-		panic(fmt.Sprintf("agent: cannot handle %T", m))
+	switch m := m.(type) {
+	case *sm.Ack:
+		return a.acked(now, from, m)
+	case *sm.SnapshotRequest:
+		return a.snapshot(from, m)
 	}
+	panic(fmt.Sprintf("agent: cannot handle %T", m))
+}
+
+func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
 	st := a.streams[ack.Stream.Shard]
 	if st == nil || ack.Stream != a.streamID(ack.Stream.Shard) {
 		a.stats.StaleAcks++ // another incarnation's or another shard map's stream
@@ -309,11 +358,57 @@ func (a *Agent) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope 
 		return nil
 	}
 	a.stats.Replays++
-	if len(st.buffer) > 0 && ack.ReplayFrom < st.buffer[0].FirstSeq {
-		a.stats.ReplayOutOfRange++
-	}
 	rs.lastSent = now
-	return a.resend(st, from, ack.ReplayFrom)
+	out := a.resend(st, from, ack.ReplayFrom)
+	oldest := st.nextSeq // the oldest sequence number still in the buffer
+	if len(st.buffer) > 0 {
+		oldest = st.buffer[0].FirstSeq
+	}
+	if ack.ReplayFrom < oldest {
+		// Part of the gap has left the buffer: only a digest comparison and
+		// snapshot can repair the replica now.
+		a.stats.ReplayOutOfRange++
+		if a.cfg.AntiEntropyEvery > 0 {
+			out = append(out, a.offer(st, from))
+		}
+	}
+	return out
+}
+
+// offer returns a digest offer of shard st's keys to replica to.
+func (a *Agent) offer(st *stream, to sm.NodeID) sm.Envelope {
+	a.stats.DigestOffers++
+	d := *a.digests[st.shard.ID]
+	return sm.Envelope{To: to, Msg: &sm.DigestOffer{Stream: a.streamID(st.shard.ID), OpVersion: a.opVersion,
+		HighSeq: st.nextSeq - 1, Buckets: &d}}
+}
+
+// snapshot answers a replica's request with the resident keys of the
+// requested buckets that its shard owns, in key order.
+func (a *Agent) snapshot(from sm.NodeID, req *sm.SnapshotRequest) []sm.Envelope {
+	if req.Stream != a.streamID(req.Stream.Shard) || a.streams[req.Stream.Shard] == nil {
+		a.stats.StaleAcks++ // asked about another incarnation's or shard map's stream
+		return nil
+	}
+	want := make(map[int]bool, len(req.Buckets))
+	for _, b := range req.Buckets {
+		want[int(b)] = true
+	}
+	seen := map[keys.BlockKey]bool{}
+	var ms []sm.Mutation
+	for _, b := range a.blocks {
+		tier, resident := a.resident[b.key]
+		if !resident || seen[b.key] || !want[digest.Bucket(b.key)] || a.shardOf(b.head) != req.Stream.Shard {
+			continue
+		}
+		seen[b.key] = true
+		ms = append(ms, sm.Mutation{Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: sm.OpPut, Tier: tier})
+	}
+	slices.SortFunc(ms, func(x, y sm.Mutation) int { return bytes.Compare(x.Key[:], y.Key[:]) })
+	a.stats.Snapshots++
+	a.stats.SnapshotKeys += uint64(len(ms))
+	return []sm.Envelope{{To: from, Msg: &sm.Snapshot{Stream: req.Stream, OpVersion: a.opVersion, HighSeq: req.HighSeq,
+		Buckets: slices.Clone(req.Buckets), Mutations: ms}}}
 }
 
 // Backlog reports the mutations not yet delivered: pending are waiting to
@@ -365,12 +460,19 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 		out = append(out, sm.Envelope{To: a.cfg.Registry, Msg: &sm.LeaseRenew{Worker: a.cfg.Worker, Incarnation: a.cfg.WorkerEpoch}})
 		a.nextRenew = now.Add(a.cfg.RenewEvery)
 	}
+	offer := a.cfg.AntiEntropyEvery > 0 && now >= a.nextOffer
+	if offer {
+		a.nextOffer = now.Add(a.cfg.AntiEntropyEvery)
+	}
 	for _, id := range slices.Sorted(maps.Keys(a.streams)) {
 		st := a.streams[id]
 		if len(st.pending) > 0 && now.Sub(st.pendingSince) >= a.cfg.BatchDelay {
 			out = append(out, a.flush(now, st)...)
 		}
 		for _, r := range st.shard.Replicas {
+			if offer {
+				out = append(out, a.offer(st, r))
+			}
 			rs := st.replicas[r]
 			if rs.acked < st.nextSeq-1 && now.Sub(rs.lastSent) >= a.cfg.RetransmitAfter {
 				resent := a.resend(st, r, rs.acked+1)
@@ -394,6 +496,9 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 	}
 	if a.cfg.Registry != "" {
 		consider(a.nextRenew)
+	}
+	if a.cfg.AntiEntropyEvery > 0 {
+		consider(a.nextOffer)
 	}
 	for _, st := range a.streams {
 		if len(st.pending) > 0 {

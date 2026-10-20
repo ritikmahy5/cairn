@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -305,5 +306,115 @@ func TestBacklogCountsWhatNoReplicaHasConfirmed(t *testing.T) {
 	a.Handle(1, "r1", ack(0, 2))
 	if p, u := a.Backlog(); p != 1 || u != 2 {
 		t.Fatalf("after acks: %d pending, %d unacked; want 1 and 2", p, u)
+	}
+}
+
+// The agent's digest of each shard always equals a digest computed from
+// scratch over its resident keys, whatever events it has seen.
+func TestDigestsFollowTheResidentSet(t *testing.T) {
+	a := New(testConfig())
+	a.OnEngineEvent(0, stored([]uint64{1, 2, 3}, 0, false, tokens(0, 12)))
+	a.OnEngineEvent(0, stored([]uint64{4}, 3, true, tokens(100, 4)))
+	a.OnEngineEvent(0, EngineEvent{Kind: BlocksRemoved, BlockHashes: []uint64{2}})
+	tiered := stored([]uint64{4}, 3, true, tokens(100, 4))
+	tiered.Tier = 1 // the same block moved to another tier
+	a.OnEngineEvent(0, tiered)
+	var want digest.Digest
+	for k, tier := range a.Resident() {
+		want.Add(k, tier)
+	}
+	if *a.digests[0] != want {
+		t.Fatal("kept digest differs from the resident set")
+	}
+	a.OnEngineEvent(0, EngineEvent{Kind: AllCleared})
+	if *a.digests[0] != (digest.Digest{}) {
+		t.Fatal("digest not empty after the cache was cleared")
+	}
+}
+
+func TestSnapshotHoldsTheResidentKeysOfTheRequestedBuckets(t *testing.T) {
+	a := New(testConfig())
+	a.OnEngineEvent(0, stored([]uint64{1, 2, 3, 4, 5, 6}, 0, false, tokens(0, 24)))
+	res := a.Resident()
+	var some keys.BlockKey
+	for k := range res {
+		some = k
+		break
+	}
+	b := uint32(digest.Bucket(some))
+	out := a.Handle(1, "r0", &sm.SnapshotRequest{Stream: a.streamID(0), HighSeq: 2, Buckets: []uint32{b}})
+	s := out[0].Msg.(*sm.Snapshot)
+	want := 0
+	for k := range res {
+		if uint32(digest.Bucket(k)) == b {
+			want++
+		}
+	}
+	if out[0].To != "r0" || len(s.Mutations) != want || s.HighSeq != 2 || s.OpVersion != 6 {
+		t.Fatalf("snapshot %+v, want %d keys of bucket %d at op version 6", s, want, b)
+	}
+	for _, m := range s.Mutations {
+		if uint32(digest.Bucket(m.Key)) != b || m.Op != sm.OpPut {
+			t.Fatalf("snapshot mutation %+v", m)
+		}
+	}
+	// A request about another incarnation's stream is not answered.
+	old := a.streamID(0)
+	old.WorkerEpoch--
+	if out := a.Handle(1, "r0", &sm.SnapshotRequest{Stream: old, Buckets: []uint32{b}}); out != nil {
+		t.Fatalf("answered a stale request: %+v", out)
+	}
+}
+
+func TestReplayPastTheBufferTriggersADigestOffer(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch, cfg.ReplayBuffer, cfg.AntiEntropyEvery = 1, 2, time.Minute
+	a := New(cfg)
+	for i := range uint64(4) {
+		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
+	}
+	// Batches 1 and 2 have left the two-batch buffer.
+	out := a.Handle(1, "r0", &sm.Ack{Stream: a.streamID(0), Watermark: 0, NeedsReplay: true, ReplayFrom: 1})
+	var offers, resent int
+	for _, e := range out {
+		switch m := e.Msg.(type) {
+		case *sm.DigestOffer:
+			offers++
+			if e.To != "r0" || m.HighSeq != 4 {
+				t.Fatalf("offer %+v to %s", m, e.To)
+			}
+		case *sm.MutationBatch:
+			resent++
+		}
+	}
+	if offers != 1 || resent != 2 || a.Stats().ReplayOutOfRange != 1 {
+		t.Fatalf("%d offers, %d batches resent, %d out of range", offers, resent, a.Stats().ReplayOutOfRange)
+	}
+}
+
+func TestDigestsAreOfferedPeriodicallyToEveryReplica(t *testing.T) {
+	cfg := testConfig()
+	cfg.AntiEntropyEvery = 30 * time.Second
+	a := New(cfg)
+	count := func(out []sm.Envelope) int {
+		n := 0
+		for _, e := range out {
+			if _, ok := e.Msg.(*sm.DigestOffer); ok {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(a.Tick(0)); n != 2 {
+		t.Fatalf("first tick offered %d digests, want one per replica (2)", n)
+	}
+	if n := count(a.Tick(ms * 1000)); n != 0 {
+		t.Fatalf("offered again after 1 s: %d", n)
+	}
+	if next, _ := a.NextTick(); next != sm.Time(30*time.Second) {
+		t.Fatalf("next tick at %v, want 30 s", next)
+	}
+	if n := count(a.Tick(sm.Time(30 * time.Second))); n != 2 {
+		t.Fatalf("offered %d after 30 s", n)
 	}
 }

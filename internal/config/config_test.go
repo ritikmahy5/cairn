@@ -220,7 +220,7 @@ func TestValidationRules(t *testing.T) {
 		{base + "index:\n  batch:\n    max_mutations: 0\n", "index.batch.max_mutations"},
 		{base + "index:\n  batch:\n    max_delay_ms: -1\n", "index.batch.max_delay_ms"},
 		{base + "index:\n  replay_buffer_batches: 0\n", "index.replay_buffer_batches"},
-		{base + "index:\n  anti_entropy_interval_s: 0\n", "index.anti_entropy_interval_s"},
+		{base + "index:\n  anti_entropy_interval_s: -1\n", "index.anti_entropy_interval_s"},
 		{base + "router:\n  replicas: 0\n", "router.replicas"},
 		{base + "router:\n  policy: smart\n", "router.policy"},
 		{base + "router:\n  policy: shared_store\n", "router.policy"},
