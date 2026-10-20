@@ -353,3 +353,18 @@ func TestIntegrationEtcdUnreadableWorkerRecordStopsTheWatch(t *testing.T) {
 		t.Fatalf("WatchWorkers returned %v, want an error naming the record", err)
 	}
 }
+
+func TestIntegrationEtcdProbeFailsWhileUnreachable(t *testing.T) {
+	e := startEtcd(t)
+	p := etcdtest.StartProxy(t, e.ClientAddr())
+	m := e.membershipAt("/cairn", "http://"+p.Addr())
+	if err := m.Probe(context.Background()); err != nil {
+		t.Fatalf("probe of a healthy etcd: %v", err)
+	}
+	p.Cut()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := m.Probe(ctx); err == nil {
+		t.Fatal("probe succeeded with etcd unreachable")
+	}
+}
