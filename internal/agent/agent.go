@@ -20,13 +20,13 @@
 package agent
 
 import (
-	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -45,9 +45,8 @@ type Config struct {
 	// the shard of the segment's first key.
 	SegmentLen int
 	MapEpoch   uint64
-	// Shards are the index shards. Until the consistent-hashing shard map
-	// exists, a segment belongs to Shards[h mod len(Shards)], where h is the
-	// first 8 bytes of its first key.
+	// Shards are the index shards; a segment belongs to
+	// Shards[shardmap.Owner(first key, len(Shards))].
 	Shards []Shard
 	// Routers receive load samples.
 	Routers []sm.NodeID
@@ -176,8 +175,7 @@ func (a *Agent) streamID(shard uint32) sm.StreamID {
 
 // shardOf returns the shard that owns the segment starting at head.
 func (a *Agent) shardOf(head keys.BlockKey) uint32 {
-	h := binary.LittleEndian.Uint64(head[:8])
-	return a.cfg.Shards[h%uint64(len(a.cfg.Shards))].ID
+	return a.cfg.Shards[shardmap.Owner(head, len(a.cfg.Shards))].ID
 }
 
 // OnEngineEvent processes one cache event and returns the batches to send.
