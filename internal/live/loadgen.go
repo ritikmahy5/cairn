@@ -2,7 +2,6 @@ package live
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"sync"
 	"time"
@@ -224,10 +223,7 @@ func chainHashes(k uint64, blocks int) []uint64 {
 // most memory the index can need for this many blocks.
 func chainEvent(w sm.WorkerID, k uint64, blocks, bs int) agent.EngineEvent {
 	toks := make([]uint32, blocks*bs)
-	var seed [8]byte
-	binary.LittleEndian.PutUint32(seed[:4], uint32(w))
-	binary.LittleEndian.PutUint32(seed[4:], uint32(k))
-	x := binary.LittleEndian.Uint64(seed[:]) ^ k<<32
+	x := uint64(w)<<32 | k&0xffffffff // distinct for every (worker, chain)
 	for j := range toks {
 		x += 0x9e3779b97f4a7c15 // splitmix64
 		z := x

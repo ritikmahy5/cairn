@@ -210,7 +210,8 @@ func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
 	c.Experiment, c.Mode, c.Seed, c.Workload.Kind = "index-scaling", config.ModeLive, 1, "mutations"
 	c.DurationS, c.WarmupS = 3, 1
 	c.Fleet.Workers = 8
-	c.Workload.Mutations = config.Mutations{RatePerWorker: 2000, BlocksPerWorker: 256, ChainBlocks: 16}
+	// Caches too large to fill in the run: every mutation stores a new block.
+	c.Workload.Mutations = config.Mutations{RatePerWorker: 2000, BlocksPerWorker: 100000, ChainBlocks: 16}
 	c.Index.Shards, c.Index.Replicas = 2, 1
 	c.Membership.LeaseTTLMs, c.Membership.RenewMs = 2000, 500
 	if err := c.Validate(); err != nil {
@@ -245,6 +246,14 @@ func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
 	}
 	if uint64(applied) != last.Offered || len(sum.Replicas) != 2 {
 		t.Fatalf("replicas applied %.0f mutations, agents offered %d (%d replicas scraped)", applied, last.Offered, len(sum.Replicas))
+	}
+	// And every block was new: the replicas hold one key per mutation.
+	var keys float64
+	for _, r := range sum.Replicas {
+		keys += *r.KeysEnd
+	}
+	if uint64(keys) != last.Offered {
+		t.Fatalf("replicas hold %.0f keys after %d stores of distinct blocks", keys, last.Offered)
 	}
 	// The generator's pacing, loosely: 8 workers at 2,000 mutations/s.
 	if sum.OfferedPerS < 0.65*16000 || sum.OfferedPerS > 1.35*16000 {
