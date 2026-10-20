@@ -150,7 +150,7 @@ func TestReplayBufferKeepsBatchesUntilEveryReplicaAcks(t *testing.T) {
 	for i := range uint64(3) {
 		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
 	}
-	st := a.streams[0]
+	st := a.views[0].streams[0]
 	a.Handle(1, "r0", ack(0, 3))
 	if len(st.buffer) != 3 {
 		t.Fatalf("trimmed before r1 acked: %d left", len(st.buffer))
@@ -198,7 +198,7 @@ func TestGapsAreReplayedAndSilenceIsRetransmitted(t *testing.T) {
 	// Once everyone has acknowledged, nothing is pending.
 	a.Handle(21*ms, "r0", ack(0, 4))
 	a.Handle(21*ms, "r1", ack(0, 4))
-	if _, ok := a.NextTick(); ok || len(a.streams[0].buffer) != 0 {
+	if _, ok := a.NextTick(); ok || len(a.views[0].streams[0].buffer) != 0 {
 		t.Fatal("work remains after full acknowledgement")
 	}
 }
@@ -206,7 +206,7 @@ func TestGapsAreReplayedAndSilenceIsRetransmitted(t *testing.T) {
 func TestAcksFromOtherIncarnationsAreIgnored(t *testing.T) {
 	a := New(testConfig())
 	old := &sm.Ack{Stream: sm.StreamID{Worker: 7, WorkerEpoch: 0, Shard: 0, MapEpoch: 1}, Watermark: 99}
-	if out := a.Handle(0, "r0", old); out != nil || a.Stats().StaleAcks != 1 || a.streams[0].replicas["r0"].acked != 0 {
+	if out := a.Handle(0, "r0", old); out != nil || a.Stats().StaleAcks != 1 || a.views[0].streams[0].replicas["r0"].acked != 0 {
 		t.Fatalf("stale ack applied: stats %+v", a.Stats())
 	}
 	if out := a.Handle(0, "stranger", ack(0, 1)); out != nil || a.Stats().StaleAcks != 2 {
@@ -221,7 +221,7 @@ func TestReplayBufferOverflowIsCounted(t *testing.T) {
 	for i := range uint64(3) {
 		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
 	}
-	if a.Stats().BufferOverflow != 1 || len(a.streams[0].buffer) != 2 {
+	if a.Stats().BufferOverflow != 1 || len(a.views[0].streams[0].buffer) != 2 {
 		t.Fatalf("stats %+v", a.Stats())
 	}
 	out := a.Handle(0, "r0", &sm.Ack{Stream: ack(0, 0).Stream, NeedsReplay: true, ReplayFrom: 1})
@@ -385,11 +385,11 @@ func TestDigestsFollowTheResidentSet(t *testing.T) {
 	for k, tier := range a.Resident() {
 		want.Add(k, tier)
 	}
-	if *a.digests[0] != want {
+	if *a.views[0].digests[0] != want {
 		t.Fatal("kept digest differs from the resident set")
 	}
 	a.OnEngineEvent(0, EngineEvent{Kind: AllCleared})
-	if *a.digests[0] != (digest.Digest{}) {
+	if *a.views[0].digests[0] != (digest.Digest{}) {
 		t.Fatal("digest not empty after the cache was cleared")
 	}
 }
@@ -404,7 +404,7 @@ func TestSnapshotHoldsTheResidentKeysOfTheRequestedBuckets(t *testing.T) {
 		break
 	}
 	b := uint32(digest.Bucket(some))
-	out := a.Handle(1, "r0", &sm.SnapshotRequest{Stream: a.streamID(0), HighSeq: 2, Buckets: []uint32{b}})
+	out := a.Handle(1, "r0", &sm.SnapshotRequest{Stream: a.streamID(a.views[0].streams[0]), HighSeq: 2, Buckets: []uint32{b}})
 	s := out[0].Msg.(*sm.Snapshot)
 	want := 0
 	for k := range res {
@@ -421,7 +421,7 @@ func TestSnapshotHoldsTheResidentKeysOfTheRequestedBuckets(t *testing.T) {
 		}
 	}
 	// A request about another incarnation's stream is not answered.
-	old := a.streamID(0)
+	old := a.streamID(a.views[0].streams[0])
 	old.WorkerEpoch--
 	if out := a.Handle(1, "r0", &sm.SnapshotRequest{Stream: old, Buckets: []uint32{b}}); out != nil {
 		t.Fatalf("answered a stale request: %+v", out)
@@ -436,7 +436,7 @@ func TestReplayPastTheBufferTriggersADigestOffer(t *testing.T) {
 		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
 	}
 	// Batches 1 and 2 have left the two-batch buffer.
-	out := a.Handle(1, "r0", &sm.Ack{Stream: a.streamID(0), Watermark: 0, NeedsReplay: true, ReplayFrom: 1})
+	out := a.Handle(1, "r0", &sm.Ack{Stream: a.streamID(a.views[0].streams[0]), Watermark: 0, NeedsReplay: true, ReplayFrom: 1})
 	var offers, resent int
 	for _, e := range out {
 		switch m := e.Msg.(type) {
@@ -479,4 +479,80 @@ func TestDigestsAreOfferedPeriodicallyToEveryReplica(t *testing.T) {
 	if n := count(a.Tick(sm.Time(30 * time.Second))); n != 2 {
 		t.Fatalf("offered %d after 30 s", n)
 	}
+}
+
+func TestFollowingANewMapWritesToBothAndOffersTheResidentSet(t *testing.T) {
+	cfg := testConfig()
+	cfg.BatchDelay = 0
+	a := announced(cfg)
+	a.OnEngineEvent(0, stored([]uint64{1, 2, 3, 4, 5, 6, 7, 8}, 0, false, tokens(0, 32)))
+	m2, err := shardmap.New(2, []shardmap.Shard{{ID: 0, Replicas: []sm.NodeID{"r0", "r1"}}, {ID: 1, Replicas: []sm.NodeID{"r2"}}}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Follow(m2); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Follow(m2); err == nil {
+		t.Fatal("followed the same epoch twice")
+	}
+	// The next tick offers the new map's replicas digests of everything
+	// resident: their sum over shards is the digest of the whole set.
+	var sum digest.Digest
+	offered := map[sm.NodeID]bool{}
+	for _, e := range a.Tick(1) {
+		if o, ok := e.Msg.(*sm.DigestOffer); ok && o.Stream.MapEpoch == 2 {
+			offered[e.To] = true
+			if e.To != "r1" { // r0 and r1 hold the same shard
+				for b := range o.Buckets {
+					sum[b] += o.Buckets[b]
+				}
+			}
+		}
+	}
+	var whole digest.Digest
+	for k, tier := range a.Resident() {
+		whole.Add(k, tier)
+	}
+	if len(offered) != 3 || sum != whole {
+		t.Fatalf("offers to %v; their digests cover the resident set: %v", offered, sum == whole)
+	}
+	// New mutations go to both maps.
+	out := a.OnEngineEvent(2, stored([]uint64{9}, 8, true, tokens(32, 4)))
+	epochs := map[uint64]bool{}
+	for _, e := range out {
+		epochs[e.Msg.(*sm.MutationBatch).Stream.MapEpoch] = true
+	}
+	if !epochs[1] || !epochs[2] {
+		t.Fatalf("a new block was sent under epochs %v, want 1 and 2", epochs)
+	}
+	// A snapshot under the new map holds only what its shard owns there.
+	all := make([]uint32, digest.Buckets)
+	for i := range all {
+		all[i] = uint32(i)
+	}
+	snap := a.Handle(3, "r2", &sm.SnapshotRequest{Stream: a.streamID(a.view(2).streams[1]), Buckets: all})[0].Msg.(*sm.Snapshot)
+	for _, m := range snap.Mutations {
+		if b := a.blocksOf(m.Key); m2.Owner(b.head).ID != 1 {
+			t.Fatalf("snapshot for shard 1 holds a key shard %d owns", m2.Owner(b.head).ID)
+		}
+	}
+	a.Retire(1)
+	if !slices.Equal(a.MapEpochs(), []uint64{2}) {
+		t.Fatalf("maps after retiring epoch 1: %v", a.MapEpochs())
+	}
+	a.Retire(2)
+	if !slices.Equal(a.MapEpochs(), []uint64{2}) {
+		t.Fatal("retired the only map")
+	}
+}
+
+// blocksOf returns the block with key k, for tests.
+func (a *Agent) blocksOf(k keys.BlockKey) block {
+	for _, b := range a.blocks {
+		if b.key == k {
+			return b
+		}
+	}
+	panic("no such block")
 }

@@ -134,6 +134,7 @@ type replicaState struct {
 }
 
 type stream struct {
+	epoch        uint64 // the shard map the stream belongs to
 	shard        shardmap.Shard
 	nextSeq      uint64
 	pending      []sm.Mutation
@@ -174,13 +175,107 @@ type Agent struct {
 	blocks    map[uint64]block // by engine hash
 	resident  map[keys.BlockKey]uint8
 	opVersion uint64
-	streams   map[uint32]*stream        // by shard
-	digests   map[uint32]*digest.Digest // of the resident keys each shard owns
-	nextRenew sm.Time                   // when the lease is next renewed; 0 renews at once
-	nextOffer sm.Time                   // when digests are next offered; 0 offers at once
-	announce  bool                      // the current incarnation is not yet announced to the replicas
-	engineSeq uint64                    // the last engine event's sequence number
+	// views holds the agent's state under each shard map it follows, oldest
+	// first: one, or two while the fleet moves to a new map, when every
+	// mutation goes to both.
+	views     []*view
+	nextRenew sm.Time // when the lease is next renewed; 0 renews at once
+	nextOffer sm.Time // when digests are next offered; 0 offers at once
+	engineSeq uint64  // the last engine event's sequence number
 	stats     Stats
+}
+
+// view is the agent's streams and digests under one shard map.
+type view struct {
+	m        *shardmap.Map
+	streams  map[uint32]*stream        // by shard
+	digests  map[uint32]*digest.Digest // of the resident keys each shard owns
+	announce bool                      // this incarnation is not yet announced to the map's replicas
+}
+
+func (a *Agent) newView(m *shardmap.Map) *view {
+	v := &view{m: m, streams: map[uint32]*stream{}, digests: map[uint32]*digest.Digest{}, announce: true}
+	for _, s := range m.Shards() {
+		v.digests[s.ID] = &digest.Digest{}
+		st := &stream{epoch: m.Epoch(), shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
+		for _, r := range s.Replicas {
+			st.replicas[r] = &replicaState{}
+		}
+		v.streams[s.ID] = st
+	}
+	// The digests start from the keys already resident, so the new map's
+	// owners find them missing and ask for snapshots.
+	seen := map[keys.BlockKey]bool{}
+	for _, b := range a.blocks {
+		if tier, ok := a.resident[b.key]; ok && !seen[b.key] {
+			seen[b.key] = true
+			v.digests[m.Owner(b.head).ID].Add(b.key, tier)
+		}
+	}
+	return v
+}
+
+// view returns the view of map epoch, or nil.
+func (a *Agent) view(epoch uint64) *view {
+	for _, v := range a.views {
+		if v.m.Epoch() == epoch {
+			return v
+		}
+	}
+	return nil
+}
+
+// eachStream calls f for every stream of every view, in map then shard
+// order.
+func (a *Agent) eachStream(f func(v *view, st *stream)) {
+	for _, v := range a.views {
+		for _, id := range slices.Sorted(maps.Keys(v.streams)) {
+			f(v, v.streams[id])
+		}
+	}
+}
+
+// Follow starts following shard map m, whose epoch must be newer than
+// every map followed: new mutations go to its owners too, and its replicas
+// are offered digests at once, so each asks for the keys it now owns.
+func (a *Agent) Follow(m *shardmap.Map) error {
+	if newest := a.views[len(a.views)-1].m.Epoch(); m.Epoch() <= newest {
+		return fmt.Errorf("agent: shard map epoch %d is not newer than %d", m.Epoch(), newest)
+	}
+	a.views = append(a.views, a.newView(m))
+	return nil
+}
+
+// Retire stops following map epoch, once the fleet has moved off it. The
+// newest map is always kept.
+func (a *Agent) Retire(epoch uint64) {
+	for i, v := range a.views {
+		if v.m.Epoch() == epoch && i < len(a.views)-1 {
+			a.views = slices.Delete(a.views, i, i+1)
+			return
+		}
+	}
+}
+
+// Heads returns, for every resident key, the first key of its segment,
+// which decides the shard that owns it. It is for audits.
+func (a *Agent) Heads() map[keys.BlockKey]keys.BlockKey {
+	out := map[keys.BlockKey]keys.BlockKey{}
+	for _, b := range a.blocks {
+		if _, ok := a.resident[b.key]; ok {
+			out[b.key] = b.head
+		}
+	}
+	return out
+}
+
+// MapEpochs returns the epochs of the maps followed, oldest first.
+func (a *Agent) MapEpochs() []uint64 {
+	out := make([]uint64, len(a.views))
+	for i, v := range a.views {
+		out[i] = v.m.Epoch()
+	}
+	return out
 }
 
 // New returns an agent with an empty resident set. It panics on an invalid
@@ -196,17 +291,18 @@ func New(cfg Config) *Agent {
 
 // reset empties the agent for a new incarnation of the worker.
 func (a *Agent) reset() {
-	a.blocks, a.resident = map[uint64]block{}, map[keys.BlockKey]uint8{}
-	a.streams, a.digests = map[uint32]*stream{}, map[uint32]*digest.Digest{}
-	for _, s := range a.cfg.Map.Shards() {
-		a.digests[s.ID] = &digest.Digest{}
-		st := &stream{shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
-		for _, r := range s.Replicas {
-			st.replicas[r] = &replicaState{}
+	followed := []*shardmap.Map{a.cfg.Map}
+	if len(a.views) > 0 {
+		followed = followed[:0]
+		for _, v := range a.views {
+			followed = append(followed, v.m)
 		}
-		a.streams[s.ID] = st
 	}
-	a.announce = true
+	a.blocks, a.resident = map[uint64]block{}, map[keys.BlockKey]uint8{}
+	a.views = nil
+	for _, m := range followed {
+		a.views = append(a.views, a.newView(m))
+	}
 }
 
 // bump starts a new incarnation of the worker with nothing resident: the
@@ -233,13 +329,8 @@ func (a *Agent) Stats() Stats { return a.stats }
 // canonical key to tier.
 func (a *Agent) Resident() map[keys.BlockKey]uint8 { return maps.Clone(a.resident) }
 
-func (a *Agent) streamID(shard uint32) sm.StreamID {
-	return sm.StreamID{Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, Shard: shard, MapEpoch: a.cfg.Map.Epoch()}
-}
-
-// shardOf returns the shard that owns the segment starting at head.
-func (a *Agent) shardOf(head keys.BlockKey) uint32 {
-	return a.cfg.Map.Owner(head).ID
+func (a *Agent) streamID(st *stream) sm.StreamID {
+	return sm.StreamID{Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, Shard: st.shard.ID, MapEpoch: st.epoch}
 }
 
 // OnEngineEvent processes one cache event and returns the batches to send.
@@ -308,11 +399,13 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 		}
 		a.blocks[h] = b
 		if tier, ok := a.resident[b.key]; !ok || tier != b.tier {
-			d := a.digests[a.shardOf(b.head)]
-			if ok {
-				d.Remove(b.key, tier)
+			for _, v := range a.views {
+				d := v.digests[v.m.Owner(b.head).ID]
+				if ok {
+					d.Remove(b.key, tier)
+				}
+				d.Add(b.key, b.tier)
 			}
-			d.Add(b.key, b.tier)
 			a.resident[b.key] = b.tier
 			out = append(out, a.add(now, b, sm.OpPut)...)
 		}
@@ -325,32 +418,37 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 // delete.
 func (a *Agent) remove(now sm.Time, b block) []sm.Envelope {
 	if tier, ok := a.resident[b.key]; ok {
-		a.digests[a.shardOf(b.head)].Remove(b.key, tier)
+		for _, v := range a.views {
+			v.digests[v.m.Owner(b.head).ID].Remove(b.key, tier)
+		}
 		delete(a.resident, b.key)
 	}
 	return a.add(now, b, sm.OpDel)
 }
 
-// add queues one mutation for its shard and flushes the shard's batch if it
-// is full.
+// add queues one mutation for its owning shard under every map followed
+// and flushes a shard's batch if it is full.
 func (a *Agent) add(now sm.Time, b block, op sm.Op) []sm.Envelope {
 	a.opVersion++
 	a.stats.Mutations++
-	st := a.streams[a.shardOf(b.head)]
-	if len(st.pending) == 0 {
-		st.pendingSince = now
+	var out []sm.Envelope
+	for _, v := range a.views {
+		st := v.streams[v.m.Owner(b.head).ID]
+		if len(st.pending) == 0 {
+			st.pendingSince = now
+		}
+		st.pending = append(st.pending, sm.Mutation{
+			Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: op, Tier: b.tier,
+		})
+		if len(st.pending) >= a.cfg.MaxBatch || a.cfg.BatchDelay == 0 {
+			out = append(out, a.flush(now, st)...)
+		}
 	}
-	st.pending = append(st.pending, sm.Mutation{
-		Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: op, Tier: b.tier,
-	})
-	if len(st.pending) >= a.cfg.MaxBatch || a.cfg.BatchDelay == 0 {
-		return a.flush(now, st)
-	}
-	return nil
+	return out
 }
 
 func (a *Agent) flush(now sm.Time, st *stream) []sm.Envelope {
-	b := &sm.MutationBatch{Stream: a.streamID(st.shard.ID), FirstSeq: st.nextSeq, Mutations: st.pending}
+	b := &sm.MutationBatch{Stream: a.streamID(st), FirstSeq: st.nextSeq, Mutations: st.pending}
 	st.nextSeq += uint64(len(st.pending))
 	st.pending = nil
 	a.stats.Batches++
@@ -384,9 +482,13 @@ func (a *Agent) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope 
 }
 
 func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
-	st := a.streams[ack.Stream.Shard]
-	if st == nil || ack.Stream != a.streamID(ack.Stream.Shard) {
-		a.stats.StaleAcks++ // another incarnation's or another shard map's stream
+	v := a.view(ack.Stream.MapEpoch)
+	var st *stream
+	if v != nil {
+		st = v.streams[ack.Stream.Shard]
+	}
+	if st == nil || ack.Stream != a.streamID(st) {
+		a.stats.StaleAcks++ // another incarnation's or a retired shard map's stream
 		return nil
 	}
 	rs := st.replicas[from]
@@ -414,25 +516,26 @@ func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
 		// snapshot can repair the replica now.
 		a.stats.ReplayOutOfRange++
 		if a.cfg.AntiEntropyEvery > 0 {
-			out = append(out, a.offer(st, from))
+			out = append(out, a.offer(v, st, from))
 		}
 	}
 	return out
 }
 
-// offer returns a digest offer of shard st's keys to replica to.
-func (a *Agent) offer(st *stream, to sm.NodeID) sm.Envelope {
+// offer returns a digest offer of stream st's keys to replica to.
+func (a *Agent) offer(v *view, st *stream, to sm.NodeID) sm.Envelope {
 	a.stats.DigestOffers++
-	d := *a.digests[st.shard.ID]
-	return sm.Envelope{To: to, Msg: &sm.DigestOffer{Stream: a.streamID(st.shard.ID), OpVersion: a.opVersion,
+	d := *v.digests[st.shard.ID]
+	return sm.Envelope{To: to, Msg: &sm.DigestOffer{Stream: a.streamID(st), OpVersion: a.opVersion,
 		HighSeq: st.nextSeq - 1, Buckets: &d}}
 }
 
 // snapshot answers a replica's request with the resident keys of the
 // requested buckets that its shard owns, in key order.
 func (a *Agent) snapshot(from sm.NodeID, req *sm.SnapshotRequest) []sm.Envelope {
-	if req.Stream != a.streamID(req.Stream.Shard) || a.streams[req.Stream.Shard] == nil {
-		a.stats.StaleAcks++ // asked about another incarnation's or shard map's stream
+	v := a.view(req.Stream.MapEpoch)
+	if v == nil || v.streams[req.Stream.Shard] == nil || req.Stream != a.streamID(v.streams[req.Stream.Shard]) {
+		a.stats.StaleAcks++ // asked about another incarnation's or a retired shard map's stream
 		return nil
 	}
 	want := make(map[int]bool, len(req.Buckets))
@@ -443,7 +546,7 @@ func (a *Agent) snapshot(from sm.NodeID, req *sm.SnapshotRequest) []sm.Envelope 
 	var ms []sm.Mutation
 	for _, b := range a.blocks {
 		tier, resident := a.resident[b.key]
-		if !resident || seen[b.key] || !want[digest.Bucket(b.key)] || a.shardOf(b.head) != req.Stream.Shard {
+		if !resident || seen[b.key] || !want[digest.Bucket(b.key)] || v.m.Owner(b.head).ID != req.Stream.Shard {
 			continue
 		}
 		seen[b.key] = true
@@ -461,14 +564,14 @@ func (a *Agent) snapshot(from sm.NodeID, req *sm.SnapshotRequest) []sm.Envelope 
 // replica of their shard. A backlog that keeps growing means the index
 // cannot keep up with this agent.
 func (a *Agent) Backlog() (pending, unacked uint64) {
-	for _, st := range a.streams {
+	a.eachStream(func(_ *view, st *stream) {
 		pending += uint64(len(st.pending))
 		low := st.nextSeq - 1
 		for _, rs := range st.replicas {
 			low = min(low, rs.acked)
 		}
 		unacked += st.nextSeq - 1 - low
-	}
+	})
 	return pending, unacked
 }
 
@@ -505,19 +608,22 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 		out = append(out, sm.Envelope{To: a.cfg.Registry, Msg: &sm.LeaseRenew{Worker: a.cfg.Worker, Incarnation: a.cfg.WorkerEpoch}})
 		a.nextRenew = now.Add(a.cfg.RenewEvery)
 	}
-	offer := a.announce || a.cfg.AntiEntropyEvery > 0 && now >= a.nextOffer
-	if offer {
-		a.announce = false
+	periodic := a.cfg.AntiEntropyEvery > 0 && now >= a.nextOffer
+	if periodic {
 		a.nextOffer = now.Add(a.cfg.AntiEntropyEvery)
 	}
-	for _, id := range slices.Sorted(maps.Keys(a.streams)) {
-		st := a.streams[id]
+	offering := map[*view]bool{}
+	for _, v := range a.views {
+		offering[v] = periodic || v.announce
+		v.announce = false
+	}
+	a.eachStream(func(v *view, st *stream) {
 		if len(st.pending) > 0 && now.Sub(st.pendingSince) >= a.cfg.BatchDelay {
 			out = append(out, a.flush(now, st)...)
 		}
 		for _, r := range st.shard.Replicas {
-			if offer {
-				out = append(out, a.offer(st, r))
+			if offering[v] {
+				out = append(out, a.offer(v, st, r))
 			}
 			rs := st.replicas[r]
 			if rs.acked < st.nextSeq-1 && now.Sub(rs.lastSent) >= a.cfg.RetransmitAfter {
@@ -527,7 +633,7 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 				out = append(out, resent...)
 			}
 		}
-	}
+	})
 	return out
 }
 
@@ -543,12 +649,15 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 	if a.cfg.Registry != "" {
 		consider(a.nextRenew)
 	}
-	if a.announce {
-		consider(0)
-	} else if a.cfg.AntiEntropyEvery > 0 {
+	if a.cfg.AntiEntropyEvery > 0 {
 		consider(a.nextOffer)
 	}
-	for _, st := range a.streams {
+	for _, v := range a.views {
+		if v.announce {
+			consider(0)
+		}
+	}
+	a.eachStream(func(_ *view, st *stream) {
 		if len(st.pending) > 0 {
 			consider(st.pendingSince.Add(a.cfg.BatchDelay))
 		}
@@ -557,7 +666,7 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 				consider(rs.lastSent.Add(a.cfg.RetransmitAfter))
 			}
 		}
-	}
+	})
 	return next, ok
 }
 
@@ -583,15 +692,16 @@ func (a *Agent) ReportLoad(now sm.Time, l Load) []sm.Envelope {
 // Quiescent reports whether the agent has nothing left to deliver: no
 // buffered mutations and every batch acknowledged by every replica.
 func (a *Agent) Quiescent() bool {
-	for _, st := range a.streams {
+	quiet := true
+	a.eachStream(func(_ *view, st *stream) {
 		if len(st.pending) > 0 {
-			return false
+			quiet = false
 		}
 		for _, rs := range st.replicas {
 			if rs.acked < st.nextSeq-1 {
-				return false
+				quiet = false
 			}
 		}
-	}
-	return true
+	})
+	return quiet
 }
