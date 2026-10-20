@@ -16,6 +16,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/route"
+	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sim"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -197,14 +198,11 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 
 func (r *runner) build(streams *Streams, trace io.Reader) error {
 	c := r.cfg
-	r.ns = keys.Namespace{
-		ModelID: c.Namespace.ModelID, ModelRevision: c.Namespace.ModelRevision, KVLayout: c.Namespace.KVLayout,
-		BlockSize: c.Namespace.BlockSize, LoRAID: c.Namespace.LoRAID, TenantSalt: []byte(c.Namespace.TenantSalt),
-	}
+	r.ns = setup.Namespace(c)
 	r.nsID, r.bs = r.ns.ID(), int(c.Namespace.BlockSize)
 
 	net, err := NewNetwork(r.sched, streams.Stream(StreamNetwork), NetworkParams{
-		Median: usToDuration(c.Network.Latency.MedianUs), P99: usToDuration(c.Network.Latency.P99Us),
+		Median: setup.Us(c.Network.Latency.MedianUs), P99: setup.Us(c.Network.Latency.P99Us),
 		Loss: c.Network.Loss, Duplicate: c.Network.Duplicate, Reorder: c.Network.Reorder,
 	})
 	if err != nil {
@@ -216,10 +214,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]sm.WorkerID, c.Fleet.Workers)
-	for i := range ids {
-		ids[i] = sm.WorkerID(i + 1)
-	}
+	ids := setup.Workers(c)
 	for _, id := range ids {
 		worker := sim.NewWorker(sim.WorkerConfig{
 			ID: id, BlockSize: r.bs, CapacityBlocks: c.Fleet.CapacityBlocks, MaxConcurrency: c.Fleet.MaxConcurrency,
@@ -239,23 +234,18 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	for i := range routerIDs {
 		routerIDs[i] = routerNode(i + 1)
 	}
-	r.grace = msToDuration(c.Membership.GraceMs)
-	r.registry = membership.NewRegistry(msToDuration(c.Membership.LeaseTTLMs), routerIDs)
+	r.grace = setup.Ms(c.Membership.GraceMs)
+	r.registry = membership.NewRegistry(setup.Ms(c.Membership.LeaseTTLMs), routerIDs)
 	r.addNode(&node{id: registryNode,
 		handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(registryNode, r.registry.Handle(now, from, m)) },
 		tick:     func(now sm.Time) { r.send(registryNode, r.registry.Tick(now)) },
 		deadline: r.registry.NextTick,
 	})
-	replicaCfg := index.Config{
-		Shard: 0, MapEpoch: 1, ReorderWindow: c.Index.ReorderWindow,
-		ReplayRetry: msToDuration(c.Index.ReplayRetryMs), TombstoneGrace: sToDuration(c.Index.TombstoneGraceS),
-	}
-
 	// Where agents send mutations: the index shards for the sharded index,
 	// every router for the full-replica design, nowhere otherwise (agents
 	// then only report load).
 	var shards *shardmap.Map
-	source, policy, err := r.policy(streams)
+	source, policy, err := setup.Policy(c, streams.Stream(StreamRouting))
 	if err != nil {
 		return err
 	}
@@ -269,9 +259,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		for s := range c.Index.Shards {
 			var reps []*index.Replica
 			for range c.Index.Replicas {
-				rc := replicaCfg
-				rc.Shard = uint32(s)
-				reps = append(reps, index.NewReplica(rc))
+				reps = append(reps, index.NewReplica(setup.Replica(c, uint32(s), 1)))
 			}
 			r.replicas = append(r.replicas, reps)
 		}
@@ -283,13 +271,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	}
 
 	for i, id := range ids {
-		r.agents = append(r.agents, agent.New(agent.Config{
-			Worker: id, WorkerEpoch: 1, Namespace: r.ns, SegmentLen: c.Index.SegmentLen,
-			Map: shards, Routers: routerIDs, MaxBatch: c.Index.Batch.MaxMutations,
-			BatchDelay: msToDuration(c.Index.Batch.MaxDelayMs), ReplayBuffer: c.Index.ReplayBufferBatches,
-			RetransmitAfter: msToDuration(c.Index.RetransmitMs),
-			Registry:        registryNode, RenewEvery: msToDuration(c.Membership.RenewMs),
-		}))
+		r.agents = append(r.agents, agent.New(setup.Agent(c, id, 1, shards, routerIDs, registryNode)))
 		a := r.agents[i]
 		r.addNode(&node{id: agentNode(int(id)),
 			handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(agentNode(int(id)), a.Handle(now, from, m)) },
@@ -308,18 +290,13 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		}
 	}
 	for _, name := range routerIDs {
-		rt := route.New(route.Config{
-			Namespace: r.ns, Workers: ids, Source: source, Policy: policy,
-			SegmentLen: c.Index.SegmentLen, Parallelism: c.Router.Lookup.Parallelism,
-			Timeout: msToDuration(c.Router.Lookup.TimeoutMs), Map: shards,
-			HedgeQuantile:  c.Router.Lookup.HedgeAfterQuantile,
-			ApproxCapacity: c.Fleet.CapacityBlocks, Replica: replicaCfg,
-			TrueMatch: func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) },
-			TrueLoad: func(w sm.WorkerID) (int64, int64) {
-				l := r.workers[w-1].Load()
-				return int64(l.Running) + int64(l.Queued), l.QueuedTokens
-			},
-		})
+		rc := setup.Router(c, ids, source, policy, shards)
+		rc.TrueMatch = func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) }
+		rc.TrueLoad = func(w sm.WorkerID) (int64, int64) {
+			l := r.workers[w-1].Load()
+			return int64(l.Running) + int64(l.Queued), l.QueuedTokens
+		}
+		rt := route.New(rc)
 		r.routers = append(r.routers, rt)
 		r.addNode(&node{id: name,
 			handle: func(now sm.Time, from sm.NodeID, m sm.Message) {
@@ -341,16 +318,16 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		syn := c.Workload.Synthetic
 		gen, err := sim.NewSynthetic(sim.SyntheticParams{
 			Rate: syn.Arrival.RatePerS, HighRate: syn.Arrival.HighRatePerS, MMPP: syn.Arrival.Process == "mmpp",
-			MeanLow: sToDuration(syn.Arrival.MeanLowS), MeanHigh: sToDuration(syn.Arrival.MeanHighS),
+			MeanLow: setup.S(syn.Arrival.MeanLowS), MeanHigh: setup.S(syn.Arrival.MeanHighS),
 			SystemPrompts: syn.SystemPrompts.Count, SystemPromptTokens: syn.SystemPrompts.Tokens, SystemPromptZipf: syn.SystemPrompts.ZipfS,
 			Documents: syn.Documents.Count, DocumentTokens: syn.Documents.Tokens, DocumentZipf: syn.Documents.ZipfS,
 			DocumentProbability: syn.Documents.Probability,
 			MeanTurns:           syn.Conversations.MeanTurns,
 			UserTokensMin:       syn.Conversations.UserTokensMin, UserTokensMax: syn.Conversations.UserTokensMax,
 			OutputTokensMin: syn.Conversations.OutputTokensMin, OutputTokensMax: syn.Conversations.OutputTokensMax,
-			ThinkTime: sToDuration(syn.Conversations.ThinkTimeS),
+			ThinkTime: setup.S(syn.Conversations.ThinkTimeS),
 			// Generated in unscaled time, then scaled into the run's time.
-			Duration: sToDuration(c.DurationS / c.Workload.TimeScale), BlockSize: r.bs, Namespace: r.nsID,
+			Duration: setup.S(c.DurationS / c.Workload.TimeScale), BlockSize: r.bs, Namespace: r.nsID,
 		}, streams.Stream(StreamWorkload))
 		if err != nil {
 			return err
@@ -396,27 +373,6 @@ func (s *scaled) FollowUp(id uint64, done sm.Time) (*sim.Request, bool) {
 		r.Arrival = max(sm.Time(float64(r.Arrival)*s.scale), done)
 	}
 	return r, ok
-}
-
-// policy maps the configured policy name to a knowledge source and a
-// scoring policy.
-func (r *runner) policy(streams *Streams) (route.Source, route.Policy, error) {
-	score := route.Score{Alpha: r.cfg.Router.Score.Alpha, Beta: r.cfg.Router.Score.Beta, Epsilon: r.cfg.Router.Score.Epsilon}
-	switch r.cfg.Router.Policy {
-	case "random":
-		return route.SourceNone, route.Random{R: streams.Stream(StreamRouting)}, nil
-	case "least_loaded":
-		return route.SourceNone, route.LeastLoaded{}, nil
-	case "approximate":
-		return route.SourceApproximate, score, nil
-	case "full_replica":
-		return route.SourceFullReplica, score, nil
-	case "cairn":
-		return route.SourceIndex, score, nil
-	case "oracle":
-		return route.SourceOracle, score, nil
-	}
-	return "", nil, fmt.Errorf("des: policy %q is not available in simulation", r.cfg.Router.Policy)
 }
 
 func (r *runner) addNode(n *node) { r.nodes[n.id] = n }
@@ -492,7 +448,7 @@ func (r *runner) run() {
 		r.sched.At(c.at, "crash "+strconv.Itoa(c.worker), func(now sm.Time) { r.crash(now, c.worker) })
 	}
 	r.scheduleNextArrival()
-	interval := msToDuration(r.cfg.Router.LoadSampleMs)
+	interval := setup.Ms(r.cfg.Router.LoadSampleMs)
 	end := sm.Time(0).Add(r.cfg.Duration())
 	for i := range r.workers {
 		// Stagger samples so workers do not all report at the same instant.
@@ -839,7 +795,3 @@ func (r *runner) replicaViews() [][]*index.Replica {
 	}
 	return [][]*index.Replica{reps}
 }
-
-func msToDuration(ms float64) time.Duration { return time.Duration(ms * float64(time.Millisecond)) }
-func sToDuration(s float64) time.Duration   { return time.Duration(s * float64(time.Second)) }
-func usToDuration(us float64) time.Duration { return time.Duration(us * float64(time.Microsecond)) }
