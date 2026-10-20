@@ -316,6 +316,22 @@ func (a *Agent) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope 
 	return a.resend(st, from, ack.ReplayFrom)
 }
 
+// Backlog reports the mutations not yet delivered: pending are waiting to
+// be batched, and unacked have been sent but not yet acknowledged by every
+// replica of their shard. A backlog that keeps growing means the index
+// cannot keep up with this agent.
+func (a *Agent) Backlog() (pending, unacked uint64) {
+	for _, st := range a.streams {
+		pending += uint64(len(st.pending))
+		low := st.nextSeq - 1
+		for _, rs := range st.replicas {
+			low = min(low, rs.acked)
+		}
+		unacked += st.nextSeq - 1 - low
+	}
+	return pending, unacked
+}
+
 // trim drops buffered batches every replica has acknowledged.
 func (a *Agent) trim(st *stream) {
 	low := st.nextSeq - 1
