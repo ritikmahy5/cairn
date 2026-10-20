@@ -320,7 +320,7 @@ func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 				matched[w] = r.approx.matched(w, chain)
 			}
 		case SourceFullReplica:
-			matched = fromMatches(r.replica.LongestPrefix(chain))
+			matched = fromMatches(r.current(r.replica.LongestPrefix(chain)))
 		case SourceOracle:
 			matched = map[sm.WorkerID]int{}
 			for _, w := range r.cfg.Workers {
