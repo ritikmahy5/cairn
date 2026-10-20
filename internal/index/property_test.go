@@ -12,6 +12,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/des"
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -199,8 +200,8 @@ func TestStreamPropertiesUnderAdversarialDelivery(t *testing.T) {
 		for i := range workers {
 			id := sm.WorkerID(i + 1)
 			w.agents[id] = agent.New(agent.Config{
-				Worker: id, WorkerEpoch: 1, Namespace: ns, SegmentLen: 4, MapEpoch: 1,
-				Shards:          []agent.Shard{{ID: 0, Replicas: []sm.NodeID{"replica"}}},
+				Worker: id, WorkerEpoch: 1, Namespace: ns, SegmentLen: 4,
+				Map:             shardmap.Single(1, "replica"),
 				MaxBatch:        rapid.IntRange(1, 4).Draw(t, "maxBatch"),
 				BatchDelay:      time.Duration(rapid.IntRange(0, 2).Draw(t, "batchDelayMs")) * time.Millisecond,
 				ReplayBuffer:    1 << 20, // every loss is within the replay window

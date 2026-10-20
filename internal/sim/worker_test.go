@@ -9,6 +9,7 @@ import (
 
 	"github.com/ritikmahy5/cairn/internal/agent"
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -70,8 +71,8 @@ func run(t *testing.T, w *Worker, a *agent.Agent, out Output) Output {
 }
 
 func newAgent() *agent.Agent {
-	return agent.New(agent.Config{Worker: 1, WorkerEpoch: 1, Namespace: testNS, SegmentLen: 4, MapEpoch: 1,
-		Shards: []agent.Shard{{ID: 0, Replicas: []sm.NodeID{"r"}}}, MaxBatch: 64, BatchDelay: time.Millisecond,
+	return agent.New(agent.Config{Worker: 1, WorkerEpoch: 1, Namespace: testNS, SegmentLen: 4,
+		Map: shardmap.Single(1, "r"), MaxBatch: 64, BatchDelay: time.Millisecond,
 		ReplayBuffer: 1 << 20, RetransmitAfter: time.Second})
 }
 

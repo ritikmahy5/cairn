@@ -30,12 +30,6 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
-// Shard names one index shard and its replicas.
-type Shard struct {
-	ID       uint32
-	Replicas []sm.NodeID
-}
-
 // Config configures an agent.
 type Config struct {
 	Worker      sm.WorkerID
@@ -44,10 +38,9 @@ type Config struct {
 	// SegmentLen is the number of consecutive blocks of a chain that live on
 	// the shard of the segment's first key.
 	SegmentLen int
-	MapEpoch   uint64
-	// Shards are the index shards; a segment belongs to
-	// Shards[shardmap.Owner(first key, len(Shards))].
-	Shards []Shard
+	// Map is the shard map: which shard owns each segment, and the
+	// replicas of each shard.
+	Map *shardmap.Map
 	// Routers receive load samples.
 	Routers []sm.NodeID
 
@@ -62,16 +55,11 @@ func (c Config) Validate() error {
 	switch {
 	case c.SegmentLen < 1:
 		return fmt.Errorf("agent: segment length must be at least 1, got %d", c.SegmentLen)
-	case len(c.Shards) == 0:
-		return fmt.Errorf("agent: no shards")
+	case c.Map == nil:
+		return fmt.Errorf("agent: no shard map")
 	case c.MaxBatch < 1 || c.BatchDelay < 0 || c.ReplayBuffer < 1 || c.RetransmitAfter <= 0:
 		return fmt.Errorf("agent: max batch %d, batch delay %v, replay buffer %d, retransmit %v out of range",
 			c.MaxBatch, c.BatchDelay, c.ReplayBuffer, c.RetransmitAfter)
-	}
-	for _, s := range c.Shards {
-		if len(s.Replicas) == 0 {
-			return fmt.Errorf("agent: shard %d has no replicas", s.ID)
-		}
 	}
 	return c.Namespace.Validate()
 }
@@ -116,7 +104,7 @@ type replicaState struct {
 }
 
 type stream struct {
-	shard        Shard
+	shard        shardmap.Shard
 	nextSeq      uint64
 	pending      []sm.Mutation
 	pendingSince sm.Time
@@ -152,7 +140,7 @@ func New(cfg Config) *Agent {
 		cfg: cfg, ns: cfg.Namespace.ID(),
 		blocks: map[uint64]block{}, resident: map[keys.BlockKey]uint8{}, streams: map[uint32]*stream{},
 	}
-	for _, s := range cfg.Shards {
+	for _, s := range cfg.Map.Shards() {
 		st := &stream{shard: s, nextSeq: 1, replicas: map[sm.NodeID]*replicaState{}}
 		for _, r := range s.Replicas {
 			st.replicas[r] = &replicaState{}
@@ -170,12 +158,12 @@ func (a *Agent) Stats() Stats { return a.stats }
 func (a *Agent) Resident() map[keys.BlockKey]uint8 { return maps.Clone(a.resident) }
 
 func (a *Agent) streamID(shard uint32) sm.StreamID {
-	return sm.StreamID{Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, Shard: shard, MapEpoch: a.cfg.MapEpoch}
+	return sm.StreamID{Worker: a.cfg.Worker, WorkerEpoch: a.cfg.WorkerEpoch, Shard: shard, MapEpoch: a.cfg.Map.Epoch()}
 }
 
 // shardOf returns the shard that owns the segment starting at head.
 func (a *Agent) shardOf(head keys.BlockKey) uint32 {
-	return a.cfg.Shards[shardmap.Owner(head, len(a.cfg.Shards))].ID
+	return a.cfg.Map.Owner(head).ID
 }
 
 // OnEngineEvent processes one cache event and returns the batches to send.

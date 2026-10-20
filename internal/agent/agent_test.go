@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -13,8 +14,8 @@ var ns = keys.Namespace{ModelID: "sim-8b", ModelRevision: "v0", KVLayout: "bf16"
 
 func testConfig() Config {
 	return Config{
-		Worker: 7, WorkerEpoch: 1, Namespace: ns, SegmentLen: 2, MapEpoch: 1,
-		Shards:   []Shard{{ID: 0, Replicas: []sm.NodeID{"r0", "r1"}}},
+		Worker: 7, WorkerEpoch: 1, Namespace: ns, SegmentLen: 2,
+		Map:      shardmap.Single(1, "r0", "r1"),
 		Routers:  []sm.NodeID{"router"},
 		MaxBatch: 3, BatchDelay: 5 * time.Millisecond, ReplayBuffer: 8, RetransmitAfter: 20 * time.Millisecond,
 	}
@@ -254,9 +255,8 @@ func TestLoadSamplesGoToEveryRouter(t *testing.T) {
 func TestConfigValidation(t *testing.T) {
 	for name, mutate := range map[string]func(*Config){
 		"segment": func(c *Config) { c.SegmentLen = 0 },
-		"shards":  func(c *Config) { c.Shards = nil },
+		"map":     func(c *Config) { c.Map = nil },
 		"batch":   func(c *Config) { c.MaxBatch = 0 },
-		"replica": func(c *Config) { c.Shards[0].Replicas = nil },
 		"ns":      func(c *Config) { c.Namespace.BlockSize = 0 },
 	} {
 		c := testConfig()

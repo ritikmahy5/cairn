@@ -8,6 +8,7 @@ import (
 
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -197,7 +198,7 @@ func newLookupRig(t *testing.T, parallelism int, held map[sm.WorkerID]int) *look
 	return &lookupRig{
 		t: t, prompt: prompt, chain: chain, replica: replicaHolding(chain, held),
 		router: newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: parallelism,
-			Timeout: 10 * time.Millisecond, Shards: [][]sm.NodeID{{"replica"}}, MapEpoch: 1}),
+			Timeout: 10 * time.Millisecond, Map: shardmap.Single(1, "replica")}),
 	}
 }
 
@@ -271,7 +272,7 @@ func TestTimedOutSegmentsNeverIncreaseAMatch(t *testing.T) {
 
 func TestShortPromptsAreRoutedWithoutLookups(t *testing.T) {
 	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: 2, Timeout: time.Millisecond,
-		Shards: [][]sm.NodeID{{"replica"}}})
+		Map: shardmap.Single(1, "replica")})
 	d, out := r.Submit(0, Request{ID: 1, Tokens: toks(0, bs)}) // one block: nothing reusable
 	if len(d) != 1 || out != nil {
 		t.Fatalf("%d decisions, %d lookups", len(d), len(out))

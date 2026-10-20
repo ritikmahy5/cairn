@@ -62,8 +62,7 @@ type Config struct {
 	SegmentLen  int
 	Parallelism int
 	Timeout     time.Duration
-	Shards      [][]sm.NodeID
-	MapEpoch    uint64
+	Map         *shardmap.Map
 
 	// For SourceApproximate: the assumed cache size of each worker, in
 	// blocks.
@@ -90,13 +89,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("route: approximate source needs a positive capacity")
 		}
 	case SourceIndex:
-		if c.SegmentLen < 1 || c.Parallelism < 1 || c.Timeout <= 0 || len(c.Shards) == 0 {
-			return fmt.Errorf("route: index source needs segment length, parallelism, timeout and shards")
-		}
-		for i, s := range c.Shards {
-			if len(s) == 0 {
-				return fmt.Errorf("route: shard %d has no replicas", i)
-			}
+		if c.SegmentLen < 1 || c.Parallelism < 1 || c.Timeout <= 0 || c.Map == nil {
+			return fmt.Errorf("route: index source needs segment length, parallelism, timeout and a shard map")
 		}
 	case SourceOracle:
 		if c.TrueMatch == nil || c.TrueLoad == nil {
@@ -269,9 +263,9 @@ func (r *Router) issue(now sm.Time, p *pendingRequest) []sm.Envelope {
 		seg := p.segs[p.issued]
 		r.lookupID++
 		r.lookups[r.lookupID] = &lookup{request: p.req.ID, segment: p.issued, deadline: now.Add(r.cfg.Timeout)}
-		replica := r.cfg.Shards[shardmap.Owner(seg.Keys[0], len(r.cfg.Shards))][0]
+		replica := r.cfg.Map.Owner(seg.Keys[0]).Replicas[0]
 		out = append(out, sm.Envelope{To: replica, Msg: &sm.LookupRequest{
-			ID: r.lookupID, Namespace: r.ns, Keys: seg.Keys, FirstDepth: uint32(seg.First), MapEpoch: r.cfg.MapEpoch,
+			ID: r.lookupID, Namespace: r.ns, Keys: seg.Keys, FirstDepth: uint32(seg.First), MapEpoch: r.cfg.Map.Epoch(),
 		}})
 		p.issued++
 		p.inflight++
@@ -294,7 +288,7 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		r.stats.LookupResponses++
 		p := r.pending[l.request]
 		p.inflight--
-		if m.ServedMapEpoch != r.cfg.MapEpoch {
+		if m.ServedMapEpoch != r.cfg.Map.Epoch() {
 			// Answered under another shard map: the replica may not own
 			// these keys, so the segment counts as unmatched.
 			r.stats.WrongEpochResponses++

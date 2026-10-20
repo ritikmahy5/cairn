@@ -14,6 +14,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/route"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sim"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -175,8 +176,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	// Where agents send mutations: the index shards for the sharded index,
 	// every router for the full-replica design, nowhere otherwise (agents
 	// then only report load).
-	var shards []agent.Shard
-	var routerShards [][]sm.NodeID
+	var shards *shardmap.Map
 	source, policy, err := r.policy(streams)
 	if err != nil {
 		return err
@@ -184,30 +184,30 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	switch source {
 	case route.SourceIndex:
 		r.feed = true
+		shards, err = shardmap.Uniform(1, c.Index.Shards, c.Index.Replicas, c.Index.VnodesPerNode, replicaNode)
+		if err != nil {
+			return err
+		}
 		for s := range c.Index.Shards {
 			var reps []*index.Replica
-			var names []sm.NodeID
-			for rep := range c.Index.Replicas {
+			for range c.Index.Replicas {
 				rc := replicaCfg
 				rc.Shard = uint32(s)
 				reps = append(reps, index.NewReplica(rc))
-				names = append(names, replicaNode(s, rep))
 			}
 			r.replicas = append(r.replicas, reps)
-			shards = append(shards, agent.Shard{ID: uint32(s), Replicas: names})
-			routerShards = append(routerShards, names)
 		}
 	case route.SourceFullReplica:
 		r.feed = true
-		shards = []agent.Shard{{ID: 0, Replicas: routerIDs}}
+		shards = shardmap.Single(1, routerIDs...)
 	default:
-		shards = []agent.Shard{{ID: 0, Replicas: []sm.NodeID{nowhere}}}
+		shards = shardmap.Single(1, nowhere)
 	}
 
 	for i, id := range ids {
 		r.agents = append(r.agents, agent.New(agent.Config{
-			Worker: id, WorkerEpoch: 1, Namespace: r.ns, SegmentLen: c.Index.SegmentLen, MapEpoch: 1,
-			Shards: shards, Routers: routerIDs, MaxBatch: c.Index.Batch.MaxMutations,
+			Worker: id, WorkerEpoch: 1, Namespace: r.ns, SegmentLen: c.Index.SegmentLen,
+			Map: shards, Routers: routerIDs, MaxBatch: c.Index.Batch.MaxMutations,
 			BatchDelay: msToDuration(c.Index.Batch.MaxDelayMs), ReplayBuffer: c.Index.ReplayBufferBatches,
 			RetransmitAfter: msToDuration(c.Index.RetransmitMs),
 		}))
@@ -232,7 +232,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		rt := route.New(route.Config{
 			Namespace: r.ns, Workers: ids, Source: source, Policy: policy,
 			SegmentLen: c.Index.SegmentLen, Parallelism: c.Router.Lookup.Parallelism,
-			Timeout: msToDuration(c.Router.Lookup.TimeoutMs), Shards: routerShards, MapEpoch: 1,
+			Timeout: msToDuration(c.Router.Lookup.TimeoutMs), Map: shards,
 			ApproxCapacity: c.Fleet.CapacityBlocks, Replica: replicaCfg,
 			TrueMatch: func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) },
 			TrueLoad: func(w sm.WorkerID) (int64, int64) {
