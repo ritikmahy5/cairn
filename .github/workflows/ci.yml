@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# An explicit bash runs with pipefail; the implicit default does not, and
+# would report a failing command piped into tee as a success.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.ref }}
   # Only superseded pull-request runs are cancelled. Every push to main must
