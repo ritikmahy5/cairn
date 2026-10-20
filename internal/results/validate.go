@@ -36,7 +36,7 @@ func ValidateDir(dir string) error {
 		return validateMicrobench(dir)
 	}
 
-	for _, name := range []string{"manifest.json", "config.resolved.yaml", "requests.jsonl.gz", "timeseries.jsonl.gz", "invariants.json", "summary.json"} {
+	for _, name := range []string{"manifest.json", "config.resolved.yaml", "timeseries.jsonl.gz", "invariants.json", "summary.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			fail("missing %s", name)
 		}
@@ -92,6 +92,12 @@ func ValidateDir(dir string) error {
 	}
 	if cfg.Fleet.CostModel.Provenance != m.CostModelProvenance {
 		fail("manifest: cost_model_provenance %q differs from the configuration's %q", m.CostModelProvenance, cfg.Fleet.CostModel.Provenance)
+	}
+	if cfg.Workload.Kind == "mutations" {
+		return errors.Join(append(errs, validateLoadGen(dir, m, cfg))...)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "requests.jsonl.gz")); err != nil {
+		return errors.Join(append(errs, errors.New("missing requests.jsonl.gz"))...)
 	}
 
 	bs := int(cfg.Namespace.BlockSize)
