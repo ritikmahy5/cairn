@@ -145,6 +145,9 @@ func runLoadGen(cfg *config.Config, run *results.Run, lo liveOptions, stderr io.
 	summary.Extra["labels"] = labels(cfg)
 	summary.Extra["map_epoch"] = out.MapEpoch
 	summary.Extra["transport"] = out.Transport
+	// What the generator was asked to offer; offered_per_s below it means
+	// the generator, not the index, was the limit.
+	summary.Extra["configured_per_s"] = float64(cfg.Fleet.Workers) * cfg.Workload.Mutations.RatePerWorker
 	if err := run.Finish(time.Now(), summary); err != nil {
 		return "", "", err
 	}

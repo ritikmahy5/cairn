@@ -142,8 +142,8 @@ def main():
     p.add_argument("--config", default="./cluster.yaml", help="run configuration, relative to --out (default ./cluster.yaml)")
     p.add_argument("--check", action="store_true", help="compare with the files in --out instead of writing")
     a = p.parse_args()
-    if a.shards < 1 or a.replicas < 1 or a.routers < 1:
-        p.error("shards, replicas and routers must be at least 1")
+    if a.shards < 1 or a.replicas < 1 or a.routers < 0:
+        p.error("shards and replicas must be at least 1, routers at least 0")
     files = generate(a.shards, a.replicas, a.routers, not a.no_toxiproxy, a.config)
     stale = []
     for name, body in sorted(files.items()):

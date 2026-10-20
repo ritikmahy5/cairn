@@ -54,3 +54,18 @@ func TestMicrobenchRefusesUnstampedBinary(t *testing.T) {
 		t.Fatalf("exit %d, stderr: %s", code, stderr)
 	}
 }
+
+func TestPointsListsEveryDeployment(t *testing.T) {
+	code, out, errs := runCLI("points", "../../testdata/synthetic_config_full.yaml")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	// The fixture sweeps five segment lengths and five seeds.
+	if len(lines) != 25 || lines[0] != "1\t4\t3\t3" || !strings.HasPrefix(lines[24], "25\t") {
+		t.Fatalf("points output:\n%s", out)
+	}
+	if code, _, _ := runCLI("run", "-point", "26", "../../testdata/synthetic_config_full.yaml"); code != 2 {
+		t.Fatalf("run -point beyond the sweep exited %d, want 2", code)
+	}
+}

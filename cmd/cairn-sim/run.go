@@ -19,6 +19,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	root := fs.String("results", "results", "directory that holds results/<experiment>/<run-id>/")
 	notes := fs.String("notes", "", "free-text note stored in each manifest")
+	only := fs.Int("point", 0, "run only this point of the sweep (1-based; 0 runs every point)")
 	var lo liveOptions
 	fs.StringVar(&lo.endpoints, "etcd", "localhost:2379", "live mode: comma-separated etcd endpoints")
 	fs.StringVar(&lo.prefix, "prefix", "/cairn", "live mode: etcd key prefix")
@@ -41,6 +42,15 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+	points, err := cfg.Expand()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
+		return 1
+	}
+	if *only < 0 || *only > len(points) {
+		_, _ = fmt.Fprintf(stderr, "run: -point %d, the configuration has %d points\n", *only, len(points))
+		return 2
+	}
 	build, err := results.ReadBuild()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
@@ -49,13 +59,11 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	if build.Dirty {
 		_, _ = fmt.Fprintln(stderr, "run: warning: built from a modified tree; these runs must not be cited")
 	}
-	points, err := cfg.Expand()
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
-		return 1
-	}
 	failed := 0
 	for i := range points {
+		if *only != 0 && i+1 != *only {
+			continue
+		}
 		suffix := ""
 		if len(points) > 1 {
 			suffix = fmt.Sprintf("-%d", i+1)
@@ -69,7 +77,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "%s  %s\n", dir, line)
 	}
 	if failed > 0 {
-		_, _ = fmt.Fprintf(stderr, "run: %d of %d runs failed\n", failed, len(points))
+		_, _ = fmt.Fprintf(stderr, "run: %d runs failed\n", failed)
 		return 1
 	}
 	return 0
@@ -186,4 +194,28 @@ func labels(cfg *config.Config) map[string]any {
 		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
 		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
 	}
+}
+
+// pointsCmd lists a configuration's sweep points with the deployment each
+// needs, one per line: point, shards, replicas per shard, routers. A
+// script that brings up a cluster per point reads it.
+func pointsCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim points <config.yaml>")
+		return 2
+	}
+	cfg, err := config.Load(args[0])
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: invalid configuration: %v\n", args[0], err)
+		return 1
+	}
+	points, err := cfg.Expand()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "points: %v\n", err)
+		return 1
+	}
+	for i, p := range points {
+		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas)
+	}
+	return 0
 }
