@@ -1,0 +1,102 @@
+package sm
+
+import "github.com/ritikmahy5/cairn/internal/keys"
+
+// WorkerID identifies a serving worker (one engine instance).
+type WorkerID uint32
+
+// Op is the kind of change a Mutation makes. The zero value is not a valid
+// operation.
+type Op uint8
+
+// Mutation operations. The values match the wire protocol.
+const (
+	OpPut Op = 1 // the block became resident on the worker
+	OpDel Op = 2 // the block stopped being resident
+)
+
+// Mutation is one change to the index for one (block, worker) entry.
+type Mutation struct {
+	Key       keys.BlockKey
+	Namespace keys.NamespaceID
+	// Depth is the block's position in its chain; 0 is the first block.
+	Depth uint32
+	// OpVersion increases across all of a worker's mutations; for one
+	// (key, worker) the higher (worker epoch, op version) wins.
+	OpVersion uint64
+	Op        Op
+	Tier      uint8
+}
+
+// StreamID identifies one sequence of mutation batches: one worker
+// incarnation's mutations for one shard under one shard map. Sequence
+// numbers start at 1 for every stream.
+type StreamID struct {
+	Worker      WorkerID
+	WorkerEpoch uint32
+	Shard       uint32
+	MapEpoch    uint64
+}
+
+// MutationBatch carries consecutive mutations of one stream; Mutations[i]
+// has sequence number FirstSeq+i.
+type MutationBatch struct {
+	Stream    StreamID
+	FirstSeq  uint64
+	Mutations []Mutation
+}
+
+// Ack reports how far a replica has applied a stream. NeedsReplay asks the
+// agent to resend from ReplayFrom because the replica saw a gap.
+type Ack struct {
+	Stream      StreamID
+	Watermark   uint64
+	NeedsReplay bool
+	ReplayFrom  uint64
+}
+
+// LookupRequest asks a replica how many leading keys of Keys each worker
+// holds. Keys are consecutive keys of one chain starting at FirstDepth.
+type LookupRequest struct {
+	ID         uint64 // chosen by the router to match the response
+	Namespace  keys.NamespaceID
+	Keys       []keys.BlockKey
+	FirstDepth uint32
+	MapEpoch   uint64
+}
+
+// WorkerMatch is one worker's match for a LookupRequest.
+type WorkerMatch struct {
+	Worker      WorkerID
+	WorkerEpoch uint32
+	// Matched counts keys from the start of the request's key list that are
+	// all present on the worker.
+	Matched uint32
+}
+
+// LookupResponse answers a LookupRequest. Workers with no matching key are
+// omitted.
+type LookupResponse struct {
+	ID             uint64
+	Matches        []WorkerMatch
+	ServedMapEpoch uint64
+}
+
+// LoadSample is a worker's load as reported by its agent to the routers.
+type LoadSample struct {
+	Worker      WorkerID
+	WorkerEpoch uint32
+	At          Time // when the sample was taken
+	// QueuedTokens is the prefill work waiting on the worker: prompt tokens
+	// of queued requests plus the uncached prompt tokens of running ones.
+	QueuedTokens int64
+	Running      int32
+	Queued       int32
+	KVUsedBlocks int32
+}
+
+func (*MutationBatch) isMessage()  {}
+func (*Ack) isMessage()            {}
+func (*LookupRequest) isMessage()  {}
+func (*LookupResponse) isMessage() {}
+func (*LoadSample) isMessage()     {}
