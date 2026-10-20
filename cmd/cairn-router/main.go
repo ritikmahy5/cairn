@@ -1,0 +1,146 @@
+// Command cairn-router serves cache-aware routing decisions.
+//
+// It reads the shard map from etcd, follows worker liveness there, looks
+// up prompt prefixes in the index replicas, and serves RouterService over
+// gRPC. It announces itself in etcd for as long as it runs.
+//
+// Exit status: 0 after a clean shutdown (SIGINT or SIGTERM), 1 on an
+// invalid configuration or a runtime failure, 2 on a usage error.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
+	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
+	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/live"
+	"github.com/ritikmahy5/cairn/internal/membership"
+	"github.com/ritikmahy5/cairn/internal/route"
+	"github.com/ritikmahy5/cairn/internal/setup"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cairn-router", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "run configuration whose router, index and fleet sections configure the router (required)")
+	node := fs.String("node", "", "this router's node name, e.g. router-1 (required)")
+	listen := fs.String("listen", ":7100", "gRPC listen address")
+	advertise := fs.String("advertise", "", "address other components reach this router at (required)")
+	endpoints := fs.String("etcd", "localhost:2379", "comma-separated etcd endpoints")
+	prefix := fs.String("prefix", "/cairn", "etcd key prefix")
+	announceTTL := fs.Duration("announce-ttl", 3*time.Second, "lease time-to-live of this router's announcement (whole seconds)")
+	mapWait := fs.Duration("map-wait", time.Minute, "how long to wait for a shard map to be published")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *cfgPath == "" || *node == "" || *advertise == "" || fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "cairn-router: -config, -node and -advertise are required and no arguments are taken")
+		fs.Usage()
+		return 2
+	}
+	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
+	err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *advertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait)
+	if err != nil {
+		log.Error("cairn-router failed", "err", err)
+		return 1
+	}
+	log.Info("stopped")
+	return 0
+}
+
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, advertise string, endpoints []string,
+	prefix string, announceTTL, mapWait time.Duration) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fmt.Errorf("%s: invalid configuration: %w", cfgPath, err)
+	}
+	// The random policy draws from a stream seeded by the run's seed and
+	// this router's name, so each router draws differently but every run
+	// with the same seed draws the same.
+	h := sha256.Sum256([]byte("cairn/router/" + string(node)))
+	source, policy, err := setup.Policy(cfg, rand.New(rand.NewPCG(cfg.Seed, binary.LittleEndian.Uint64(h[:8]))))
+	if err != nil {
+		return err
+	}
+	switch source {
+	case route.SourceNone, route.SourceApproximate, route.SourceIndex:
+	default:
+		return fmt.Errorf("router.policy %q needs the simulator (its knowledge source %q is not served over the network)", cfg.Router.Policy, source)
+	}
+
+	m, err := membership.Connect(endpoints, membership.EtcdConfig{Prefix: prefix,
+		WorkerTTL: setup.Ms(cfg.Membership.LeaseTTLMs), CallTimeout: 5 * time.Second}, log)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = m.Close() }()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first, _, err := live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
+		log.Warn("a newer shard map was published; this router keeps using the epoch it started with",
+			"new_epoch", s.Map.Epoch())
+	})
+	if err != nil {
+		return err
+	}
+	rc := setup.Router(cfg, setup.Workers(cfg), source, policy, first.Map)
+	if err := rc.Validate(); err != nil {
+		return err
+	}
+	pool := live.NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
+	defer pool.Close()
+	timeout := setup.Ms(cfg.Router.Lookup.TimeoutMs)
+	srv := live.NewRouterServer(route.New(rc), setup.Namespace(cfg).ID(), live.NewClock(), live.IndexClientsAt(pool, first.Addrs), timeout)
+
+	lis, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	gs := grpc.NewServer()
+	cairnv1.RegisterRouterServiceServer(gs, srv)
+	hs := health.NewServer()
+	healthpb.RegisterHealthServer(gs, hs)
+
+	routed := make(chan error, 1)
+	go func() {
+		err := srv.Run(ctx, m)
+		cancel() // routing stopped, so stop serving too
+		routed <- err
+	}()
+	hs.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	log.Info("serving", "policy", cfg.Router.Policy, "map_epoch", first.Map.Epoch(), "workers", cfg.Fleet.Workers,
+		"listen", lis.Addr().String(), "addr", advertise)
+	err = live.ServeAnnounced(ctx, gs, lis, m, membership.Announcement{Kind: "router", Node: node, Addr: advertise,
+		MapEpoch: first.Map.Epoch()}, announceTTL)
+	cancel()
+	if rerr := <-routed; rerr != nil && err == nil {
+		err = rerr
+	}
+	return err
+}
