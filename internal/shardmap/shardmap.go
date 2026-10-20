@@ -101,6 +101,9 @@ func vnodePosition(shard uint32, vnode int) uint64 {
 // Epoch returns the map's version.
 func (m *Map) Epoch() uint64 { return m.epoch }
 
+// VNodes returns the number of virtual nodes per shard.
+func (m *Map) VNodes() int { return m.vnodes }
+
 // Shards returns the shards, ordered by ID.
 func (m *Map) Shards() []Shard { return m.shards }
 

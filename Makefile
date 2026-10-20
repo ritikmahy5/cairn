@@ -53,6 +53,12 @@ test: ## Unit and property tests with the race detector, plus fixture cross-chec
 	$(GO) test -race -skip '^TestSim' ./...
 	$(PYTHON) scripts/keys_reference.py --check testdata/synthetic_key_vectors.json
 
+# Tests that start real dependencies in-process (an embedded etcd) and use
+# loopback networking. Tests that need Docker get their own target.
+.PHONY: integration
+integration: ## Integration tests against in-process dependencies (embedded etcd)
+	$(GO) test -race -tags integration -run '^TestIntegration' ./...
+
 .PHONY: simtest
 simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
 	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout 120m ./...
@@ -69,6 +75,7 @@ fmt-check:
 .PHONY: vet
 vet:
 	$(GO) vet ./...
+	$(GO) vet -tags integration ./...
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT_STAMP)
