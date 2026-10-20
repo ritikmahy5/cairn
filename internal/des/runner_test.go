@@ -1,0 +1,232 @@
+package des
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/results"
+	"github.com/ritikmahy5/cairn/internal/sim"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+var policies = []string{"random", "least_loaded", "approximate", "full_replica", "cairn", "oracle"}
+
+// smallConfig is a quick configuration: 8 workers, a short synthetic
+// workload with plenty of sharing.
+func smallConfig(t *testing.T, policy string) *config.Config {
+	t.Helper()
+	doc := fmt.Sprintf(`experiment: des-test
+mode: des
+seed: 7
+duration_s: 30
+warmup_s: 0
+fleet: {workers: 8, capacity_blocks: 4000, max_concurrency: 8}
+namespace: {block_size: 16}
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: {rate_per_s: 4}
+    system_prompts: {count: 4, tokens: 256}
+    documents: {count: 10, tokens: 128, probability: 0.5}
+    conversations: {mean_turns: 3, user_tokens_min: 16, user_tokens_max: 64, output_tokens_min: 8, output_tokens_max: 32, think_time_s: 2}
+index: {shards: 2, replicas: 2, segment_len: 4}
+router: {replicas: 2, policy: %s}
+network: {latency: {median_us: 200, p99_us: 2000}}
+`, policy)
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+type collect struct{ recs []results.RequestRecord }
+
+func (c *collect) Write(r results.RequestRecord) error { c.recs = append(c.recs, r); return nil }
+
+func runCollect(t *testing.T, cfg *config.Config, src sim.Source) (*RunOutput, []results.RequestRecord) {
+	t.Helper()
+	c := &collect{}
+	out, err := runWith(cfg, nil, src, c)
+	if err != nil {
+		t.Fatalf("policy %s: %v", cfg.Router.Policy, err)
+	}
+	for _, inv := range out.Invariants {
+		if !inv.Passed {
+			t.Fatalf("policy %s: invariant %s failed: %s", cfg.Router.Policy, inv.Name, inv.Detail)
+		}
+	}
+	return out, c.recs
+}
+
+func TestEveryPolicyRunsAndKeepsInvariants(t *testing.T) {
+	for _, p := range policies {
+		out, recs := runCollect(t, smallConfig(t, p), nil)
+		if out.Requests == 0 || len(recs) != out.Requests {
+			t.Fatalf("%s: %d requests, %d records", p, out.Requests, len(recs))
+		}
+		sum := summarize(smallConfig(t, p), recs)
+		t.Logf("%-12s requests %d events %d reuse %.3f oracle gap %v fp %v fn %v index-fn %v net %+v",
+			p, out.Requests, out.Events, deref(sum.ReuseRatio), deref(sum.OracleGap), deref(sum.FalsePositive),
+			deref(sum.FalseNegative), deref(sum.IndexFalseNeg), out.Network)
+		for _, r := range recs {
+			if r.DecideNs < r.ArriveNs || r.StartNs < r.DecideNs || r.FirstTokenNs <= r.StartNs || r.DoneNs < r.FirstTokenNs {
+				t.Fatalf("%s: request %d times out of order: %+v", p, r.Req, r)
+			}
+			if r.TrueBlocks > r.OracleBlocks+0 && p == "oracle" {
+				t.Fatalf("oracle: true %d above oracle %d", r.TrueBlocks, r.OracleBlocks)
+			}
+		}
+	}
+}
+
+func TestRunsAreReproducibleFromTheSeed(t *testing.T) {
+	a, _ := runCollect(t, smallConfig(t, "cairn"), nil)
+	b, _ := runCollect(t, smallConfig(t, "cairn"), nil)
+	cfg := smallConfig(t, "cairn")
+	cfg.Seed++
+	c, _ := runCollect(t, cfg, nil)
+	if a.EventLogSHA256 != b.EventLogSHA256 || a.Events != b.Events {
+		t.Fatalf("same seed, different runs: %s vs %s", a.EventLogSHA256, b.EventLogSHA256)
+	}
+	if a.EventLogSHA256 == c.EventLogSHA256 {
+		t.Fatal("different seeds gave the same run")
+	}
+}
+
+// listSource replays a fixed list of requests.
+type listSource struct{ reqs []*sim.Request }
+
+func (l *listSource) Next() (*sim.Request, bool) {
+	if len(l.reqs) == 0 {
+		return nil, false
+	}
+	r := l.reqs[0]
+	l.reqs = l.reqs[1:]
+	return r, true
+}
+func (l *listSource) Err() error { return nil }
+
+func tokens(seed uint64, n int) []uint32 {
+	r := tokenStream(seed)
+	t := make([]uint32, n)
+	for i := range t {
+		t[i] = r.Uint32()
+	}
+	return t
+}
+
+func tokenStream(seed uint64) interface{ Uint32() uint32 } {
+	return NewStreams(seed).Stream("tokens")
+}
+
+func requestOf(id uint64, at time.Duration, prompt []uint32, ns keys.NamespaceID, bs int) *sim.Request {
+	return &sim.Request{ID: id, Arrival: sm.Time(at), Prompt: prompt, Output: tokens(1000+id, 8),
+		Keys: keys.DeriveChain(ns, uint32(bs), prompt)}
+}
+
+func summarize(cfg *config.Config, recs []results.RequestRecord) results.Summary {
+	s := results.NewSummarizer(int(cfg.Namespace.BlockSize), cfg.Warmup(), cfg.Duration())
+	for _, r := range recs {
+		_ = s.Write(r)
+	}
+	return s.Summary("virtual")
+}
+
+func nsOf(cfg *config.Config) keys.NamespaceID {
+	return keys.Namespace{ModelID: cfg.Namespace.ModelID, ModelRevision: cfg.Namespace.ModelRevision,
+		KVLayout: cfg.Namespace.KVLayout, BlockSize: cfg.Namespace.BlockSize, LoRAID: cfg.Namespace.LoRAID,
+		TenantSalt: []byte(cfg.Namespace.TenantSalt)}.ID()
+}
+
+// With no shared tokens there is nothing to reuse, whatever the policy.
+func TestNoSharedTokensMeansNoReuse(t *testing.T) {
+	for _, p := range policies {
+		cfg := smallConfig(t, p)
+		var reqs []*sim.Request
+		for i := range uint64(40) {
+			reqs = append(reqs, requestOf(i+1, time.Duration(i)*500*time.Millisecond, tokens(i+1, 300), nsOf(cfg), 16))
+		}
+		_, recs := runCollect(t, cfg, &listSource{reqs: reqs})
+		sum := summarize(cfg, recs)
+		if sum.Requests != 40 || sum.ReuseRatio == nil || *sum.ReuseRatio != 0 {
+			t.Fatalf("%s: %d requests, reuse ratio %v; want exactly 0", p, sum.Requests, deref(sum.ReuseRatio))
+		}
+	}
+}
+
+// One prompt of P full blocks (plus a partial block), sent k times to a
+// single worker that can hold it, reuses all P blocks on every repeat:
+// reuse ratio (k−1)·P·block_size / (k·input_tokens), exactly.
+func TestRepeatedPromptOnOneWorkerHasTheAnalyticReuseRatio(t *testing.T) {
+	const k, P, bs, extra = 10, 20, 16, 5
+	for _, p := range policies {
+		cfg := smallConfig(t, p)
+		cfg.Fleet.Workers = 1
+		prompt := tokens(99, P*bs+extra)
+		var reqs []*sim.Request
+		for i := range uint64(k) {
+			// 2 s apart: each request finishes before the next arrives.
+			reqs = append(reqs, requestOf(i+1, time.Duration(i)*2*time.Second, prompt, nsOf(cfg), bs))
+		}
+		_, recs := runCollect(t, cfg, &listSource{reqs: reqs})
+		sum := summarize(cfg, recs)
+		want := float64((k-1)*P*bs) / float64(k*(P*bs+extra))
+		if sum.Requests != k || sum.ReuseRatio == nil || *sum.ReuseRatio != want {
+			t.Fatalf("%s: reuse ratio %v over %d requests, want exactly %v", p, deref(sum.ReuseRatio), sum.Requests, want)
+		}
+	}
+}
+
+func deref(f *float64) any {
+	if f == nil {
+		return nil
+	}
+	return *f
+}
+
+// With an instant, lossless network, every mutation flushed at once, no
+// eviction and a policy that always takes the best match, the index is never
+// behind the workers: what the router claims is exactly what the worker
+// reuses, and nothing anywhere was missed.
+func TestIndexFidelityWithAPerfectNetwork(t *testing.T) {
+	for _, p := range []string{"cairn", "full_replica"} {
+		cfg := smallConfig(t, p)
+		cfg.Network.Latency.Dist, cfg.Network.Latency.MedianUs, cfg.Network.Latency.P99Us = "constant", 0, 0
+		cfg.Index.Batch.MaxMutations = 1
+		cfg.Router.Score.Beta, cfg.Router.Score.Epsilon = 0, 1000
+		cfg.Fleet.CapacityBlocks, cfg.Fleet.MaxConcurrency = 1_000_000, 1000
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		_, recs := runCollect(t, cfg, nil)
+		mismatched := 0
+		for _, r := range recs {
+			if r.ClaimedBlocks != r.TrueBlocks {
+				mismatched++
+			}
+		}
+		sum := summarize(cfg, recs)
+		if mismatched != 0 || *sum.FalsePositive != 0 || *sum.FalseNegative != 0 || *sum.IndexFalseNeg != 0 {
+			t.Fatalf("%s: %d of %d requests claimed differently from what was reused; fp %v fn %v index fn %v",
+				p, mismatched, len(recs), *sum.FalsePositive, *sum.FalseNegative, *sum.IndexFalseNeg)
+		}
+		t.Logf("%s: %d requests, every claim exact, reuse %.3f", p, len(recs), *sum.ReuseRatio)
+
+		// Control: with network latency and batching the index lags the
+		// workers, and the same comparison must notice.
+		_, lagging := runCollect(t, smallConfig(t, p), nil)
+		lag := 0
+		for _, r := range lagging {
+			if r.ClaimedBlocks != r.TrueBlocks {
+				lag++
+			}
+		}
+		if lag == 0 {
+			t.Fatalf("%s: control run with a real network shows no lag, so the check above proves nothing", p)
+		}
+	}
+}
