@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/agent"
+	"github.com/ritikmahy5/cairn/internal/detrand"
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/results"
@@ -85,7 +86,7 @@ func TestSimConvergenceUnderLossWithinTheReplayWindow(t *testing.T) {
 // (simulated) network.
 func TestEpochFencingOverTheNetwork(t *testing.T) {
 	s := NewScheduler()
-	net, _ := NewNetwork(s, NewStreams(1).Stream(StreamNetwork), NetworkParams{Median: 100 * time.Microsecond, P99: time.Millisecond})
+	net, _ := NewNetwork(s, detrand.NewStreams(1).Stream(detrand.StreamNetwork), NetworkParams{Median: 100 * time.Microsecond, P99: time.Millisecond})
 	rep := index.NewReplica(index.Config{Shard: 0, MapEpoch: 2, ReorderWindow: 4, ReplayRetry: time.Millisecond, TombstoneGrace: time.Second})
 	ns := keys.Namespace{ModelID: "fence", BlockSize: 4}
 	toks := []uint32{1, 2, 3, 4, 5, 6, 7, 8}

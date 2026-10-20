@@ -11,6 +11,7 @@ import (
 
 	"github.com/ritikmahy5/cairn/internal/agent"
 	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/detrand"
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/membership"
@@ -168,7 +169,7 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	if cfg.Mode != config.ModeDES || len(cfg.Sweep) > 0 {
 		return nil, errors.New("des: Run needs a single DES configuration (expand sweeps first)")
 	}
-	streams := NewStreams(cfg.Seed)
+	streams := detrand.NewStreams(cfg.Seed)
 	r := &runner{cfg: cfg, sched: NewScheduler(), nodes: map[sm.NodeID]*node{}, pending: map[uint64]*inflight{}, sink: sink,
 		crashes: crashes, crashed: map[int]sm.Time{}, onWorker: map[int]map[uint64]bool{}}
 	if err := r.build(streams, trace); err != nil {
@@ -194,12 +195,12 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	return &r.out, nil
 }
 
-func (r *runner) build(streams *Streams, trace io.Reader) error {
+func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	c := r.cfg
 	r.ns = setup.Namespace(c)
 	r.nsID, r.bs = r.ns.ID(), int(c.Namespace.BlockSize)
 
-	net, err := NewNetwork(r.sched, streams.Stream(StreamNetwork), NetworkParams{
+	net, err := NewNetwork(r.sched, streams.Stream(detrand.StreamNetwork), NetworkParams{
 		Median: setup.Us(c.Network.Latency.MedianUs), P99: setup.Us(c.Network.Latency.P99Us),
 		Loss: c.Network.Loss, Duplicate: c.Network.Duplicate, Reorder: c.Network.Reorder,
 	})
@@ -243,7 +244,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	// every router for the full-replica design, nowhere otherwise (agents
 	// then only report load).
 	var shards *shardmap.Map
-	source, policy, err := setup.Policy(c, streams.Stream(StreamRouting))
+	source, policy, err := setup.Policy(c, streams.Stream(detrand.StreamRouting))
 	if err != nil {
 		return err
 	}
@@ -311,66 +312,12 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		})
 	}
 
-	switch c.Workload.Kind {
-	case "synthetic":
-		syn := c.Workload.Synthetic
-		gen, err := sim.NewSynthetic(sim.SyntheticParams{
-			Rate: syn.Arrival.RatePerS, HighRate: syn.Arrival.HighRatePerS, MMPP: syn.Arrival.Process == "mmpp",
-			MeanLow: setup.S(syn.Arrival.MeanLowS), MeanHigh: setup.S(syn.Arrival.MeanHighS),
-			SystemPrompts: syn.SystemPrompts.Count, SystemPromptTokens: syn.SystemPrompts.Tokens, SystemPromptZipf: syn.SystemPrompts.ZipfS,
-			Documents: syn.Documents.Count, DocumentTokens: syn.Documents.Tokens, DocumentZipf: syn.Documents.ZipfS,
-			DocumentProbability: syn.Documents.Probability,
-			MeanTurns:           syn.Conversations.MeanTurns,
-			UserTokensMin:       syn.Conversations.UserTokensMin, UserTokensMax: syn.Conversations.UserTokensMax,
-			OutputTokensMin: syn.Conversations.OutputTokensMin, OutputTokensMax: syn.Conversations.OutputTokensMax,
-			ThinkTime: setup.S(syn.Conversations.ThinkTimeS),
-			// Generated in unscaled time, then scaled into the run's time.
-			Duration: setup.S(c.DurationS / c.Workload.TimeScale), BlockSize: r.bs, Namespace: r.nsID,
-		}, streams.Stream(StreamWorkload))
-		if err != nil {
-			return err
-		}
-		r.src = &scaled{src: gen, scale: c.Workload.TimeScale}
-	case "mooncake":
-		if trace == nil {
-			return errors.New("des: a Mooncake workload needs the trace")
-		}
-		r.src = sim.NewMooncake(trace, c.Workload.TimeScale, c.Duration(), r.bs, r.nsID)
-	default:
-		return fmt.Errorf("des: unknown workload kind %q", c.Workload.Kind)
+	src, err := setup.Workload(c, streams, trace)
+	if err != nil {
+		return err
 	}
+	r.src = src
 	return nil
-}
-
-// scaled multiplies a synthetic workload's arrival times by the time scale
-// so time_scale means the same for both workload kinds: below 1 replays the
-// same requests faster. Follow-up turns are generated in unscaled time too.
-type scaled struct {
-	src   sim.Source
-	scale float64
-}
-
-func (s *scaled) Next() (*sim.Request, bool) {
-	r, ok := s.src.Next()
-	if ok {
-		r.Arrival = sm.Time(float64(r.Arrival) * s.scale)
-	}
-	return r, ok
-}
-
-func (s *scaled) Err() error { return s.src.Err() }
-
-// FollowUp implements sim.FollowUps when the wrapped source does.
-func (s *scaled) FollowUp(id uint64, done sm.Time) (*sim.Request, bool) {
-	f, ok := s.src.(sim.FollowUps)
-	if !ok {
-		return nil, false
-	}
-	r, ok := f.FollowUp(id, sm.Time(float64(done)/s.scale))
-	if ok {
-		r.Arrival = max(sm.Time(float64(r.Arrival)*s.scale), done)
-	}
-	return r, ok
 }
 
 func (r *runner) addNode(n *node) { r.nodes[n.id] = n }

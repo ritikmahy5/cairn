@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ritikmahy5/cairn/internal/detrand"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -65,9 +66,9 @@ type pingPongResult struct {
 
 func runPingPong(seed uint64, chains, rounds int) pingPongResult {
 	s := NewScheduler()
-	streams := NewStreams(seed)
-	network := streams.Stream(StreamNetwork)
-	cost := streams.Stream(StreamCost)
+	streams := detrand.NewStreams(seed)
+	network := streams.Stream(detrand.StreamNetwork)
+	cost := streams.Stream(detrand.StreamCost)
 	nodes := map[sm.NodeID]*toyNode{
 		"a": {peer: "b", rounds: rounds},
 		"b": {peer: "a"},

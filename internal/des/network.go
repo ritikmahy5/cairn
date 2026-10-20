@@ -9,10 +9,6 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
-// StreamRouting is the random stream of routing policies that draw (the
-// random baseline).
-const StreamRouting = "routing"
-
 // NetworkParams configures the simulated network.
 type NetworkParams struct {
 	// Median and P99 one-way latency. P99 == Median gives a constant
