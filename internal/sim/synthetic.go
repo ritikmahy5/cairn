@@ -44,9 +44,8 @@ type conversation struct {
 }
 
 type arrival struct {
-	at   sm.Time
-	seq  uint64
-	conv *conversation // nil: a new conversation starts
+	at  sm.Time
+	seq uint64
 }
 
 type arrivals []arrival
@@ -68,8 +67,11 @@ func (a *arrivals) Pop() any {
 }
 
 // Synthetic generates multi-turn conversations over shared system prompts
-// and documents. Every random choice comes from one seeded stream, in a
-// fixed order, so a seed reproduces the workload exactly.
+// and documents. Next yields the first turn of each conversation in arrival
+// order; a later turn exists only once the previous one has been answered,
+// so it is produced by FollowUp when that turn completes, and arrives a
+// think time later. Every random choice comes from one seeded stream, drawn
+// in simulation order, so a seed reproduces the workload exactly.
 type Synthetic struct {
 	p        SyntheticParams
 	r        *rand.Rand
@@ -81,6 +83,8 @@ type Synthetic struct {
 	convs    uint64
 	high     bool    // MMPP state
 	switchAt sm.Time // next MMPP state change
+	// open holds conversations whose last request awaits completion.
+	open map[uint64]*conversation
 }
 
 // NewSynthetic returns a generator drawing from r.
@@ -98,11 +102,11 @@ func NewSynthetic(p SyntheticParams, r *rand.Rand) (*Synthetic, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Synthetic{p: p, r: r, sysZipf: sysZipf, docZipf: docZipf}
+	s := &Synthetic{p: p, r: r, sysZipf: sysZipf, docZipf: docZipf, open: map[uint64]*conversation{}}
 	if p.MMPP {
 		s.switchAt = sm.Time(0).Add(s.exp(p.MeanLow))
 	}
-	s.push(sm.Time(0).Add(s.interArrival(0)), nil)
+	s.push(sm.Time(0).Add(s.interArrival(0)))
 	return s, nil
 }
 
@@ -132,29 +136,44 @@ func (s *Synthetic) interArrival(now sm.Time) time.Duration {
 	}
 }
 
-func (s *Synthetic) push(at sm.Time, c *conversation) {
+func (s *Synthetic) push(at sm.Time) {
 	s.seq++
-	heap.Push(&s.queue, arrival{at: at, seq: s.seq, conv: c})
+	heap.Push(&s.queue, arrival{at: at, seq: s.seq})
 }
 
 func (s *Synthetic) uniform(lo, hi int) int { return lo + s.r.IntN(hi-lo+1) }
 
-// Next returns the next request in arrival order.
+// Next returns the first turn of the next conversation.
 func (s *Synthetic) Next() (*Request, bool) {
 	if s.queue.Len() == 0 {
 		return nil, false
 	}
 	a := heap.Pop(&s.queue).(arrival)
-	if a.at > sm.Time(0).Add(s.p.Duration) {
+	if a.at > s.end() {
 		s.queue = nil // everything else arrives even later
 		return nil, false
 	}
-	if a.conv == nil {
-		a.conv = s.startConversation()
-		s.push(a.at.Add(s.interArrival(a.at)), nil)
-	}
-	return s.turn(a.at, a.conv), true
+	s.push(a.at.Add(s.interArrival(a.at)))
+	return s.turn(a.at, s.startConversation()), true
 }
+
+// FollowUp returns the next turn of the conversation whose request id
+// completed at done, arriving a think time later, if the conversation
+// continues within the workload's duration.
+func (s *Synthetic) FollowUp(id uint64, done sm.Time) (*Request, bool) {
+	c, ok := s.open[id]
+	if !ok {
+		return nil, false
+	}
+	delete(s.open, id)
+	at := done.Add(s.exp(s.p.ThinkTime))
+	if at > s.end() {
+		return nil, false
+	}
+	return s.turn(at, c), true
+}
+
+func (s *Synthetic) end() sm.Time { return sm.Time(0).Add(s.p.Duration) }
 
 func (s *Synthetic) startConversation() *conversation {
 	s.convs++
@@ -171,8 +190,8 @@ func (s *Synthetic) startConversation() *conversation {
 	return c
 }
 
-// turn builds the request for the conversation's next turn and schedules
-// the turn after it.
+// turn builds the request for the conversation's next turn and, if the
+// conversation continues, remembers it until the request completes.
 func (s *Synthetic) turn(at sm.Time, c *conversation) *Request {
 	c.turn++
 	user := s.uniform(s.p.UserTokensMin, s.p.UserTokensMax)
@@ -189,7 +208,7 @@ func (s *Synthetic) turn(at sm.Time, c *conversation) *Request {
 		// The next prompt contains this one and its response. The slice is
 		// copied so later appends never alias this request's prompt.
 		c.history = append(append(make([]uint32, 0, len(prompt)+len(output)), prompt...), output...)
-		s.push(at.Add(s.exp(s.p.ThinkTime)), c)
+		s.open[r.ID] = c
 	}
 	return r
 }

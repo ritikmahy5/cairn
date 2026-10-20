@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/rand/v2"
+
+	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
 // Source produces requests in order of arrival. Next returns false when the
@@ -12,6 +14,15 @@ import (
 type Source interface {
 	Next() (*Request, bool)
 	Err() error
+}
+
+// FollowUps is implemented by sources whose later requests depend on when
+// earlier ones complete, such as conversations whose next turn is sent
+// after the previous answer arrives.
+type FollowUps interface {
+	// FollowUp returns the request that follows request id, which
+	// completed at done, if there is one.
+	FollowUp(id uint64, done sm.Time) (*Request, bool)
 }
 
 // tokenRand returns a generator determined only by the domain and ids, so

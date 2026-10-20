@@ -2,6 +2,7 @@ package des
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -219,8 +220,8 @@ func TestIndexFidelityWithAPerfectNetwork(t *testing.T) {
 		// Control: with network latency and batching the index lags the
 		// workers, and the same comparison must notice.
 		lagCfg := smallConfig(t, p)
-		lagCfg.Network.Latency.MedianUs, lagCfg.Network.Latency.P99Us = 2000, 20000
-		lagCfg.Index.Batch.MaxDelayMs = 20
+		lagCfg.Network.Latency.MedianUs, lagCfg.Network.Latency.P99Us = 50_000, 500_000
+		lagCfg.Index.Batch.MaxDelayMs = 200
 		_, lagging := runCollect(t, lagCfg, nil)
 		lag := 0
 		for _, r := range lagging {
@@ -231,5 +232,14 @@ func TestIndexFidelityWithAPerfectNetwork(t *testing.T) {
 		if lag == 0 {
 			t.Fatalf("%s: control run with a real network shows no lag, so the check above proves nothing", p)
 		}
+	}
+}
+
+func TestRequestTooLargeForAnyCacheFailsTheRunAndNamesIt(t *testing.T) {
+	cfg := smallConfig(t, "cairn")
+	cfg.Fleet.CapacityBlocks = 20 // 320 tokens: smaller than most prompts and their output
+	_, err := runWith(cfg, nil, nil, &collect{})
+	if err == nil || !strings.Contains(err.Error(), "more than a worker's cache") || !strings.Contains(err.Error(), "request ") {
+		t.Fatalf("err = %v", err)
 	}
 }

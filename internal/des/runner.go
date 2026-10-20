@@ -18,6 +18,9 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
+// nowhere receives the mutations of baselines that have no index.
+const nowhere sm.NodeID = "nowhere"
+
 // drainLimit is how long, in virtual time after the last request
 // completes, the index may take to settle before the run is declared stuck.
 const drainLimit = time.Minute
@@ -64,13 +67,15 @@ type runner struct {
 	nodes    map[sm.NodeID]*node
 	src      sim.Source
 	srcDone  bool
-	pending  map[uint64]*inflight // routed or running requests by id
-	sink     results.Sink
-	err      error
-	out      RunOutput
-	arrivals int
-	finished int
-	lastDone sm.Time
+	// followUps counts follow-up requests scheduled but not yet arrived.
+	followUps int
+	pending   map[uint64]*inflight // routed or running requests by id
+	sink      results.Sink
+	err       error
+	out       RunOutput
+	arrivals  int
+	finished  int
+	lastDone  sm.Time
 }
 
 func agentNode(w int) sm.NodeID  { return sm.NodeID("agent-" + strconv.Itoa(w)) }
@@ -196,7 +201,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 		r.feed = true
 		shards = []agent.Shard{{ID: 0, Replicas: routerIDs}}
 	default:
-		shards = []agent.Shard{{ID: 0, Replicas: []sm.NodeID{"nowhere"}}}
+		shards = []agent.Shard{{ID: 0, Replicas: []sm.NodeID{nowhere}}}
 	}
 
 	for i, id := range ids {
@@ -282,9 +287,9 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	return nil
 }
 
-// scaled divides a synthetic workload's arrival times by the time scale so
-// time_scale means the same for both workload kinds: below 1 replays the
-// same requests faster.
+// scaled multiplies a synthetic workload's arrival times by the time scale
+// so time_scale means the same for both workload kinds: below 1 replays the
+// same requests faster. Follow-up turns are generated in unscaled time too.
 type scaled struct {
 	src   sim.Source
 	scale float64
@@ -299,6 +304,19 @@ func (s *scaled) Next() (*sim.Request, bool) {
 }
 
 func (s *scaled) Err() error { return s.src.Err() }
+
+// FollowUp implements sim.FollowUps when the wrapped source does.
+func (s *scaled) FollowUp(id uint64, done sm.Time) (*sim.Request, bool) {
+	f, ok := s.src.(sim.FollowUps)
+	if !ok {
+		return nil, false
+	}
+	r, ok := f.FollowUp(id, sm.Time(float64(done)/s.scale))
+	if ok {
+		r.Arrival = max(sm.Time(float64(r.Arrival)*s.scale), done)
+	}
+	return r, ok
+}
 
 // policy maps the configured policy name to a knowledge source and a
 // scoring policy.
@@ -329,7 +347,11 @@ func (r *runner) send(from sm.NodeID, envs []sm.Envelope) {
 	for _, e := range envs {
 		to, ok := r.nodes[e.To]
 		if !ok {
-			continue // agents of baselines without an index have nowhere to send
+			if e.To == nowhere {
+				continue // agents of baselines without an index only report load
+			}
+			r.fail(fmt.Errorf("des: %s sent a message to unknown node %s", from, e.To))
+			return
 		}
 		msg := e.Msg
 		r.net.Send(from, e.To, false, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
@@ -384,10 +406,17 @@ func (r *runner) run() {
 		r.scheduleLoadSample(i, first, interval, end)
 	}
 	for r.err == nil && r.sched.Step() {
-		if r.finished == r.arrivals && r.arrivals > 0 && r.srcDone &&
+		if r.finished == r.arrivals && r.arrivals > 0 && r.srcDone && r.followUps == 0 &&
 			r.sched.Now().Sub(r.lastDone) > drainLimit {
-			r.fail(fmt.Errorf("des: index did not settle within %v of the last completion (%d events pending)",
-				drainLimit, r.sched.Pending()))
+			var overflow, outOfRange uint64
+			for _, a := range r.agents {
+				overflow += a.Stats().BufferOverflow
+				outOfRange += a.Stats().ReplayOutOfRange
+			}
+			r.fail(fmt.Errorf("des: index did not settle within %v of the last completion (%d events pending; "+
+				"%d batches dropped from full replay buffers, %d replay requests out of range: a replica that lost "+
+				"a dropped batch cannot recover until digest-based repair exists)",
+				drainLimit, r.sched.Pending(), overflow, outOfRange))
 		}
 	}
 	if r.err == nil {
@@ -421,8 +450,15 @@ func (r *runner) scheduleNextArrival() {
 		return
 	}
 	r.sched.At(req.Arrival, "arrive", func(now sm.Time) {
-		r.arrivals++
 		r.scheduleNextArrival()
+		r.arrive(now, req)
+	})
+}
+
+// arrive routes one request.
+func (r *runner) arrive(now sm.Time, req *sim.Request) {
+	{
+		r.arrivals++
 		i := int(req.ID % uint64(len(r.routers)))
 		name := routerNode(i + 1)
 		r.pending[req.ID] = &inflight{req: req, record: results.RequestRecord{
@@ -432,7 +468,7 @@ func (r *runner) scheduleNextArrival() {
 		d, e := r.routers[i].Submit(now, route.Request{ID: req.ID, Tokens: req.Prompt})
 		r.send(name, e)
 		r.decided(name, d)
-	})
+	}
 }
 
 func (r *runner) scheduleLoadSample(i int, at sm.Time, interval time.Duration, end sm.Time) {
@@ -462,7 +498,15 @@ func (r *runner) decided(router sm.NodeID, ds []route.Decision) {
 		}
 		w := int(d.Worker)
 		r.net.Send(router, workerNode(w), true, "request "+strconv.Itoa(w), func(now sm.Time) {
-			r.workerOutput(w, r.workers[w-1].Admit(now, f.req))
+			worker := r.workers[w-1]
+			before := worker.Rejected
+			out := worker.Admit(now, f.req)
+			if worker.Rejected > before {
+				r.fail(fmt.Errorf("des: request %d needs %d+%d tokens, more than a worker's cache of %d blocks of %d",
+					f.req.ID, len(f.req.Prompt), len(f.req.Output), r.cfg.Fleet.CapacityBlocks, r.bs))
+				return
+			}
+			r.workerOutput(w, out)
 		})
 	}
 }
@@ -489,6 +533,15 @@ func (r *runner) workerOutput(w int, out sim.Output) {
 		r.lastDone = fin.Done
 		if err := r.sink.Write(f.record); err != nil {
 			r.fail(err)
+		}
+		if fu, ok := r.src.(sim.FollowUps); ok {
+			if next, ok := fu.FollowUp(fin.Request.ID, fin.Done); ok {
+				r.followUps++
+				r.sched.At(max(next.Arrival, now), "follow-up", func(now sm.Time) {
+					r.followUps--
+					r.arrive(now, next)
+				})
+			}
 		}
 	}
 	r.wake(r.nodes[workerNode(w)])

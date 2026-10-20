@@ -157,8 +157,8 @@ type Conversations struct {
 	UserTokensMax   int     `yaml:"user_tokens_max"`
 	OutputTokensMin int     `yaml:"output_tokens_min"`
 	OutputTokensMax int     `yaml:"output_tokens_max"`
-	// ThinkTimeS is the mean exponential time between a turn's arrival and
-	// the next turn's.
+	// ThinkTimeS is the mean exponential time between a turn's response
+	// completing and the next turn's arrival.
 	ThinkTimeS float64 `yaml:"think_time_s"`
 }
 

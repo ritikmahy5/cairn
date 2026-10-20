@@ -85,9 +85,29 @@ func TestSyntheticWorkloadIsDeterministicAndOrdered(t *testing.T) {
 	}
 }
 
+// drainConversations collects every turn, answering each request one
+// second after it arrives so its follow-up can be generated.
+func drainConversations(t *testing.T, s *Synthetic) []*Request {
+	t.Helper()
+	var out []*Request
+	queue := drain(t, s)
+	for len(queue) > 0 {
+		r := queue[0]
+		queue = queue[1:]
+		out = append(out, r)
+		if next, ok := s.FollowUp(r.ID, r.Arrival.Add(time.Second)); ok {
+			if next.Arrival < r.Arrival.Add(time.Second) {
+				t.Fatalf("follow-up of %d arrives at %v, before its predecessor was answered", r.ID, next.Arrival)
+			}
+			queue = append(queue, next)
+		}
+	}
+	return out
+}
+
 func TestSyntheticTurnsExtendTheConversation(t *testing.T) {
 	s, _ := NewSynthetic(syntheticParams(), rand.New(rand.NewPCG(3, 0)))
-	rs := drain(t, s)
+	rs := drainConversations(t, s)
 	followUps := 0
 	for i, r := range rs {
 		history := append(slices.Clone(r.Prompt), r.Output...)
@@ -99,7 +119,8 @@ func TestSyntheticTurnsExtendTheConversation(t *testing.T) {
 		}
 	}
 	// Mean three turns per conversation: about two of every three requests
-	// have a follow-up.
+	// have a follow-up (a little fewer, since late turns fall past the
+	// workload's end).
 	if frac := float64(followUps) / float64(len(rs)); frac < 0.5 || frac > 0.8 {
 		t.Fatalf("%d of %d requests have a follow-up turn", followUps, len(rs))
 	}
@@ -240,5 +261,19 @@ func TestRealMooncakeTrace(t *testing.T) {
 	}
 	if m.Err() != nil || n != 12031 || m.Stats().PrefixViolations != 0 {
 		t.Fatalf("read %d records, err %v, stats %+v", n, m.Err(), m.Stats())
+	}
+}
+
+func TestFollowUpsExistOnlyForContinuingConversations(t *testing.T) {
+	p := syntheticParams()
+	p.MeanTurns = 1
+	s, _ := NewSynthetic(p, rand.New(rand.NewPCG(5, 0)))
+	for _, r := range drain(t, s) {
+		if _, ok := s.FollowUp(r.ID, r.Arrival); ok {
+			t.Fatal("single-turn conversation produced a follow-up")
+		}
+	}
+	if _, ok := s.FollowUp(999999, 0); ok {
+		t.Fatal("unknown request produced a follow-up")
 	}
 }
