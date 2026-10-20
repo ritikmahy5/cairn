@@ -275,14 +275,14 @@ def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
     if lag:
         delays = sorted({fault_of(r)["delay_ms"] for r in lag})
         zero = min([d for d in delays if d > 0] or [1]) / 10
-        for ax, key, label in [(axes[0], "reuse_ratio", "reuse ratio"),
-                               (axes[1], "false_positive_reuse", "false-positive reuse"),
-                               (axes[1], "index_false_negative", "index false negatives")]:
+        for ax, key, label, color in [(axes[0], "reuse_ratio", "reuse ratio", "tab:blue"),
+                                      (axes[1], "false_positive_reuse", "false-positive reuse", "tab:red"),
+                                      (axes[1], "index_false_negative", "index false negatives", "tab:orange")]:
             pts = {d: [r["summary"][key] for r in lag if fault_of(r)["delay_ms"] == d and r["summary"][key] is not None] for d in delays}
             xs = [xpos(d, zero) for d in delays if pts[d]]
-            ax.plot(xs, [statistics.median(pts[d]) for d in delays if pts[d]], marker="o", label=label)
+            ax.plot(xs, [statistics.median(pts[d]) for d in delays if pts[d]], marker="o", label=label, color=color)
             for d in delays:
-                ax.scatter([xpos(d, zero)] * len(pts[d]), pts[d], s=10, alpha=0.5, zorder=3)
+                ax.scatter([xpos(d, zero)] * len(pts[d]), pts[d], s=10, alpha=0.5, zorder=3, color=color)
         for ax in axes[:2]:
             ax.set_xscale("log")
             ax.set_xlabel(f"injected ingest lag (ms, log; 0 drawn at {zero:g})")
@@ -294,7 +294,7 @@ def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
         ax = axes[2]
         probs = sorted({fault_of(r)["probability"] for r in loss})
         zero = min([p for p in probs if p > 0] or [1e-3]) / 10
-        for ae in sorted({r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] for r in loss}):
+        for ae, color in zip(sorted({r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] for r in loss}), ["tab:blue", "tab:orange", "tab:green"]):
             sub = [r for r in loss if r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] == ae]
             label = "anti-entropy off" if ae == 0 else f"anti-entropy every {ae:g} s"
             med = []
@@ -302,11 +302,11 @@ def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
                 rs = [r for r in sub if fault_of(r)["probability"] == p and r["summary"]["reuse_ratio"] is not None]
                 for r in rs:
                     ax.scatter([xpos(p, zero)], [r["summary"]["reuse_ratio"]], s=22, zorder=3,
-                               facecolors="none" if r["failed"] else None,
-                               edgecolors="tab:red" if r["failed"] else None)
+                               facecolors="none" if r["failed"] else color,
+                               edgecolors="tab:red" if r["failed"] else color)
                 if rs:
                     med.append((xpos(p, zero), statistics.median(r["summary"]["reuse_ratio"] for r in rs)))
-            ax.plot([m[0] for m in med], [m[1] for m in med], marker="o", label=label)
+            ax.plot([m[0] for m in med], [m[1] for m in med], marker="o", label=label, color=color)
         ax.set_xscale("log")
         ax.set_xlabel(f"fraction of batches lost (log; 0 drawn at {zero:g})")
         ax.set_ylabel("reuse ratio")
@@ -351,11 +351,17 @@ def plot_fault_recovery(experiment: str, runs, excluded, out_dir: Path) -> Path:
     bs = runs[0]["summary"]["block_size"]
     faulty = [r for r in runs if fault_of(r)]
     reference = [r for r in runs if not fault_of(r)]
+    def key_of(r):
+        return json.dumps(fault_of(r), sort_keys=True)
+
+    def title_of(f):
+        where = f.get("node") or (f"{f['from']} - {f['to']}" if f.get("from") else "")
+        return f"{f['kind']} {where}".strip()
+
     kinds = []
     for r in faulty:
-        key = (fault_of(r)["kind"], fault_of(r)["at_s"], fault_of(r)["until_s"])
-        if key not in kinds:
-            kinds.append(key)
+        if key_of(r) not in kinds:
+            kinds.append(key_of(r))
     fig, axes = plt.subplots(3, max(1, len(kinds)), figsize=(3.4 * max(1, len(kinds)), 8.5), squeeze=False)
 
     def median_series(rs, idx):
@@ -367,8 +373,10 @@ def plot_fault_recovery(experiment: str, runs, excluded, out_dir: Path) -> Path:
     ref_lines = {}
     for policy in sorted({r["summary"]["extra"]["policy"] for r in reference}):
         ref_lines[policy] = median_series([r for r in reference if r["summary"]["extra"]["policy"] == policy], 0)
-    for col, (kind, at, until) in enumerate(kinds):
-        rs = [r for r in faulty if (fault_of(r)["kind"], fault_of(r)["at_s"], fault_of(r)["until_s"]) == (kind, at, until)]
+    for col, key in enumerate(kinds):
+        rs = [r for r in faulty if key_of(r) == key]
+        f = json.loads(key)
+        at, until = f["at_s"], f["until_s"]
         for row, (idx, label) in enumerate([(0, "reuse ratio (5 s mean)"), (1, "failed segments (fraction)"), (2, "lookup p99 (ms)")]):
             ax = axes[row][col]
             line = median_series(rs, idx)
@@ -382,7 +390,7 @@ def plot_fault_recovery(experiment: str, runs, excluded, out_dir: Path) -> Path:
             ax.set_ylabel(label, fontsize=8)
             ax.grid(alpha=0.3)
             if row == 0:
-                ax.set_title(f"{kind} ({len(rs)} runs)", fontsize=9)
+                ax.set_title(f"{title_of(f)} ({len(rs)} runs)", fontsize=8)
                 ax.legend(fontsize=6)
             if row == 2:
                 ax.set_xlabel("time (s); red: fault, green: heal")

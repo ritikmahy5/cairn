@@ -176,6 +176,13 @@ func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes strin
 	}
 	summary.Extra["retries"] = out.Retries
 	summary.Extra["hedges"] = out.Hedges
+	// What the protocol had to do: replays, overflows, digests, snapshots,
+	// new incarnations, and what the injected faults did.
+	summary.Extra["agent_stats"] = out.AgentStats
+	summary.Extra["replica_stats"] = out.ReplicaStats
+	summary.Extra["faults"] = out.Faults
+	summary.Extra["map_switches"] = out.MapSwitches
+	summary.Extra["frozen_decisions"] = out.FrozenDecisions
 	summary.Extra["event_log_sha256"] = out.EventLogSHA256
 	summary.Extra["events"] = out.Events
 	summary.Extra["network"] = out.Network
@@ -209,7 +216,8 @@ func labels(cfg *config.Config) map[string]any {
 	faults := make([]map[string]any, 0, len(cfg.Faults))
 	for _, f := range cfg.Faults {
 		faults = append(faults, map[string]any{"kind": f.Kind, "at_s": f.AtS, "until_s": f.UntilS,
-			"probability": f.Probability, "delay_ms": f.DelayMs})
+			"probability": f.Probability, "delay_ms": f.DelayMs, "from": f.From, "to": f.To, "node": f.Node,
+			"count": f.Count, "workers": len(f.Workers), "shards": f.Shards})
 	}
 	return map[string]any{
 		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
