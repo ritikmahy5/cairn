@@ -9,6 +9,8 @@ PYTHON ?= python3
 
 # Number of seeds for the deterministic simulation tests.
 SEEDS ?= 200
+# Time budget per fuzz target for `make fuzz`.
+FUZZTIME ?= 30s
 
 # Development tools are installed into .tools/bin at pinned versions, so a
 # build never depends on whatever happens to be installed system-wide. The
@@ -71,6 +73,10 @@ ci: lint test simtest ## Everything that must pass before a commit
 .PHONY: bench
 bench: ## Microbenchmarks
 	$(GO) test -run '^$$' -bench . -benchmem ./...
+
+.PHONY: fuzz
+fuzz: ## Run every fuzz target for FUZZTIME each
+	GO=$(GO) ./scripts/fuzz_all.sh $(FUZZTIME)
 
 .PHONY: vulncheck
 vulncheck: $(GOVULNCHECK_STAMP) ## Report known vulnerabilities reachable from the code
