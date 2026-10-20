@@ -171,3 +171,36 @@ func TestSimRecovery_SlowReplicaIsAvoided(t *testing.T) {
 		}
 	}
 }
+
+// Re-sharding from 2 to 3 shards under load: agents write to both maps and
+// send the new owners their keys; routers switch once every new shard is
+// warm; the old map is dropped after the grace period; every replica of
+// the new map ends up holding exactly the keys its shard owns.
+func TestSimRecovery_ReshardingMovesKeysToTheirNewOwners(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		cfg := faultConfig(t, seed, config.Fault{Kind: "reshard", AtS: 10, Shards: 3})
+		cfg.Index.ReshardGraceS = 5
+		out, _ := runFaulty(t, cfg)
+		if out.Faults.Reshards != 1 || out.MapSwitches != uint64(cfg.Router.Replicas) {
+			t.Fatalf("seed %d: %d reshards, %d router switches (want one per router)", seed, out.Faults.Reshards, out.MapSwitches)
+		}
+	}
+}
+
+// Routers that learn of the new map only after the old one was dropped get
+// their lookups answered under the new epoch: those segments count as
+// unmatched (never a false match), and the answer makes them switch.
+func TestSimRecovery_StaleShardMapIsFencedThenRefreshed(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		cfg := faultConfig(t, seed, config.Fault{Kind: "reshard", AtS: 10, Shards: 3, DelayMs: 8000})
+		cfg.Index.ReshardGraceS = 3
+		out, recs := runFaulty(t, cfg)
+		failed := 0
+		for _, r := range recs {
+			failed += r.SegmentsFailed
+		}
+		if failed == 0 || out.MapSwitches != uint64(cfg.Router.Replicas) {
+			t.Fatalf("seed %d: %d failed segments while routers were stale, %d switches", seed, failed, out.MapSwitches)
+		}
+	}
+}

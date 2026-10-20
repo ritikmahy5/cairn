@@ -207,6 +207,10 @@ type Index struct {
 	ReplayRetryMs float64 `yaml:"replay_retry_ms"`
 	// TombstoneGraceS is how long a delete's tombstone is kept.
 	TombstoneGraceS float64 `yaml:"tombstone_grace_s"`
+	// ReshardGraceS is how long after a new shard map is published the
+	// old one is still served and written to, so routers and agents can
+	// move over; then its replicas drop it.
+	ReshardGraceS float64 `yaml:"reshard_grace_s"`
 }
 
 // Batch says when an agent flushes buffered mutations: when MaxMutations are
@@ -318,7 +322,7 @@ func Default() Config {
 			Shards: 8, Replicas: 2, SegmentLen: 16, VnodesPerNode: 64,
 			Batch:               Batch{MaxMutations: 256, MaxDelayMs: 5},
 			ReplayBufferBatches: 1024, AntiEntropyIntervalS: 30,
-			RetransmitMs: 50, ReorderWindow: 64, ReplayRetryMs: 20, TombstoneGraceS: 10,
+			RetransmitMs: 50, ReorderWindow: 64, ReplayRetryMs: 20, TombstoneGraceS: 10, ReshardGraceS: 30,
 		},
 		Router: Router{
 			Replicas:     2,
@@ -417,6 +421,7 @@ type Fault struct {
 	// engine event is lost (engine_event_loss).
 	Probability float64 `yaml:"probability,omitempty"`
 	DelayMs     float64 `yaml:"delay_ms,omitempty"`
-	// Shards is the new shard count for reshard.
+	// Shards is the new shard count for reshard; DelayMs, for reshard, is
+	// how late routers learn of the new map (a stale map at the routers).
 	Shards int `yaml:"shards,omitempty"`
 }

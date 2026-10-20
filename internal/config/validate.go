@@ -109,6 +109,8 @@ func (c *Config) validateFields() []error {
 	v.positive("index.replay_retry_ms", ix.ReplayRetryMs)
 	v.fitsNanos("index.replay_retry_ms", ix.ReplayRetryMs, 1e6)
 	v.positive("index.tombstone_grace_s", ix.TombstoneGraceS)
+	v.positive("index.reshard_grace_s", ix.ReshardGraceS)
+	v.fitsNanos("index.reshard_grace_s", ix.ReshardGraceS, 1e9)
 	v.fitsNanos("index.tombstone_grace_s", ix.TombstoneGraceS, 1e9)
 
 	r := c.Router
@@ -334,6 +336,13 @@ func (v *validator) fault(c *Config, p string, f *Fault) {
 	case "link_delay":
 		if !(f.DelayMs > 0) {
 			v.add(p+"delay_ms", "must be positive; got %g", f.DelayMs)
+		}
+	case "reshard":
+		if f.DelayMs < 0 {
+			v.add(p+"delay_ms", "must not be negative; got %g", f.DelayMs)
+		}
+		if c.Router.Policy != "cairn" {
+			v.add(p+"kind", "re-sharding needs the sharded index (router.policy cairn); got %q", c.Router.Policy)
 		}
 	}
 }
