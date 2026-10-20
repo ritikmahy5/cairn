@@ -655,3 +655,21 @@ func TestColdAnswerIsUsedWithoutAWarmPeer(t *testing.T) {
 		t.Fatalf("decisions %+v, retry %+v, stats %+v", d, retry, r.Stats())
 	}
 }
+
+// The full-replica baseline drops a replaced incarnation's matches too.
+func TestFullReplicaRouterIgnoresAReplacedIncarnation(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceFullReplica,
+		Replica: index.Config{ReorderWindow: 4, ReplayRetry: time.Millisecond, TombstoneGrace: time.Second, MapEpoch: 1}})
+	prompt := toks(0, 4*bs+2)
+	chain := keys.DeriveChain(ns.ID(), bs, prompt)
+	batch := &sm.MutationBatch{Stream: sm.StreamID{Worker: 3, WorkerEpoch: 1, MapEpoch: 1}, FirstSeq: 1}
+	for i, k := range chain[:3] {
+		batch.Mutations = append(batch.Mutations, sm.Mutation{Key: k, OpVersion: uint64(i + 1), Op: sm.OpPut})
+	}
+	r.Handle(0, "agent-3", batch)
+	r.Handle(0, "registry", &sm.MembershipUpdate{Worker: 3, Incarnation: 2, Alive: true})
+	d, _ := r.Submit(1, Request{ID: 1, Tokens: prompt})
+	if d[0].Claimed != 0 || r.Stats().StaleIncarnationMatches == 0 {
+		t.Fatalf("decision %+v stats %+v", d[0], r.Stats())
+	}
+}
