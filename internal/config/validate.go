@@ -175,8 +175,8 @@ func (c *Config) validateFields() []error {
 		v.probability("network.reorder", c.Network.Reorder)
 	}
 
-	if len(c.Faults) > 0 {
-		v.add("faults", "fault injection is not supported yet; the list must be empty")
+	for i := range c.Faults {
+		v.fault(c, fmt.Sprintf("faults[%d].", i), &c.Faults[i])
 	}
 	return v.errs
 }
@@ -278,4 +278,60 @@ func quoteAll(ss []string) string {
 		q[i] = fmt.Sprintf("%q", s)
 	}
 	return strings.Join(q, ", ")
+}
+
+// fault checks one fault injection.
+func (v *validator) fault(c *Config, p string, f *Fault) {
+	if c.Mode != ModeDES {
+		v.add(p+"kind", "faults are injected only in simulation (mode des); live faults are injected from outside")
+		return
+	}
+	if !slices.Contains(FaultKinds(), f.Kind) {
+		v.add(p+"kind", "must be one of %s; got %q", strings.Join(FaultKinds(), ", "), f.Kind)
+		return
+	}
+	if f.AtS < 0 || f.AtS > c.DurationS {
+		v.add(p+"at_s", "must be within the run (0 to %g); got %g", c.DurationS, f.AtS)
+	}
+	ends := map[string]bool{"link_loss": true, "partition": true, "link_delay": true, "worker_restart": true,
+		"agent_restart": true, "engine_event_loss": true, "replica_restart": true, "registry_down": true}
+	if ends[f.Kind] && f.UntilS <= f.AtS {
+		v.add(p+"until_s", "must be after at_s (%g) for %s; got %g", f.AtS, f.Kind, f.UntilS)
+	}
+	if !ends[f.Kind] && f.UntilS != 0 {
+		v.add(p+"until_s", "does not apply to %s, which does not end", f.Kind)
+	}
+	switch f.Kind {
+	case "link_loss", "partition", "link_delay":
+		if f.From == "" || f.To == "" {
+			v.add(p+"from", "%s needs from and to", f.Kind)
+		}
+	case "worker_crash", "worker_restart", "cache_clear", "agent_restart", "engine_event_loss":
+		for _, w := range f.Workers {
+			if w < 1 || w > c.Fleet.Workers {
+				v.add(p+"workers", "worker %d is not in the fleet of %d", w, c.Fleet.Workers)
+			}
+		}
+		if f.Count < 0 || f.Count > c.Fleet.Workers {
+			v.add(p+"count", "must be 0 to %d; got %d", c.Fleet.Workers, f.Count)
+		}
+	case "replica_restart":
+		if f.Node == "" {
+			v.add(p+"node", "replica_restart needs the replica's node name")
+		}
+	case "reshard":
+		if f.Shards < 1 {
+			v.add(p+"shards", "must be at least 1; got %d", f.Shards)
+		}
+	}
+	switch f.Kind {
+	case "link_loss", "engine_event_loss":
+		if !(f.Probability > 0 && f.Probability <= 1) {
+			v.add(p+"probability", "must be in (0, 1]; got %g", f.Probability)
+		}
+	case "link_delay":
+		if !(f.DelayMs > 0) {
+			v.add(p+"delay_ms", "must be positive; got %g", f.DelayMs)
+		}
+	}
 }

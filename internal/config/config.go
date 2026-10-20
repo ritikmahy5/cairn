@@ -47,9 +47,8 @@ type Config struct {
 	Membership Membership `yaml:"membership"`
 	// Network is the simulated network; only valid in DES mode.
 	Network Network `yaml:"network"`
-	// Faults lists fault injections. Fault injection is not implemented yet,
-	// so the list must be empty.
-	Faults []yaml.Node `yaml:"faults"`
+	// Faults lists faults injected into a simulation run (mode des).
+	Faults []Fault `yaml:"faults"`
 	// Sweep, if set, expands the configuration into one run per point of the
 	// Cartesian product of the listed values.
 	Sweep Sweep `yaml:"sweep"`
@@ -372,4 +371,47 @@ func dropKey(m *yaml.Node, key string) {
 			return
 		}
 	}
+}
+
+// FaultKinds lists the kinds of injectable fault.
+func FaultKinds() []string {
+	return []string{
+		"link_loss",         // messages from one group of nodes to another dropped with a probability
+		"partition",         // every message between two groups dropped, both ways
+		"link_delay",        // messages from one group to another delayed by delay_ms
+		"worker_crash",      // workers stop for good
+		"worker_restart",    // workers stop, and come back empty at until_s
+		"cache_clear",       // workers drop their cached blocks
+		"agent_restart",     // agents stop while their workers keep serving, and restart at until_s
+		"engine_event_loss", // workers' cache events lost on the way to their agents
+		"replica_restart",   // an index replica stops, and comes back empty at until_s
+		"registry_down",     // the lease registry is unreachable
+		"reshard",           // a new shard map with shards shards is published
+	}
+}
+
+// Fault is one injected fault. Which fields apply depends on the kind.
+type Fault struct {
+	Kind string `yaml:"kind"`
+	// AtS is when the fault starts; UntilS, for faults that end, when it
+	// heals (or the stopped component restarts).
+	AtS    float64 `yaml:"at_s"`
+	UntilS float64 `yaml:"until_s,omitempty"`
+	// Workers names the affected workers; if empty, Count workers are
+	// chosen from the run's fault stream (0 means every worker).
+	Workers []int `yaml:"workers,omitempty"`
+	Count   int   `yaml:"count,omitempty"`
+	// Node is the affected replica for replica_restart, e.g. replica-0-1.
+	Node string `yaml:"node,omitempty"`
+	// From and To select the links of link_loss, partition and link_delay:
+	// a group (agents, replicas, routers, registry, workers) or a node name,
+	// optionally ending in * to match a prefix (replica-0-*).
+	From string `yaml:"from,omitempty"`
+	To   string `yaml:"to,omitempty"`
+	// Probability is the chance a message is dropped (link_loss) or an
+	// engine event is lost (engine_event_loss).
+	Probability float64 `yaml:"probability,omitempty"`
+	DelayMs     float64 `yaml:"delay_ms,omitempty"`
+	// Shards is the new shard count for reshard.
+	Shards int `yaml:"shards,omitempty"`
 }

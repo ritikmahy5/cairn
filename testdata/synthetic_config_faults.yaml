@@ -1,0 +1,21 @@
+# Every kind of injected fault, used by the config tests.
+experiment: fault-recovery
+mode: des
+seed: 4
+duration_s: 180
+warmup_s: 30
+fleet: { workers: 16 }
+workload: { kind: synthetic }
+index: { shards: 2, replicas: 2 }
+faults:
+  - { kind: link_loss, at_s: 60, until_s: 90, from: agents, to: replica-0-*, probability: 0.5 }
+  - { kind: partition, at_s: 60, until_s: 90, from: routers, to: replica-1-* }
+  - { kind: link_delay, at_s: 60, until_s: 90, from: routers, to: replica-0-1, delay_ms: 20 }
+  - { kind: worker_crash, at_s: 60, workers: [3] }
+  - { kind: worker_restart, at_s: 60, until_s: 65, count: 2 }
+  - { kind: cache_clear, at_s: 60, workers: [5, 6] }
+  - { kind: agent_restart, at_s: 60, until_s: 62, workers: [7] }
+  - { kind: engine_event_loss, at_s: 60, until_s: 90, workers: [8], probability: 0.1 }
+  - { kind: replica_restart, at_s: 60, until_s: 61, node: replica-0-0 }
+  - { kind: registry_down, at_s: 60, until_s: 90 }
+  - { kind: reshard, at_s: 60, shards: 3 }

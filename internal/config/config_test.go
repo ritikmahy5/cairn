@@ -236,7 +236,7 @@ func TestValidationRules(t *testing.T) {
 		{base + "network:\n  loss: 1\n", "network.loss"},
 		{base + "network:\n  duplicate: -0.1\n", "network.duplicate"},
 		{base + "network:\n  reorder: 2\n", "network.reorder"},
-		{base + "faults:\n  - {}\n", "faults"},
+		{base + "faults:\n  - {kind: meteor}\n", "faults[0].kind"},
 		{base + "membership:\n  lease_ttl_ms: 0\n", "membership.lease_ttl_ms"},
 		{base + "membership:\n  renew_ms: 5000\n", "membership.renew_ms"},
 		{base + "membership:\n  grace_ms: -1\n", "membership.grace_ms"},
@@ -517,5 +517,53 @@ func TestLoadGeneratorConfig(t *testing.T) {
 		"live lease not whole":  {fmt.Sprintf(base, "synthetic", "", "live") + "membership: {lease_ttl_ms: 2500}\n", "membership.lease_ttl_ms"},
 	} {
 		t.Run(name, func(t *testing.T) { _ = fieldError(t, c.doc, c.field) })
+	}
+}
+
+func TestFaultsOfEveryKindAreRead(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_faults.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Faults) != len(FaultKinds()) {
+		t.Fatalf("%d faults read, the fixture has one of each of %d kinds", len(cfg.Faults), len(FaultKinds()))
+	}
+	for i, k := range FaultKinds() {
+		if cfg.Faults[i].Kind != k {
+			t.Fatalf("fault %d is %q, want %q", i, cfg.Faults[i].Kind, k)
+		}
+	}
+	if f := cfg.Faults[0]; f.From != "agents" || f.To != "replica-0-*" || f.Probability != 0.5 || f.UntilS != 90 {
+		t.Fatalf("link_loss read as %+v", f)
+	}
+	if f := cfg.Faults[4]; f.Count != 2 || f.UntilS != 65 {
+		t.Fatalf("worker_restart read as %+v", f)
+	}
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(data)
+	if err != nil || !reflect.DeepEqual(back.Faults, cfg.Faults) {
+		t.Fatalf("faults did not survive a round trip: %v", err)
+	}
+}
+
+func TestFaultValidation(t *testing.T) {
+	base := "experiment: x\nseed: 1\nmode: %s\nduration_s: 100\nwarmup_s: 10\nfleet: {workers: 4}\nworkload: {kind: synthetic}\nfaults:\n  - %s\n"
+	for name, c := range map[string]struct{ mode, fault, field string }{
+		"unknown kind":     {"des", "{kind: meteor, at_s: 1}", "faults[0].kind"},
+		"live mode":        {"live", "{kind: worker_crash, at_s: 1}", "faults[0].kind"},
+		"after the run":    {"des", "{kind: worker_crash, at_s: 200}", "faults[0].at_s"},
+		"never heals":      {"des", "{kind: partition, at_s: 5, from: agents, to: replicas}", "faults[0].until_s"},
+		"heal on instant":  {"des", "{kind: cache_clear, at_s: 5, until_s: 6}", "faults[0].until_s"},
+		"no link":          {"des", "{kind: link_loss, at_s: 5, until_s: 6, probability: 0.5}", "faults[0].from"},
+		"no probability":   {"des", "{kind: link_loss, at_s: 5, until_s: 6, from: agents, to: replicas}", "faults[0].probability"},
+		"worker not there": {"des", "{kind: worker_crash, at_s: 5, workers: [9]}", "faults[0].workers"},
+		"no node":          {"des", "{kind: replica_restart, at_s: 5, until_s: 6}", "faults[0].node"},
+		"no delay":         {"des", "{kind: link_delay, at_s: 5, until_s: 6, from: agents, to: replicas}", "faults[0].delay_ms"},
+		"no shards":        {"des", "{kind: reshard, at_s: 5}", "faults[0].shards"},
+	} {
+		t.Run(name, func(t *testing.T) { _ = fieldError(t, fmt.Sprintf(base, c.mode, c.fault), c.field) })
 	}
 }
