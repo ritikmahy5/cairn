@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/config"
@@ -28,6 +31,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&lo.scrapeEvery, "scrape-every", 5*time.Second, "live mode: interval between metrics scrapes")
 	fs.StringVar(&lo.redis, "redis", "", "live mode, router.policy shared_store: the Redis holding the shared store")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if lo.wait <= 0 || lo.drain <= 0 || lo.scrapeEvery <= 0 {
+		_, _ = fmt.Fprintln(stderr, "run: -wait, -drain and -scrape-every must be positive")
 		return 2
 	}
 	if fs.NArg() != 1 {
@@ -60,16 +67,24 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	if build.Dirty {
 		_, _ = fmt.Fprintln(stderr, "run: warning: built from a modified tree; these runs must not be cited")
 	}
+	// One interrupt stops the whole sweep, not just the point running.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	failed := 0
 	for i := range points {
 		if *only != 0 && i+1 != *only {
 			continue
 		}
+		if ctx.Err() != nil {
+			_, _ = fmt.Fprintln(stderr, "run: interrupted; remaining points not run")
+			failed++
+			break
+		}
 		suffix := ""
 		if len(points) > 1 {
 			suffix = fmt.Sprintf("-%d", i+1)
 		}
-		dir, line, err := runPoint(&points[i], suffix, *root, *notes, build, lo, stderr)
+		dir, line, err := runPoint(ctx, &points[i], suffix, *root, *notes, build, lo, stderr)
 		if err != nil {
 			failed++
 			_, _ = fmt.Fprintf(stderr, "run %d/%d: %v\n", i+1, len(points), err)
@@ -86,7 +101,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 
 // runPoint executes one configuration and returns its run directory and a
 // one-line result.
-func runPoint(cfg *config.Config, suffix, root, notes string, build results.Build, lo liveOptions, stderr io.Writer) (string, string, error) {
+func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes string, build results.Build, lo liveOptions, stderr io.Writer) (string, string, error) {
 	started := time.Now()
 	workload := results.WorkloadInfo{Kind: cfg.Workload.Kind, Path: cfg.Workload.Path}
 	var trace io.Reader
@@ -119,7 +134,7 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 		return "", "", err
 	}
 	if cfg.Workload.Kind == "mutations" {
-		return runLoadGen(cfg, run, lo, stderr)
+		return runLoadGen(ctx, cfg, run, lo, stderr)
 	}
 	records, err := run.CreateRecords("requests.jsonl.gz")
 	if err != nil {
@@ -127,7 +142,7 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 	}
 	summarizer := results.NewSummarizer(int(cfg.Namespace.BlockSize), cfg.Warmup(), cfg.Duration())
 	if cfg.Mode == config.ModeLive {
-		return runLive(cfg, run, trace, records, summarizer, lo, stderr)
+		return runLive(ctx, cfg, run, trace, records, summarizer, lo, stderr)
 	}
 	out, runErr := des.Run(cfg, trace, results.Tee{records, summarizer})
 	if err := records.Close(); err != nil && runErr == nil {

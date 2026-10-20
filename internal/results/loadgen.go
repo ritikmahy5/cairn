@@ -190,11 +190,13 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 		last = b
 		sum.BacklogMax = max(sum.BacklogMax, b.Pending+b.Unacked)
 	}
+	if last != nil {
+		sum.BacklogEnd = last.Pending + last.Unacked
+	}
 	if first != nil && last != first {
 		secs := float64(last.TNs-first.TNs) / 1e9
 		sum.OfferedPerS = float64(last.Offered-first.Offered) / secs
 		sum.AckedPerS = float64(last.Acked-first.Acked) / secs
-		sum.BacklogEnd = last.Pending + last.Unacked
 	}
 	for _, b := range series {
 		if b.TNs >= offerEndNs && b.Pending+b.Unacked == 0 && b.Acked == b.Offered {
@@ -213,6 +215,7 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 		ss := byNode[node]
 		r := ReplicaSummary{Node: node, Scrapes: len(ss)}
 		var a, b *Scrape
+		var inWindow []*Scrape
 		for i := range ss {
 			t := ss[i].AtNs - startUnixNs
 			if t >= ws && t <= we {
@@ -220,12 +223,13 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 					a = &ss[i]
 				}
 				b = &ss[i]
+				inWindow = append(inWindow, &ss[i])
 			}
 			r.MaxRSSBytes = maxPtr(r.MaxRSSBytes, ss[i].Value, "process_resident_memory_bytes")
 			r.MaxHeapInUse = maxPtr(r.MaxHeapInUse, ss[i].Value, "go_memstats_heap_inuse_bytes")
 		}
 		if a != nil && b != a {
-			v := (b.Value["cairn_replica_mutations_applied_total"] - a.Value["cairn_replica_mutations_applied_total"]) / (float64(b.AtNs-a.AtNs) / 1e9)
+			v := appliedBetween(inWindow) / (float64(b.AtNs-a.AtNs) / 1e9)
 			r.AppliedPerS = &v
 			sum.AppliedPerS += v
 		}
@@ -300,4 +304,28 @@ func validateLoadGen(dir string, m Manifest, cfg *config.Config) error {
 		fail("summary.json does not match the summary recomputed from timeseries.jsonl.gz and metrics/")
 	}
 	return errors.Join(errs...)
+}
+
+// appliedBetween is how many mutations a replica applied between the first
+// and last of its scrapes ss. A counter that went down means the replica
+// restarted and counted again from zero, so its count after the restart
+// is all new.
+func appliedBetween(ss []*Scrape) float64 {
+	const name = "cairn_replica_mutations_applied_total"
+	restarted := false
+	for i := 1; i < len(ss); i++ {
+		restarted = restarted || ss[i].Value[name] < ss[i-1].Value[name]
+	}
+	if !restarted {
+		return ss[len(ss)-1].Value[name] - ss[0].Value[name]
+	}
+	var n float64
+	for i := 1; i < len(ss); i++ {
+		if d := ss[i].Value[name] - ss[i-1].Value[name]; d >= 0 {
+			n += d
+		} else {
+			n += ss[i].Value[name]
+		}
+	}
+	return n
 }

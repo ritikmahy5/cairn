@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"os/signal"
 	"path"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/config"
@@ -27,10 +24,8 @@ type liveOptions struct {
 
 // runLive runs one live point: simulated workers and agents here, against
 // the replicas and routers registered in etcd.
-func runLive(cfg *config.Config, run *results.Run, trace io.Reader, records *results.RecordWriter,
+func runLive(ctx context.Context, cfg *config.Config, run *results.Run, trace io.Reader, records *results.RecordWriter,
 	summarizer *results.Summarizer, lo liveOptions, stderr io.Writer) (string, string, error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	m, log, err := connect(cfg, lo, stderr)
 	if err != nil {
 		return run.Dir(), "", err
@@ -116,9 +111,7 @@ func connect(cfg *config.Config, lo liveOptions, stderr io.Writer) (*membership.
 
 // runLoadGen runs one load-generator point against the replicas
 // registered in etcd.
-func runLoadGen(cfg *config.Config, run *results.Run, lo liveOptions, stderr io.Writer) (string, string, error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo liveOptions, stderr io.Writer) (string, string, error) {
 	m, log, err := connect(cfg, lo, stderr)
 	if err != nil {
 		return run.Dir(), "", err
