@@ -122,3 +122,23 @@ func TestIntegrationStatusReportsAMissingReplica(t *testing.T) {
 		t.Fatal("healthy with one router serving and two required")
 	}
 }
+
+func TestIntegrationRepublishingTheSameShardMapIsANoOp(t *testing.T) {
+	e := etcdtest.Start(t)
+	ctx := context.Background()
+	publish := func(addr string) (int, string) {
+		var out, errb bytes.Buffer
+		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", "../../testdata/synthetic_config_full.yaml",
+			"-addr", addr}, &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	if code, out := publish("replica-{shard}-{replica}:7000"); code != 0 {
+		t.Fatalf("first publish exited %d: %s", code, out)
+	}
+	if code, out := publish("replica-{shard}-{replica}:7000"); code != 0 || !strings.Contains(out, "already published") {
+		t.Fatalf("publishing the same map again exited %d: %s", code, out)
+	}
+	if code, out := publish("other-{shard}-{replica}:7000"); code != 1 || !strings.Contains(out, "not newer") {
+		t.Fatalf("publishing a different map at the same epoch exited %d: %s", code, out)
+	}
+}
