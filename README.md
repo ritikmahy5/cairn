@@ -26,6 +26,8 @@ make build    # build all binaries into bin/
 make test     # unit and property tests with the race detector
 make lint     # formatting, go vet, golangci-lint, module tidiness
 make ci       # lint + test + deterministic simulation tests (200 seeds)
+make integration         # tests against an in-process etcd (no Docker needed)
+make integration-docker  # tests against services in Docker (Redis)
 ```
 
 `make help` lists every target.
@@ -50,7 +52,7 @@ configuration, per-request records and a summary computed from them.
 
 ```sh
 make build
-bin/cairn-sim run bench/configs/smoke/smoke.yaml   # six routing policies, 256 workers
+bin/cairn-sim run bench/configs/smoke/smoke.yaml   # every routing policy, 256 workers
 bin/cairn-sim check results/smoke/2*/                # validate the run directories
 make venv                                            # pinned plotting dependencies
 .venv/bin/python analysis/plot.py smoke              # results/smoke/figures/
@@ -68,3 +70,40 @@ SHA-256 hashes, not stored in this repository:
 scripts/fetch_traces.sh   # into traces/mooncake/
 ```
 
+## Running on a local cluster
+
+The same components also run as separate processes over gRPC, with etcd
+holding the shard map, worker leases and which components are serving:
+`cairn-index` serves one index replica, `cairn-router` serves routing
+decisions, and `cairnctl` publishes the shard map and reports health. In
+a live run, `cairn-sim` keeps the simulated workers and their agents in
+one process and sends every request through the deployed routers in real
+time, so the network and the index are real while request service times
+still come from the simulated cost model.
+
+With Docker, `make compose-up` builds an image from the current commit and
+starts etcd, three shards of three replicas (each behind a toxiproxy for
+fault injection) and two routers, then waits until the cluster is healthy:
+
+```sh
+make compose-up
+docker compose -f deploy/compose/compose.yaml run --rm ctl            # cairnctl status
+scripts/compose_smoke.sh   # a live run that kills one replica midway; report in results/compose-smoke/
+make compose-down
+```
+
+`scripts/live_local.sh <config>` runs each point of a live configuration
+against a fresh local cluster shaped for that point, for example the index
+load generator, which feeds every agent cache events at a fixed rate to
+measure what the index ingests:
+
+```sh
+make build image
+scripts/live_local.sh bench/configs/index-scaling/live-small.yaml
+.venv/bin/python analysis/plot.py index-scaling
+```
+
+Live runs on one machine share its cores between every component, so they
+show how the index behaves, not what separate machines would sustain.
+`deploy/slurm/live-point.sbatch` is a template for spreading one point over
+the nodes of a Slurm job; it has not yet been run on a cluster.
