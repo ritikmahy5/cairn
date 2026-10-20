@@ -322,7 +322,7 @@ func (r *liveRun) run(ctx context.Context) (*RunOutput, error) {
 	var scrapeErr error
 	go func() {
 		defer close(scrapeDone)
-		scrapeErr = r.scrapeLoop(ctx, stopScraping)
+		scrapeErr = scrapeLoop(ctx, r.rc, stopScraping)
 	}()
 	dispatched := make(chan error, 1)
 	go func() { dispatched <- r.dispatch(ctx) }()
@@ -590,21 +590,21 @@ func (r *liveRun) audit() []results.Invariant {
 // scrapeLoop scrapes every component's metrics now, every ScrapeEvery, and
 // once more when stop closes. A component that cannot be scraped is
 // logged and skipped; a scrape that cannot be stored ends the run.
-func (r *liveRun) scrapeLoop(ctx context.Context, stop <-chan struct{}) error {
-	if r.rc.Scrape == nil {
+func scrapeLoop(ctx context.Context, rc RunConfig, stop <-chan struct{}) error {
+	if rc.Scrape == nil {
 		<-stop
 		return nil
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	t := time.NewTicker(r.rc.ScrapeEvery)
+	t := time.NewTicker(rc.ScrapeEvery)
 	defer t.Stop()
 	for {
-		if err := r.scrapeAll(ctx, client); err != nil {
+		if err := scrapeAll(ctx, rc, client); err != nil {
 			return err
 		}
 		select {
 		case <-stop:
-			return r.scrapeAll(ctx, client)
+			return scrapeAll(ctx, rc, client)
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
@@ -612,10 +612,10 @@ func (r *liveRun) scrapeLoop(ctx context.Context, stop <-chan struct{}) error {
 	}
 }
 
-func (r *liveRun) scrapeAll(ctx context.Context, client *http.Client) error {
-	anns, err := r.rc.Members.Announcements(ctx)
+func scrapeAll(ctx context.Context, rc RunConfig, client *http.Client) error {
+	anns, err := rc.Members.Announcements(ctx)
 	if err != nil {
-		r.log.Warn("cannot list components to scrape", "err", err)
+		rc.Log.Warn("cannot list components to scrape", "err", err)
 		return nil
 	}
 	for _, a := range anns {
@@ -625,10 +625,10 @@ func (r *liveRun) scrapeAll(ctx context.Context, client *http.Client) error {
 		at := time.Now()
 		body, err := scrape(ctx, client, a.MetricsAddr)
 		if err != nil {
-			r.log.Warn("scrape failed", "node", a.Node, "addr", a.MetricsAddr, "err", err)
+			rc.Log.Warn("scrape failed", "node", a.Node, "addr", a.MetricsAddr, "err", err)
 			continue
 		}
-		if err := r.rc.Scrape(string(a.Node), at, body); err != nil {
+		if err := rc.Scrape(string(a.Node), at, body); err != nil {
 			return err
 		}
 	}

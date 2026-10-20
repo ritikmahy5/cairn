@@ -31,24 +31,15 @@ func runLive(cfg *config.Config, run *results.Run, trace io.Reader, records *res
 	summarizer *results.Summarizer, lo liveOptions, stderr io.Writer) (string, string, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	m, err := membership.Connect(strings.Split(lo.endpoints, ","), membership.EtcdConfig{Prefix: lo.prefix,
-		WorkerTTL: setup.Ms(cfg.Membership.LeaseTTLMs), CallTimeout: 5 * time.Second}, log)
+	m, log, err := connect(cfg, lo, stderr)
 	if err != nil {
 		return run.Dir(), "", err
 	}
 	defer func() { _ = m.Close() }()
-
-	seq := map[string]int{}
 	out, runErr := live.Run(ctx, live.RunConfig{
 		Config: cfg, Members: m, Trace: trace, Sink: results.Tee{records, summarizer}, Log: log,
 		Wait: lo.wait, Drain: lo.drain, ScrapeEvery: lo.scrapeEvery,
-		Scrape: func(node string, at time.Time, body []byte) error {
-			seq[node]++
-			name := path.Join("metrics", fmt.Sprintf("%s.%04d.prom", node, seq[node]))
-			head := "# scraped_at " + at.UTC().Format(time.RFC3339Nano) + " unix_ns " + strconv.FormatInt(at.UnixNano(), 10) + "\n"
-			return run.WriteFile(name, append([]byte(head), body...))
-		},
+		Scrape: scrapeWriter(run),
 	})
 	if err := records.Close(); err != nil && runErr == nil {
 		runErr = err
@@ -91,6 +82,81 @@ func runLive(cfg *config.Config, run *results.Run, trace io.Reader, records *res
 		cfg.Router.Policy, out.Requests, fmtRatio(summary.ReuseRatio), passed)
 	if !passed {
 		return run.Dir(), line, fmt.Errorf("%s: an invariant failed (see invariants.json)", run.Dir())
+	}
+	return run.Dir(), line, nil
+}
+
+// scrapeWriter stores each component's scrapes as metrics/<node>.<seq>.prom,
+// headed by the time of the scrape.
+func scrapeWriter(run *results.Run) func(node string, at time.Time, body []byte) error {
+	seq := map[string]int{}
+	return func(node string, at time.Time, body []byte) error {
+		seq[node]++
+		name := path.Join("metrics", fmt.Sprintf("%s.%04d.prom", node, seq[node]))
+		head := "# scraped_at " + at.UTC().Format(time.RFC3339Nano) + " unix_ns " + strconv.FormatInt(at.UnixNano(), 10) + "\n"
+		return run.WriteFile(name, append([]byte(head), body...))
+	}
+}
+
+// connect opens the etcd connection a live run uses.
+func connect(cfg *config.Config, lo liveOptions, stderr io.Writer) (*membership.Etcd, *slog.Logger, error) {
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	m, err := membership.Connect(strings.Split(lo.endpoints, ","), membership.EtcdConfig{Prefix: lo.prefix,
+		WorkerTTL: setup.Ms(cfg.Membership.LeaseTTLMs), CallTimeout: 5 * time.Second}, log)
+	return m, log, err
+}
+
+// runLoadGen runs one load-generator point against the replicas
+// registered in etcd.
+func runLoadGen(cfg *config.Config, run *results.Run, lo liveOptions, stderr io.Writer) (string, string, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	m, log, err := connect(cfg, lo, stderr)
+	if err != nil {
+		return run.Dir(), "", err
+	}
+	defer func() { _ = m.Close() }()
+	out, err := live.LoadGen(ctx, live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain,
+		ScrapeEvery: lo.scrapeEvery, Scrape: scrapeWriter(run)})
+	if err != nil {
+		return run.Dir(), "", fmt.Errorf("%s: %w (directory left without summary.json)", run.Dir(), err)
+	}
+	if err := run.WriteJSON("invariants.json", out.Invariants); err != nil {
+		return "", "", err
+	}
+	ts, err := run.CreateRecords("timeseries.jsonl.gz")
+	if err != nil {
+		return "", "", err
+	}
+	for _, b := range out.Series {
+		if err := ts.WriteValue(b); err != nil {
+			return "", "", err
+		}
+	}
+	if err := ts.Close(); err != nil {
+		return "", "", err
+	}
+	scrapes, err := results.ReadScrapes(run.Dir())
+	if err != nil {
+		return "", "", err
+	}
+	summary := results.ComputeLoadSummary(out.Series, scrapes, cfg, out.StartUnixNs, out.OfferEndNs)
+	summary.Extra["labels"] = labels(cfg)
+	summary.Extra["map_epoch"] = out.MapEpoch
+	summary.Extra["transport"] = out.Transport
+	if err := run.Finish(time.Now(), summary); err != nil {
+		return "", "", err
+	}
+	drained := "never drained"
+	if summary.DrainedAtNs != nil {
+		drained = fmt.Sprintf("drained %.1f s after offering stopped", float64(*summary.DrainedAtNs-summary.OfferEndNs)/1e9)
+	}
+	line := fmt.Sprintf("load generator: offered %.0f/s, acknowledged %.0f/s, replicas applied %.0f/s, backlog %d at window end, %s",
+		summary.OfferedPerS, summary.AckedPerS, summary.AppliedPerS, summary.BacklogEnd, drained)
+	for _, inv := range out.Invariants {
+		if !inv.Passed {
+			return run.Dir(), line, fmt.Errorf("%s: an invariant failed (see invariants.json)", run.Dir())
+		}
 	}
 	return run.Dir(), line, nil
 }
