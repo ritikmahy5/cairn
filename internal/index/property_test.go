@@ -93,6 +93,12 @@ func (w *world) deliver(now sm.Time, from sm.NodeID, e sm.Envelope) {
 		w.checkEveryStep()
 		w.wake("replica")
 	case *sm.DigestOffer, *sm.Snapshot:
+		if !w.antiEntropy {
+			// This world checks recovery by the stream alone, so the
+			// incarnation announcements agents always send are not
+			// delivered; TestAntiEntropyRepairsWhatReplayCannot covers them.
+			return
+		}
 		w.send("replica", w.replica.Handle(now, from, e.Msg))
 		w.checkEveryStep()
 		w.wake("replica")

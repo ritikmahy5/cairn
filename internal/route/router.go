@@ -140,6 +140,7 @@ type Stats struct {
 	LookupTimeouts, EarlyTerminations, StaleLoadSamples    uint64
 	WrongEpochResponses                                    uint64
 	Hedges, DuplicateResponses, StaleMembership            uint64
+	StaleIncarnationMatches                                uint64
 }
 
 type load struct {
@@ -376,6 +377,21 @@ func (r *Router) hedgeDelay(replica sm.NodeID) time.Duration {
 }
 
 // finishSegment records a segment's result and forgets its other lookups.
+// current drops matches of a worker incarnation older than the one the
+// router knows from the worker's lease: a replica that has not yet heard
+// of a restart still reports the old incarnation's blocks, which are gone.
+func (r *Router) current(ms []sm.WorkerMatch) []sm.WorkerMatch {
+	out := ms[:0:0]
+	for _, m := range ms {
+		if st := r.live[m.Worker]; st != nil && m.WorkerEpoch < st.incarnation {
+			r.stats.StaleIncarnationMatches++
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func (r *Router) finishSegment(p *pendingRequest, segment int, res segment) {
 	for _, id := range p.lookups[segment] {
 		delete(r.lookups, id)
@@ -405,7 +421,7 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		}
 		w.add(now.Sub(l.sentAt))
 		p := r.pending[l.request]
-		res := segment{done: true, matches: m.Matches}
+		res := segment{done: true, matches: r.current(m.Matches)}
 		if m.ServedMapEpoch != r.cfg.Map.Epoch() {
 			// Answered under another shard map: the replica may not own
 			// these keys, so the segment counts as unmatched.

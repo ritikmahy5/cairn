@@ -99,8 +99,16 @@ func TestEventsThatCannotBeCanonicalizedAreCounted(t *testing.T) {
 	}
 }
 
+// announced returns a new agent whose first tick, which announces its
+// incarnation to the replicas, has run.
+func announced(cfg Config) *Agent {
+	a := New(cfg)
+	a.Tick(0)
+	return a
+}
+
 func TestMutationsAreBatchedBySizeAndDelay(t *testing.T) {
-	a := New(testConfig()) // max 3, delay 5 ms
+	a := announced(testConfig()) // max 3, delay 5 ms
 	if out := a.OnEngineEvent(0, stored([]uint64{1, 2}, 0, false, tokens(0, 8))); out != nil {
 		t.Fatalf("flushed early: %+v", out)
 	}
@@ -156,7 +164,7 @@ func TestReplayBufferKeepsBatchesUntilEveryReplicaAcks(t *testing.T) {
 func TestGapsAreReplayedAndSilenceIsRetransmitted(t *testing.T) {
 	cfg := testConfig()
 	cfg.MaxBatch = 1
-	a := New(cfg)
+	a := announced(cfg)
 	for i := range uint64(4) {
 		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
 	}
@@ -222,22 +230,74 @@ func TestReplayBufferOverflowIsCounted(t *testing.T) {
 	}
 }
 
-func TestClearingTheCacheDeletesEverything(t *testing.T) {
+// Clearing the cache starts a new incarnation instead of deleting block
+// by block: the new epoch is announced to every replica and the lease is
+// renewed under it.
+func TestClearingTheCacheStartsANewIncarnation(t *testing.T) {
 	cfg := testConfig()
-	cfg.BatchDelay = 0
+	cfg.BatchDelay, cfg.Registry, cfg.RenewEvery = 0, "registry", time.Second
 	a := New(cfg)
+	a.Tick(0)
 	a.OnEngineEvent(0, stored([]uint64{1, 2}, 0, false, tokens(0, 8)))
-	out := a.OnEngineEvent(1, EngineEvent{Kind: AllCleared})
-	dels := 0
-	for _, b := range batches(t, out) {
-		for _, m := range b.Mutations {
-			if m.Op == sm.OpDel {
-				dels++
+	if out := a.OnEngineEvent(1, EngineEvent{Kind: AllCleared}); len(out) != 0 {
+		t.Fatalf("clearing sent %d messages, want none until the next tick", len(out))
+	}
+	if a.WorkerEpoch() != 2 || len(a.Resident()) != 0 || a.Stats().EpochBumps != 1 {
+		t.Fatalf("epoch %d, %d resident, stats %+v", a.WorkerEpoch(), len(a.Resident()), a.Stats())
+	}
+	if next, _ := a.NextTick(); next > 1 {
+		t.Fatalf("next tick at %v, want the announcement at once", next)
+	}
+	var offers, renewals int
+	for _, e := range a.Tick(1) {
+		switch m := e.Msg.(type) {
+		case *sm.DigestOffer:
+			offers++
+			if m.Stream.WorkerEpoch != 2 || *m.Buckets != (digest.Digest{}) || m.HighSeq != 0 {
+				t.Fatalf("announcement %+v", m)
+			}
+		case *sm.LeaseRenew:
+			renewals++
+			if m.Incarnation != 2 {
+				t.Fatalf("lease renewed for incarnation %d", m.Incarnation)
 			}
 		}
 	}
-	if dels != 2 || len(a.Resident()) != 0 {
-		t.Fatalf("%d deletes, %d resident", dels, len(a.Resident()))
+	if offers != 2 || renewals != 1 {
+		t.Fatalf("%d announcements and %d renewals, want one per replica and one", offers, renewals)
+	}
+	// Acks of the old incarnation no longer count.
+	if a.Handle(2, "r0", ack(0, 2)); a.Stats().StaleAcks != 1 {
+		t.Fatal("an ack for the old incarnation was taken")
+	}
+}
+
+// A gap in the engine's event numbers means the resident set can no longer
+// be trusted: the agent starts over cold.
+func TestMissedEngineEventsStartANewIncarnation(t *testing.T) {
+	a := New(testConfig())
+	ev := stored([]uint64{1}, 0, false, tokens(0, 4))
+	ev.Seq = 1
+	a.OnEngineEvent(0, ev)
+	ev = stored([]uint64{2}, 1, true, tokens(4, 4))
+	ev.Seq = 2
+	a.OnEngineEvent(0, ev)
+	if a.WorkerEpoch() != 1 || len(a.Resident()) != 2 {
+		t.Fatalf("in-order events: epoch %d, %d resident", a.WorkerEpoch(), len(a.Resident()))
+	}
+	// Event 3 was lost; event 4 continues a chain the agent may not know.
+	ev = stored([]uint64{4}, 3, true, tokens(8, 4))
+	ev.Seq = 4
+	a.OnEngineEvent(0, ev)
+	if a.WorkerEpoch() != 2 || len(a.Resident()) != 0 || a.Stats().EventGaps != 1 || a.Stats().UnknownParent != 1 {
+		t.Fatalf("after a gap: epoch %d, %d resident, stats %+v", a.WorkerEpoch(), len(a.Resident()), a.Stats())
+	}
+	// Events without numbers never look like gaps.
+	b := New(testConfig())
+	b.OnEngineEvent(0, stored([]uint64{1}, 0, false, tokens(0, 4)))
+	b.OnEngineEvent(0, stored([]uint64{2}, 0, false, tokens(4, 4)))
+	if b.WorkerEpoch() != 1 {
+		t.Fatal("unnumbered events bumped the epoch")
 	}
 }
 
@@ -275,8 +335,10 @@ func TestAgentRenewsItsWorkersLease(t *testing.T) {
 	if next, ok := a.NextTick(); !ok || next != 0 {
 		t.Fatalf("first renewal not due at once: %v %v", next, ok)
 	}
+	// The first tick renews the lease and announces the incarnation to the
+	// two replicas.
 	out := a.Tick(0)
-	if len(out) != 1 || out[0].To != "registry" {
+	if len(out) != 3 || out[0].To != "registry" {
 		t.Fatalf("out %+v", out)
 	}
 	if r := out[0].Msg.(*sm.LeaseRenew); r.Worker != 7 || r.Incarnation != 1 {
