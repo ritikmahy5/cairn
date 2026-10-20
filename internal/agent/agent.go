@@ -410,3 +410,19 @@ func (a *Agent) ReportLoad(now sm.Time, l Load) []sm.Envelope {
 	}
 	return out
 }
+
+// Quiescent reports whether the agent has nothing left to deliver: no
+// buffered mutations and every batch acknowledged by every replica.
+func (a *Agent) Quiescent() bool {
+	for _, st := range a.streams {
+		if len(st.pending) > 0 {
+			return false
+		}
+		for _, rs := range st.replicas {
+			if rs.acked < st.nextSeq-1 {
+				return false
+			}
+		}
+	}
+	return true
+}

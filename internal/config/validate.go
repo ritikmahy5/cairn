@@ -123,6 +123,16 @@ func (c *Config) validateFields() []error {
 	v.positive("router.load_sample_ms", r.LoadSampleMs)
 	v.fitsNanos("router.load_sample_ms", r.LoadSampleMs, 1e6)
 
+	mb := c.Membership
+	v.positive("membership.lease_ttl_ms", mb.LeaseTTLMs)
+	v.fitsNanos("membership.lease_ttl_ms", mb.LeaseTTLMs, 1e6)
+	v.positive("membership.renew_ms", mb.RenewMs)
+	if mb.RenewMs >= mb.LeaseTTLMs {
+		v.add("membership.renew_ms", "must be less than lease_ttl_ms (%g) or leases expire between renewals; got %g", mb.LeaseTTLMs, mb.RenewMs)
+	}
+	v.nonNegative("membership.grace_ms", mb.GraceMs)
+	v.fitsNanos("membership.grace_ms", mb.GraceMs, 1e6)
+
 	if c.Mode == ModeDES {
 		lat := c.Network.Latency
 		switch lat.Dist {

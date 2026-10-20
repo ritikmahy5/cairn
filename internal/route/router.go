@@ -589,3 +589,8 @@ func (r *Router) NextTick() (sm.Time, bool) {
 // Replica returns the embedded replica of a full-replica router, for
 // audits; nil otherwise.
 func (r *Router) Replica() *index.Replica { return r.replica }
+
+// Quiescent reports whether the router is waiting for no lookup.
+func (r *Router) Quiescent() bool {
+	return len(r.pending) == 0 && (r.replica == nil || r.replica.Quiescent())
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/config"
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/route"
 	"github.com/ritikmahy5/cairn/internal/shardmap"
@@ -21,6 +23,9 @@ import (
 
 // nowhere receives the mutations of baselines that have no index.
 const nowhere sm.NodeID = "nowhere"
+
+// registryNode holds the worker leases.
+const registryNode sm.NodeID = "registry"
 
 // drainLimit is how long, in virtual time after the last request
 // completes, the index may take to settle before the run is declared stuck.
@@ -36,6 +41,29 @@ type RunOutput struct {
 	Rejected       int
 	// Mooncake is set when the workload was a trace.
 	Mooncake *sim.MooncakeStats
+	// Shards describes the load on each index replica.
+	Shards []ShardStats
+	// Retries counts requests sent again because their worker had died.
+	Retries int
+}
+
+// ShardStats is one index replica's share of the work.
+type ShardStats struct {
+	Shard, Replica   int
+	Keys, Entries    int
+	Applied, Lookups uint64
+}
+
+// crash stops a worker, and its agent, at a time (simulated machine failure).
+type crash struct {
+	worker int
+	at     sm.Time
+}
+
+// decisionAt records which worker a decision chose and when.
+type decisionAt struct {
+	worker sm.WorkerID
+	at     sm.Time
 }
 
 // node is anything the runner delivers messages to and wakes up.
@@ -46,6 +74,7 @@ type node struct {
 	deadline func() (sm.Time, bool)
 	wakeAt   sm.Time
 	waiting  bool
+	dead     bool // a crashed node drops messages and never ticks
 }
 
 type inflight struct {
@@ -77,6 +106,13 @@ type runner struct {
 	arrivals  int
 	finished  int
 	lastDone  sm.Time
+
+	registry *membership.Registry
+	grace    time.Duration
+	crashes  []crash
+	crashed  map[int]sm.Time         // worker -> crash time
+	onWorker map[int]map[uint64]bool // requests delivered to a worker and not finished
+	choices  []decisionAt
 }
 
 func agentNode(w int) sm.NodeID  { return sm.NodeID("agent-" + strconv.Itoa(w)) }
@@ -96,12 +132,13 @@ func Run(cfg *config.Config, trace io.Reader, sink results.Sink) (*RunOutput, er
 
 // runWith is Run with an optional request source replacing the configured
 // workload (for tests that need exactly known requests).
-func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.Sink) (*RunOutput, error) {
+func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.Sink, crashes ...crash) (*RunOutput, error) {
 	if cfg.Mode != config.ModeDES || len(cfg.Sweep) > 0 {
 		return nil, errors.New("des: Run needs a single DES configuration (expand sweeps first)")
 	}
 	streams := NewStreams(cfg.Seed)
-	r := &runner{cfg: cfg, sched: NewScheduler(), nodes: map[sm.NodeID]*node{}, pending: map[uint64]*inflight{}, sink: sink}
+	r := &runner{cfg: cfg, sched: NewScheduler(), nodes: map[sm.NodeID]*node{}, pending: map[uint64]*inflight{}, sink: sink,
+		crashes: crashes, crashed: map[int]sm.Time{}, onWorker: map[int]map[uint64]bool{}}
 	if err := r.build(streams, trace); err != nil {
 		return nil, err
 	}
@@ -117,6 +154,7 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	r.out.EventLogSHA256 = fmt.Sprintf("%x", sum)
 	r.out.Network = r.net.Stats()
 	r.out.Invariants = r.audit()
+	r.out.Shards = r.shardStats()
 	if m, ok := r.src.(*sim.Mooncake); ok {
 		st := m.Stats()
 		r.out.Mooncake = &st
@@ -168,6 +206,13 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 	for i := range routerIDs {
 		routerIDs[i] = routerNode(i + 1)
 	}
+	r.grace = msToDuration(c.Membership.GraceMs)
+	r.registry = membership.NewRegistry(msToDuration(c.Membership.LeaseTTLMs), routerIDs)
+	r.addNode(&node{id: registryNode,
+		handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(registryNode, r.registry.Handle(now, from, m)) },
+		tick:     func(now sm.Time) { r.send(registryNode, r.registry.Tick(now)) },
+		deadline: r.registry.NextTick,
+	})
 	replicaCfg := index.Config{
 		Shard: 0, MapEpoch: 1, ReorderWindow: c.Index.ReorderWindow,
 		ReplayRetry: msToDuration(c.Index.ReplayRetryMs), TombstoneGrace: sToDuration(c.Index.TombstoneGraceS),
@@ -210,6 +255,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 			Map: shards, Routers: routerIDs, MaxBatch: c.Index.Batch.MaxMutations,
 			BatchDelay: msToDuration(c.Index.Batch.MaxDelayMs), ReplayBuffer: c.Index.ReplayBufferBatches,
 			RetransmitAfter: msToDuration(c.Index.RetransmitMs),
+			Registry:        registryNode, RenewEvery: msToDuration(c.Membership.RenewMs),
 		}))
 		a := r.agents[i]
 		r.addNode(&node{id: agentNode(int(id)),
@@ -233,6 +279,7 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 			Namespace: r.ns, Workers: ids, Source: source, Policy: policy,
 			SegmentLen: c.Index.SegmentLen, Parallelism: c.Router.Lookup.Parallelism,
 			Timeout: msToDuration(c.Router.Lookup.TimeoutMs), Map: shards,
+			HedgeQuantile:  c.Router.Lookup.HedgeAfterQuantile,
 			ApproxCapacity: c.Fleet.CapacityBlocks, Replica: replicaCfg,
 			TrueMatch: func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) },
 			TrueLoad: func(w sm.WorkerID) (int64, int64) {
@@ -355,6 +402,9 @@ func (r *runner) send(from sm.NodeID, envs []sm.Envelope) {
 		}
 		msg := e.Msg
 		r.net.Send(from, e.To, false, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
+			if to.dead {
+				return // delivered to a crashed machine
+			}
 			to.handle(now, from, msg)
 			r.wake(to)
 		})
@@ -367,6 +417,9 @@ func (r *runner) send(from sm.NodeID, envs []sm.Envelope) {
 // wake schedules a node's tick at its next deadline, keeping at most one
 // pending wake-up per node.
 func (r *runner) wake(n *node) {
+	if n.dead {
+		return
+	}
 	next, ok := n.deadline()
 	if !ok {
 		return
@@ -377,8 +430,8 @@ func (r *runner) wake(n *node) {
 	}
 	n.wakeAt, n.waiting = next, true
 	r.sched.At(next, "tick "+string(n.id), func(now sm.Time) {
-		if !n.waiting || n.wakeAt != now {
-			return // superseded by an earlier wake-up
+		if !n.waiting || n.wakeAt != now || n.dead {
+			return // superseded by an earlier wake-up, or crashed
 		}
 		n.waiting = false
 		n.tick(now)
@@ -397,6 +450,14 @@ func (r *runner) fail(err error) {
 }
 
 func (r *runner) run() {
+	// Every node gets its first tick at time zero (agents register their
+	// workers' leases), in a fixed order.
+	for _, id := range slices.Sorted(maps.Keys(r.nodes)) {
+		r.wake(r.nodes[id])
+	}
+	for _, c := range r.crashes {
+		r.sched.At(c.at, "crash "+strconv.Itoa(c.worker), func(now sm.Time) { r.crash(now, c.worker) })
+	}
 	r.scheduleNextArrival()
 	interval := msToDuration(r.cfg.Router.LoadSampleMs)
 	end := sm.Time(0).Add(r.cfg.Duration())
@@ -405,9 +466,19 @@ func (r *runner) run() {
 		first := sm.Time(0).Add(time.Duration(int64(interval) * int64(i) / int64(len(r.workers))))
 		r.scheduleLoadSample(i, first, interval, end)
 	}
+	nextCheck := sm.Time(0)
 	for r.err == nil && r.sched.Step() {
-		if r.finished == r.arrivals && r.arrivals > 0 && r.srcDone && r.followUps == 0 &&
-			r.sched.Now().Sub(r.lastDone) > drainLimit {
+		done := r.finished == r.arrivals && r.srcDone && r.followUps == 0
+		if !done || r.sched.Now() < nextCheck {
+			continue
+		}
+		// The workload is complete: stop once the index has settled.
+		// Leases are renewed forever, so the event queue never empties.
+		nextCheck = r.sched.Now().Add(100 * time.Millisecond)
+		if r.quiescent() {
+			break
+		}
+		if r.sched.Now().Sub(r.lastDone) > drainLimit {
 			var overflow, outOfRange uint64
 			for _, a := range r.agents {
 				overflow += a.Stats().BufferOverflow
@@ -437,6 +508,51 @@ func (r *runner) run() {
 	}
 }
 
+// quiescent reports whether every live agent, replica and router has
+// finished its protocol work.
+func (r *runner) quiescent() bool {
+	for i, a := range r.agents {
+		if _, dead := r.crashed[i+1]; !dead && r.feed && !a.Quiescent() {
+			return false
+		}
+	}
+	for _, shard := range r.replicas {
+		for _, rep := range shard {
+			if !rep.Quiescent() {
+				return false
+			}
+		}
+	}
+	for _, rt := range r.routers {
+		if !rt.Quiescent() {
+			return false
+		}
+	}
+	return true
+}
+
+// crash stops worker w and its agent. Requests it was serving are sent
+// again by their clients, through a router.
+func (r *runner) crash(now sm.Time, w int) {
+	if _, already := r.crashed[w]; already {
+		return
+	}
+	r.crashed[w] = now
+	r.nodes[agentNode(w)].dead = true
+	r.nodes[workerNode(w)].dead = true
+	ids := slices.Sorted(maps.Keys(r.onWorker[w]))
+	delete(r.onWorker, w)
+	for _, id := range ids {
+		r.retry(now, r.pending[id])
+	}
+}
+
+// retry routes a request again after its worker failed it.
+func (r *runner) retry(now sm.Time, f *inflight) {
+	r.out.Retries++
+	r.submit(now, f)
+}
+
 func (r *runner) scheduleNextArrival() {
 	if r.srcDone {
 		return
@@ -455,20 +571,25 @@ func (r *runner) scheduleNextArrival() {
 	})
 }
 
-// arrive routes one request.
+// arrive admits one request to the run and routes it.
 func (r *runner) arrive(now sm.Time, req *sim.Request) {
-	{
-		r.arrivals++
-		i := int(req.ID % uint64(len(r.routers)))
-		name := routerNode(i + 1)
-		r.pending[req.ID] = &inflight{req: req, record: results.RequestRecord{
-			Req: req.ID, ArriveNs: int64(now), Policy: r.cfg.Router.Policy, Router: string(name),
-			InputTokens: len(req.Prompt), FullBlocks: len(req.Keys),
-		}}
-		d, e := r.routers[i].Submit(now, route.Request{ID: req.ID, Tokens: req.Prompt})
-		r.send(name, e)
-		r.decided(name, d)
-	}
+	r.arrivals++
+	f := &inflight{req: req, record: results.RequestRecord{
+		Req: req.ID, ArriveNs: int64(now), Policy: r.cfg.Router.Policy,
+		InputTokens: len(req.Prompt), FullBlocks: len(req.Keys),
+	}}
+	r.pending[req.ID] = f
+	r.submit(now, f)
+}
+
+// submit sends a request to its router.
+func (r *runner) submit(now sm.Time, f *inflight) {
+	i := int(f.req.ID % uint64(len(r.routers)))
+	name := routerNode(i + 1)
+	f.record.Router = string(name)
+	d, e := r.routers[i].Submit(now, route.Request{ID: f.req.ID, Tokens: f.req.Prompt})
+	r.send(name, e)
+	r.decided(name, d)
 }
 
 func (r *runner) scheduleLoadSample(i int, at sm.Time, interval time.Duration, end sm.Time) {
@@ -476,6 +597,9 @@ func (r *runner) scheduleLoadSample(i int, at sm.Time, interval time.Duration, e
 		return
 	}
 	r.sched.At(at, "load "+strconv.Itoa(i+1), func(now sm.Time) {
+		if _, dead := r.crashed[i+1]; dead {
+			return
+		}
 		name := agentNode(i + 1)
 		r.send(name, r.agents[i].ReportLoad(now, r.workers[i].Load()))
 		r.scheduleLoadSample(i, now.Add(interval), interval, end)
@@ -487,17 +611,36 @@ func (r *runner) scheduleLoadSample(i int, at sm.Time, interval time.Duration, e
 func (r *runner) decided(router sm.NodeID, ds []route.Decision) {
 	for _, d := range ds {
 		f := r.pending[d.RequestID]
+		if d.NoLiveWorker {
+			r.fail(fmt.Errorf("des: request %d: every worker's lease has expired, nowhere to route it", d.RequestID))
+			return
+		}
+		r.choices = append(r.choices, decisionAt{worker: d.Worker, at: d.Decided})
 		f.record.DecideNs = int64(d.Decided)
 		f.record.LookupNs = int64(d.Decided.Sub(d.Submitted))
 		f.record.Worker = uint32(d.Worker)
 		f.record.ClaimedBlocks = d.Claimed
 		f.record.SegmentsQueried, f.record.SegmentsFailed = d.SegmentsQueried, d.SegmentsFailed
 		limit := keys.ReusableBlocks(len(f.req.Prompt), r.bs)
-		for _, w := range r.workers {
-			f.record.OracleBlocks = max(f.record.OracleBlocks, w.PrefixMatch(f.req.Keys, limit))
+		f.record.OracleBlocks = 0
+		for i, w := range r.workers {
+			if _, dead := r.crashed[i+1]; !dead {
+				f.record.OracleBlocks = max(f.record.OracleBlocks, w.PrefixMatch(f.req.Keys, limit))
+			}
 		}
 		w := int(d.Worker)
 		r.net.Send(router, workerNode(w), true, "request "+strconv.Itoa(w), func(now sm.Time) {
+			if _, dead := r.crashed[w]; dead {
+				// The worker died before the request arrived: the client
+				// sees the failure and sends it again.
+				f.record.DeadWorkerChosen = true
+				r.retry(now, f)
+				return
+			}
+			if r.onWorker[w] == nil {
+				r.onWorker[w] = map[uint64]bool{}
+			}
+			r.onWorker[w][f.req.ID] = true
 			worker := r.workers[w-1]
 			before := worker.Rejected
 			out := worker.Admit(now, f.req)
@@ -529,6 +672,7 @@ func (r *runner) workerOutput(w int, out sim.Output) {
 		f := r.pending[fin.Request.ID]
 		f.record.FirstTokenNs, f.record.DoneNs = int64(fin.FirstToken), int64(fin.Done)
 		delete(r.pending, fin.Request.ID)
+		delete(r.onWorker[w], fin.Request.ID)
 		r.finished++
 		r.lastDone = fin.Done
 		if err := r.sink.Write(f.record); err != nil {
@@ -566,11 +710,24 @@ func (r *runner) audit() []results.Invariant {
 	}
 	add("worker-accounting", accounting)
 
+	// Dead-worker exclusion: no decision chose a worker more than the grace
+	// period after its lease expired.
+	var exclusion error
+	for _, c := range r.choices {
+		if expired, ok := r.registry.ExpiredAt(c.worker); ok && c.at > expired.Add(r.grace) && exclusion == nil {
+			exclusion = fmt.Errorf("worker %d chosen at %v, its lease expired at %v (grace %v)", c.worker, c.at, expired, r.grace)
+		}
+	}
+	add("dead-worker-exclusion", exclusion)
+
 	if !r.feed {
 		return inv
 	}
 	var tracks error
 	for i, a := range r.agents {
+		if _, dead := r.crashed[i+1]; dead {
+			continue // a crashed worker's cache and agent are gone
+		}
 		got := map[keys.BlockKey]bool{}
 		for k := range a.Resident() {
 			got[k] = true
@@ -591,6 +748,11 @@ func (r *runner) audit() []results.Invariant {
 	views := r.replicaViews()
 	for i, a := range r.agents {
 		w := sm.WorkerID(i + 1)
+		if _, dead := r.crashed[i+1]; dead {
+			// Its entries stay until the index collects dead workers; routers
+			// exclude it through membership instead.
+			continue
+		}
 		union := map[keys.BlockKey]uint8{}
 		for _, shard := range views {
 			first := shard[0].LiveKeys(w)
@@ -615,6 +777,22 @@ func (r *runner) audit() []results.Invariant {
 	add("convergence", conv)
 	add("stream-order", order)
 	return inv
+}
+
+// shardStats reports every index replica's share of the work.
+func (r *runner) shardStats() []ShardStats {
+	if !r.feed {
+		return nil // baselines without an index
+	}
+	var out []ShardStats
+	for s, shard := range r.replicaViews() {
+		for i, rep := range shard {
+			k, e := rep.Size()
+			st := rep.Stats()
+			out = append(out, ShardStats{Shard: s, Replica: i, Keys: k, Entries: e, Applied: st.Applied, Lookups: st.Lookups})
+		}
+	}
+	return out
 }
 
 // replicaViews returns the replicas holding the index, grouped by shard.

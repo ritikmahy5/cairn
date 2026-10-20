@@ -68,3 +68,14 @@ func (r *Replica) Size() (keyCount, entryCount int) {
 	}
 	return keyCount, entryCount
 }
+
+// Quiescent reports whether the replica is waiting for nothing: no stream
+// has early batches held while a gap is filled.
+func (r *Replica) Quiescent() bool {
+	for _, st := range r.streams {
+		if len(st.early) > 0 {
+			return false
+		}
+	}
+	return true
+}

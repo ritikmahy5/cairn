@@ -43,6 +43,8 @@ type Config struct {
 	Workload  Workload  `yaml:"workload"`
 	Index     Index     `yaml:"index"`
 	Router    Router    `yaml:"router"`
+	// Membership configures worker liveness leases.
+	Membership Membership `yaml:"membership"`
 	// Network is the simulated network; only valid in DES mode.
 	Network Network `yaml:"network"`
 	// Faults lists fault injections. Fault injection is not implemented yet,
@@ -227,6 +229,16 @@ type Lookup struct {
 	TimeoutMs float64 `yaml:"timeout_ms"`
 }
 
+// Membership configures the leases that tell routers which workers are
+// alive: each agent renews every RenewMs; a lease not renewed within
+// LeaseTTLMs expires; and no router may choose a worker more than GraceMs
+// after its lease expired (the time the news takes to reach the routers).
+type Membership struct {
+	LeaseTTLMs float64 `yaml:"lease_ttl_ms"`
+	RenewMs    float64 `yaml:"renew_ms"`
+	GraceMs    float64 `yaml:"grace_ms"`
+}
+
 // Network is the simulated network model used in DES mode.
 type Network struct {
 	Latency Latency `yaml:"latency"`
@@ -288,7 +300,8 @@ func Default() Config {
 			Lookup:       Lookup{Parallelism: 4, HedgeAfterQuantile: 0.95, TimeoutMs: 50},
 			LoadSampleMs: 100,
 		},
-		Network: Network{Latency: Latency{Dist: "lognormal", MedianUs: 200, P99Us: 2000}},
+		Membership: Membership{LeaseTTLMs: 3000, RenewMs: 1000, GraceMs: 500},
+		Network:    Network{Latency: Latency{Dist: "lognormal", MedianUs: 200, P99Us: 2000}},
 	}
 }
 
