@@ -10,17 +10,23 @@ on:
 permissions:
   contents: read
 
+# An explicit bash runs with pipefail; the implicit default does not, and
+# would report a failing command piped into tee as a success.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   simtest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
       - name: Deterministic simulation tests over 10,000 seeds
-        run: make simtest SEEDS=10000 2>&1 | tee simtest.log
+        run: make simtest SEEDS=10000 SIMTEST_TIMEOUT=280m 2>&1 | tee simtest.log
       # A failure prints its seed; keep the log so the seed can be added to
       # internal/des/testdata/sim_regression_seeds.txt with the fix.
       - name: Keep the failing run's log

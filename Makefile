@@ -9,6 +9,8 @@ PYTHON ?= python3
 
 # Number of seeds for the deterministic simulation tests.
 SEEDS ?= 200
+# 10,000 seeds take about 75 minutes on one fast core; slower machines need more.
+SIMTEST_TIMEOUT ?= 120m
 # Time budget per fuzz target for `make fuzz`.
 FUZZTIME ?= 30s
 
@@ -73,7 +75,7 @@ integration-docker: ## Integration tests against services in Docker (needs a Doc
 
 .PHONY: simtest
 simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
-	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout 120m ./...
+	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout $(SIMTEST_TIMEOUT) ./...
 
 .PHONY: lint
 lint: fmt-check vet golangci-lint tidy-check buf-lint buf-breaking generate-check compose-check ## Formatting, vet, linters, proto checks, generated code
