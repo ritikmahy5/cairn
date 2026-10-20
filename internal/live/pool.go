@@ -3,8 +3,10 @@ package live
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 
 	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -18,8 +20,22 @@ type Pool struct {
 	conns map[string]*grpc.ClientConn
 }
 
-// NewPool returns a pool that dials with opts.
+// reconnect returns how fast a pooled connection retries after it fails. gRPC's
+// default backoff grows to two minutes, so a peer that comes back after a
+// partition of a few tens of seconds would stay unreachable for several
+// more; every peer in the pool is inside the cluster, where a retry each
+// second at most costs nothing.
+func reconnect() grpc.ConnectParams {
+	return grpc.ConnectParams{
+		Backoff:           backoff.Config{BaseDelay: 100 * time.Millisecond, Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second},
+		MinConnectTimeout: 2 * time.Second,
+	}
+}
+
+// NewPool returns a pool that dials with opts, retrying failed connections
+// at least once a second.
 func NewPool(opts ...grpc.DialOption) *Pool {
+	opts = append([]grpc.DialOption{grpc.WithConnectParams(reconnect())}, opts...)
 	return &Pool{opts: opts, conns: map[string]*grpc.ClientConn{}}
 }
 
