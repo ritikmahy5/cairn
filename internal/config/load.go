@@ -44,6 +44,10 @@ func Parse(data []byte) (*Config, error) {
 		return nil, errors.Join(errs...)
 	}
 
+	if line, ok := d.lines["workload.synthetic"]; ok && cfg.Workload.Kind != "synthetic" {
+		errs = append(errs, &FieldError{Field: "workload.synthetic", Line: line,
+			Msg: `only applies when workload.kind is "synthetic"`})
+	}
 	if line, ok := d.lines["network"]; ok && cfg.Mode == ModeLive {
 		errs = append(errs, &FieldError{Field: "network", Line: line,
 			Msg: `only applies to mode "des"; live runs use the real network`})

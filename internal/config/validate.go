@@ -79,6 +79,9 @@ func (c *Config) validateFields() []error {
 		}
 	}
 	v.positive("workload.time_scale", c.Workload.TimeScale)
+	if c.Workload.Kind == "synthetic" {
+		v.synthetic(&c.Workload.Synthetic)
+	}
 
 	ix := c.Index
 	v.atLeast("index.shards", ix.Shards, 1)
@@ -91,6 +94,13 @@ func (c *Config) validateFields() []error {
 	v.atLeast("index.replay_buffer_batches", ix.ReplayBufferBatches, 1)
 	v.positive("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS)
 	v.fitsNanos("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS, 1e9)
+	v.positive("index.retransmit_ms", ix.RetransmitMs)
+	v.fitsNanos("index.retransmit_ms", ix.RetransmitMs, 1e6)
+	v.atLeast("index.reorder_window", ix.ReorderWindow, 1)
+	v.positive("index.replay_retry_ms", ix.ReplayRetryMs)
+	v.fitsNanos("index.replay_retry_ms", ix.ReplayRetryMs, 1e6)
+	v.positive("index.tombstone_grace_s", ix.TombstoneGraceS)
+	v.fitsNanos("index.tombstone_grace_s", ix.TombstoneGraceS, 1e9)
 
 	r := c.Router
 	v.atLeast("router.replicas", r.Replicas, 1)
@@ -108,6 +118,10 @@ func (c *Config) validateFields() []error {
 	if q := r.Lookup.HedgeAfterQuantile; !(q > 0 && q <= 1) {
 		v.add("router.lookup.hedge_after_quantile", "must be in (0, 1]; got %g", q)
 	}
+	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
+	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
+	v.positive("router.load_sample_ms", r.LoadSampleMs)
+	v.fitsNanos("router.load_sample_ms", r.LoadSampleMs, 1e6)
 
 	if c.Mode == ModeDES {
 		lat := c.Network.Latency
@@ -137,6 +151,44 @@ func (c *Config) validateFields() []error {
 		v.add("faults", "fault injection is not supported yet; the list must be empty")
 	}
 	return v.errs
+}
+
+// synthetic checks the synthetic workload generator's settings.
+func (v *validator) synthetic(s *Synthetic) {
+	const p = "workload.synthetic."
+	a := s.Arrival
+	v.oneOf(p+"arrival.process", a.Process, "poisson", "mmpp")
+	v.positive(p+"arrival.rate_per_s", a.RatePerS)
+	if a.Process == "mmpp" {
+		v.positive(p+"arrival.high_rate_per_s", a.HighRatePerS)
+		v.positive(p+"arrival.mean_low_s", a.MeanLowS)
+		v.fitsNanos(p+"arrival.mean_low_s", a.MeanLowS, 1e9)
+		v.positive(p+"arrival.mean_high_s", a.MeanHighS)
+		v.fitsNanos(p+"arrival.mean_high_s", a.MeanHighS, 1e9)
+	}
+	v.atLeast(p+"system_prompts.count", s.SystemPrompts.Count, 1)
+	v.nonNegative(p+"system_prompts.zipf_s", s.SystemPrompts.ZipfS)
+	v.atLeast(p+"system_prompts.tokens", s.SystemPrompts.Tokens, 1)
+	v.atLeast(p+"documents.count", s.Documents.Count, 1)
+	v.nonNegative(p+"documents.zipf_s", s.Documents.ZipfS)
+	v.atLeast(p+"documents.tokens", s.Documents.Tokens, 1)
+	if pr := s.Documents.Probability; !(pr >= 0 && pr <= 1) {
+		v.add(p+"documents.probability", "must be in [0, 1]; got %g", pr)
+	}
+	cv := s.Conversations
+	if !(cv.MeanTurns >= 1) || math.IsInf(cv.MeanTurns, 0) {
+		v.add(p+"conversations.mean_turns", "must be a finite number of at least 1; got %g", cv.MeanTurns)
+	}
+	v.atLeast(p+"conversations.user_tokens_min", cv.UserTokensMin, 1)
+	if cv.UserTokensMax < cv.UserTokensMin {
+		v.add(p+"conversations.user_tokens_max", "must be at least user_tokens_min (%d); got %d", cv.UserTokensMin, cv.UserTokensMax)
+	}
+	v.atLeast(p+"conversations.output_tokens_min", cv.OutputTokensMin, 0)
+	if cv.OutputTokensMax < cv.OutputTokensMin {
+		v.add(p+"conversations.output_tokens_max", "must be at least output_tokens_min (%d); got %d", cv.OutputTokensMin, cv.OutputTokensMax)
+	}
+	v.nonNegative(p+"conversations.think_time_s", cv.ThinkTimeS)
+	v.fitsNanos(p+"conversations.think_time_s", cv.ThinkTimeS, 1e9)
 }
 
 type validator struct{ errs []error }

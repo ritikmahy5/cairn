@@ -104,6 +104,62 @@ type Workload struct {
 	Path string `yaml:"path"`
 	// TimeScale multiplies inter-arrival times; below 1 replays faster.
 	TimeScale float64 `yaml:"time_scale"`
+	// Synthetic configures the generator for kind "synthetic".
+	Synthetic Synthetic `yaml:"synthetic"`
+}
+
+// Synthetic configures the synthetic workload: conversations arrive by an
+// arrival process; each opens with a system prompt drawn from a Zipf-skewed
+// pool, sometimes a shared document, and then a series of turns whose
+// prompts contain the whole conversation so far.
+type Synthetic struct {
+	Arrival       Arrival       `yaml:"arrival"`
+	SystemPrompts PromptPool    `yaml:"system_prompts"`
+	Documents     DocumentPool  `yaml:"documents"`
+	Conversations Conversations `yaml:"conversations"`
+}
+
+// Arrival is the process by which new conversations start.
+type Arrival struct {
+	// Process is "poisson", or "mmpp" for a two-state Markov-modulated
+	// Poisson process that alternates between RatePerS and HighRatePerS.
+	Process  string  `yaml:"process"`
+	RatePerS float64 `yaml:"rate_per_s"`
+	// HighRatePerS, MeanLowS and MeanHighS apply to "mmpp": the rate in the
+	// high state and the mean time spent in each state.
+	HighRatePerS float64 `yaml:"high_rate_per_s"`
+	MeanLowS     float64 `yaml:"mean_low_s"`
+	MeanHighS    float64 `yaml:"mean_high_s"`
+}
+
+// PromptPool is a set of system prompts with Zipf popularity.
+type PromptPool struct {
+	Count  int     `yaml:"count"`
+	ZipfS  float64 `yaml:"zipf_s"`
+	Tokens int     `yaml:"tokens"`
+}
+
+// DocumentPool is a set of shared documents (as in retrieval-augmented
+// prompts) with Zipf popularity; a conversation includes one with the given
+// probability.
+type DocumentPool struct {
+	Count       int     `yaml:"count"`
+	ZipfS       float64 `yaml:"zipf_s"`
+	Tokens      int     `yaml:"tokens"`
+	Probability float64 `yaml:"probability"`
+}
+
+// Conversations shapes each conversation.
+type Conversations struct {
+	// MeanTurns is the mean of the geometric number of turns (at least 1).
+	MeanTurns       float64 `yaml:"mean_turns"`
+	UserTokensMin   int     `yaml:"user_tokens_min"`
+	UserTokensMax   int     `yaml:"user_tokens_max"`
+	OutputTokensMin int     `yaml:"output_tokens_min"`
+	OutputTokensMax int     `yaml:"output_tokens_max"`
+	// ThinkTimeS is the mean exponential time between a turn's arrival and
+	// the next turn's.
+	ThinkTimeS float64 `yaml:"think_time_s"`
 }
 
 // Index configures the index tier.
@@ -119,6 +175,17 @@ type Index struct {
 	// replay.
 	ReplayBufferBatches  int     `yaml:"replay_buffer_batches"`
 	AntiEntropyIntervalS float64 `yaml:"anti_entropy_interval_s"`
+	// RetransmitMs is how long an agent waits for an acknowledgement before
+	// resending a batch.
+	RetransmitMs float64 `yaml:"retransmit_ms"`
+	// ReorderWindow is how many early batches per stream a replica holds
+	// while it waits for a gap to be filled.
+	ReorderWindow int `yaml:"reorder_window"`
+	// ReplayRetryMs is the minimum time between a replica's replay requests
+	// for the same gap.
+	ReplayRetryMs float64 `yaml:"replay_retry_ms"`
+	// TombstoneGraceS is how long a delete's tombstone is kept.
+	TombstoneGraceS float64 `yaml:"tombstone_grace_s"`
 }
 
 // Batch says when an agent flushes buffered mutations: when MaxMutations are
@@ -135,6 +202,9 @@ type Router struct {
 	Policy string `yaml:"policy"`
 	Score  Score  `yaml:"score"`
 	Lookup Lookup `yaml:"lookup"`
+	// LoadSampleMs is how often each agent sends its worker's load to the
+	// routers.
+	LoadSampleMs float64 `yaml:"load_sample_ms"`
 }
 
 // Score weighs the routing cost α·new_prefill_tokens + β·queued_tokens.
@@ -152,6 +222,9 @@ type Lookup struct {
 	// HedgeAfterQuantile sends a second request to another replica once the
 	// first has taken longer than this quantile of recent latencies.
 	HedgeAfterQuantile float64 `yaml:"hedge_after_quantile"`
+	// TimeoutMs is how long a router waits for a segment lookup before
+	// treating the segment as unmatched.
+	TimeoutMs float64 `yaml:"timeout_ms"`
 }
 
 // Network is the simulated network model used in DES mode.
@@ -193,17 +266,27 @@ func Default() Config {
 			},
 		},
 		Namespace: Namespace{ModelID: "sim-8b", ModelRevision: "v0", KVLayout: "bf16", BlockSize: 16},
-		Workload:  Workload{TimeScale: 1.0},
+		Workload: Workload{TimeScale: 1.0, Synthetic: Synthetic{
+			Arrival:       Arrival{Process: "poisson", RatePerS: 20, HighRatePerS: 60, MeanLowS: 30, MeanHighS: 10},
+			SystemPrompts: PromptPool{Count: 50, ZipfS: 1.0, Tokens: 1024},
+			Documents:     DocumentPool{Count: 500, ZipfS: 0.8, Tokens: 2048, Probability: 0.3},
+			Conversations: Conversations{
+				MeanTurns: 3, UserTokensMin: 64, UserTokensMax: 512, OutputTokensMin: 64, OutputTokensMax: 512,
+				ThinkTimeS: 10,
+			},
+		}},
 		Index: Index{
 			Shards: 8, Replicas: 2, SegmentLen: 16, VnodesPerNode: 64,
 			Batch:               Batch{MaxMutations: 256, MaxDelayMs: 5},
 			ReplayBufferBatches: 1024, AntiEntropyIntervalS: 30,
+			RetransmitMs: 50, ReorderWindow: 64, ReplayRetryMs: 20, TombstoneGraceS: 10,
 		},
 		Router: Router{
-			Replicas: 2,
-			Policy:   "cairn",
-			Score:    Score{Alpha: 1.0, Beta: 1.0, Epsilon: 0.25},
-			Lookup:   Lookup{Parallelism: 4, HedgeAfterQuantile: 0.95},
+			Replicas:     2,
+			Policy:       "cairn",
+			Score:        Score{Alpha: 1.0, Beta: 1.0, Epsilon: 0.25},
+			Lookup:       Lookup{Parallelism: 4, HedgeAfterQuantile: 0.95, TimeoutMs: 50},
+			LoadSampleMs: 100,
 		},
 		Network: Network{Latency: Latency{Dist: "lognormal", MedianUs: 200, P99Us: 2000}},
 	}

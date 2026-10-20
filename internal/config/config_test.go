@@ -68,7 +68,8 @@ func TestFullConfigSetsEveryField(t *testing.T) {
 	// Every field in the fixture differs from its default, so comparing with
 	// Default field by field shows that each one was read.
 	assertAllDiffer(t, "", reflect.ValueOf(*cfg), reflect.ValueOf(Default()))
-	if cfg.Namespace.TenantSalt != "tenant-7" || cfg.Index.SegmentLen != 64 || cfg.Router.Policy != "full_replica" {
+	if cfg.Namespace.TenantSalt != "tenant-7" || cfg.Index.SegmentLen != 64 || cfg.Router.Policy != "full_replica" ||
+		cfg.Workload.Synthetic.Arrival.Process != "mmpp" || cfg.Workload.Synthetic.Conversations.MeanTurns != 4 {
 		t.Fatalf("unexpected values: %+v", cfg)
 	}
 	if len(cfg.Sweep) != 2 || cfg.Sweep[0].Field != "index.segment_len" || cfg.Sweep[1].Field != "seed" ||
@@ -87,6 +88,8 @@ func assertAllDiffer(t *testing.T, path string, got, def reflect.Value) {
 				continue
 			case "fleet.cost_model.kind", "fleet.cost_model.provenance", "network.latency.dist":
 				continue // the default is the only value valid without other changes
+			case "workload.path":
+				continue // must stay empty for the synthetic workload the fixture uses
 			}
 			assertAllDiffer(t, joinPath(path, name), got.Field(i), def.Field(i))
 		}
@@ -231,6 +234,20 @@ func TestValidationRules(t *testing.T) {
 		{base + "network:\n  duplicate: -0.1\n", "network.duplicate"},
 		{base + "network:\n  reorder: 2\n", "network.reorder"},
 		{base + "faults:\n  - {}\n", "faults"},
+		{base + "index:\n  retransmit_ms: 0\n", "index.retransmit_ms"},
+		{base + "index:\n  reorder_window: 0\n", "index.reorder_window"},
+		{base + "index:\n  replay_retry_ms: -1\n", "index.replay_retry_ms"},
+		{base + "index:\n  tombstone_grace_s: 0\n", "index.tombstone_grace_s"},
+		{base + "router:\n  load_sample_ms: 0\n", "router.load_sample_ms"},
+		{base + "router:\n  lookup:\n    timeout_ms: 0\n", "router.lookup.timeout_ms"},
+		{base + "  synthetic:\n    arrival: {process: bursty}\n", "workload.synthetic.arrival.process"},
+		{base + "  synthetic:\n    arrival: {rate_per_s: 0}\n", "workload.synthetic.arrival.rate_per_s"},
+		{base + "  synthetic:\n    arrival: {process: mmpp, mean_high_s: 0}\n", "workload.synthetic.arrival.mean_high_s"},
+		{base + "  synthetic:\n    system_prompts: {count: 0}\n", "workload.synthetic.system_prompts.count"},
+		{base + "  synthetic:\n    documents: {probability: 1.5}\n", "workload.synthetic.documents.probability"},
+		{base + "  synthetic:\n    conversations: {mean_turns: 0.5}\n", "workload.synthetic.conversations.mean_turns"},
+		{base + "  synthetic:\n    conversations: {user_tokens_min: 10, user_tokens_max: 5}\n", "workload.synthetic.conversations.user_tokens_max"},
+		{"experiment: test\nmode: des\nseed: 1\nworkload:\n  kind: mooncake\n  path: t.jsonl\n  synthetic:\n    arrival: {rate_per_s: 3}\n", "workload.synthetic"},
 	} {
 		fe := fieldError(t, tc.doc, tc.field)
 		if fe.Line == 0 && strings.Contains(tc.doc, tc.field[strings.LastIndex(tc.field, ".")+1:]+":") {
