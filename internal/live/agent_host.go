@@ -92,7 +92,6 @@ func (h *AgentHost) send(envs []sm.Envelope) {
 		ch := h.out[e.To]
 		if ch == nil {
 			ch = make(chan sm.Message, streamQueue)
-			h.out[e.To] = ch
 			switch e.Msg.(type) {
 			case *sm.MutationBatch:
 				go h.ingest(e.To, ch)
@@ -102,6 +101,7 @@ func (h *AgentHost) send(envs []sm.Envelope) {
 				h.log.Error("agent sent a message no stream carries", "to", e.To, "type", fmt.Sprintf("%T", e.Msg))
 				continue
 			}
+			h.out[e.To] = ch
 		}
 		select {
 		case ch <- e.Msg:
@@ -179,7 +179,11 @@ func (h *AgentHost) ingestOnce(ctx context.Context, node sm.NodeID, ch chan sm.M
 		case err := <-recvErr:
 			return err
 		case m := <-ch:
-			if err := stream.Send(&cairnv1.IngestRequest{Batch: batchToWire(m.(*sm.MutationBatch))}); err != nil {
+			b, ok := m.(*sm.MutationBatch)
+			if !ok {
+				return fmt.Errorf("live: %T queued for an ingest stream", m)
+			}
+			if err := stream.Send(&cairnv1.IngestRequest{Batch: batchToWire(b)}); err != nil {
 				return err
 			}
 		}
@@ -214,7 +218,11 @@ func (h *AgentHost) reportLoadOnce(ctx context.Context, node sm.NodeID, ch chan 
 		case <-ctx.Done():
 			return ctx.Err()
 		case m := <-ch:
-			if err := stream.Send(&cairnv1.ReportLoadRequest{Sample: loadToWire(m.(*sm.LoadSample), h.clock)}); err != nil {
+			l, ok := m.(*sm.LoadSample)
+			if !ok {
+				return fmt.Errorf("live: %T queued for a load stream", m)
+			}
+			if err := stream.Send(&cairnv1.ReportLoadRequest{Sample: loadToWire(l, h.clock)}); err != nil {
 				_, cerr := stream.CloseAndRecv() // the real error, rather than io.EOF
 				return errors.Join(err, cerr)
 			}

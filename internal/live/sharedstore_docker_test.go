@@ -93,3 +93,34 @@ func TestDockerSharedStoreAppliesStreamsInOrder(t *testing.T) {
 		t.Fatalf("matches %v, want worker 1: 1, worker 2: 2", got)
 	}
 }
+
+// A block written by an earlier run of a worker does not extend the match
+// of its current run.
+func TestDockerSharedStoreMatchesOnlyTheSameIncarnation(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ks := keys.DeriveChain(testNS.ID(), bs, tokens(0, 3*bs))
+	for _, w := range []struct {
+		epoch uint32
+		ms    []sm.Mutation
+	}{{2, []sm.Mutation{put(ks[1], 1, 1), put(ks[2], 2, 2)}}, {3, []sm.Mutation{put(ks[0], 0, 1)}}} {
+		b := &sm.MutationBatch{Stream: sm.StreamID{Worker: 5, WorkerEpoch: w.epoch, MapEpoch: 1}, FirstSeq: 1, Mutations: w.ms}
+		if _, err := s.apply(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Key 0 is held by run 3, keys 1 and 2 were overwritten by nothing:
+	// they still name run 2, so worker 5 matches one block.
+	req := &cairnv1.LongestPrefixRequest{NamespaceId: uint64(testNS.ID()), MapEpoch: 1}
+	for _, k := range ks {
+		req.Keys = append(req.Keys, k[:])
+	}
+	resp, err := s.LongestPrefix(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Matches) != 1 || resp.Matches[0].Matched != 1 || resp.Matches[0].WorkerEpoch != 3 {
+		t.Fatalf("matches %+v, want worker 5 matching 1 block of run 3", resp.Matches)
+	}
+}

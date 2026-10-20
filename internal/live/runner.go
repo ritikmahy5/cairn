@@ -3,6 +3,7 @@ package live
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -128,6 +129,7 @@ type liveRun struct {
 	inflight    atomic.Int64
 	routeErrors atomic.Int64
 	retries     atomic.Uint64
+	unfinished  int64 // requests in flight when dispatching stopped
 }
 
 type finishedReq struct {
@@ -169,7 +171,10 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 		return nil, err
 	}
 	r.src = src
-	r.buildWorkers()
+	if err := r.buildWorkers(); err != nil {
+		r.pool.Close()
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -235,11 +240,17 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (r *liveRun) buildWorkers() {
+func (r *liveRun) buildWorkers() error {
 	c := r.cfg
-	cost, _ := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.TDecodeMs)
+	cost, err := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.TDecodeMs)
+	if err != nil {
+		return err
+	}
 	// Each run is a new incarnation of every worker, so entries an earlier
 	// run left in the replicas are dead to this one.
+	// Seconds are fine-grained enough: a run against the same replicas
+	// cannot start in the same second the previous one did, since every
+	// run lasts its whole duration.
 	incarnation := uint32(time.Now().Unix())
 	m := r.smap.Map
 	if !r.feed {
@@ -257,6 +268,7 @@ func (r *liveRun) buildWorkers() {
 		}, lw.worker.NextTick, func([]sm.Envelope) {}, 4096)
 		r.workers = append(r.workers, lw)
 	}
+	return nil
 }
 
 func (r *liveRun) rel(t sm.Time) int64 { return int64(t - r.start) }
@@ -293,8 +305,9 @@ func (r *liveRun) workerOutput(lw *liveWorker, out sim.Output) {
 		done = append(done, finishedReq{id: fin.Request.ID, done: sm.Time(r.rel(fin.Done))})
 	}
 	r.mu.Unlock()
+	// The dispatcher counts these off as it reads them, so it never sees
+	// nothing in flight while a completion (and its follow-up) is unread.
 	for _, d := range done {
-		r.inflight.Add(-1)
 		select {
 		case r.done <- d:
 		case <-r.ctx.Done():
@@ -325,6 +338,17 @@ func (r *liveRun) run(ctx context.Context) (*RunOutput, error) {
 	dispatched := make(chan error, 1)
 	go func() { dispatched <- r.dispatch(ctx) }()
 	err := <-dispatched
+	// Requests still being routed, admitted or served did not complete
+	// within the run, and neither did the conversation of one that
+	// finished without the dispatcher reading it: its next turn was never
+	// sent.
+	r.unfinished = r.inflight.Load()
+	// Let events already queued reach the agents before they stop, so the
+	// final audit compares settled state.
+	for _, lw := range r.workers {
+		_, _ = Query(ctx, lw.loop, func() struct{} { return struct{}{} })
+		_, _ = Query(ctx, lw.host.Loop(), func() struct{} { return struct{}{} })
+	}
 	close(stopScraping) // takes the final scrape before the run stops
 	<-scrapeDone
 	cancel()
@@ -397,6 +421,7 @@ func (r *liveRun) dispatch(ctx context.Context) error {
 		var fire <-chan time.Time
 		var timer *time.Timer
 		if due != nil {
+			drain = nil // the drain period starts only once nothing is due
 			timer = time.NewTimer(max(0, r.clock.Until(r.start.Add(time.Duration(due.Arrival)))))
 			fire = timer.C
 		} else {
@@ -413,6 +438,7 @@ func (r *liveRun) dispatch(ctx context.Context) error {
 		case <-drain:
 			return nil
 		case d := <-r.done:
+			r.inflight.Add(-1)
 			if followUps {
 				if f, ok := fu.FollowUp(d.id, d.done); ok {
 					heap.Push(&queue, f)
@@ -520,7 +546,7 @@ func (r *liveRun) route(ctx context.Context, router sm.NodeID, req *sim.Request)
 }
 
 func (r *liveRun) output() *RunOutput {
-	out := &RunOutput{Requests: r.finished, Unfinished: len(r.pending), RouteErrors: int(r.routeErrors.Load()),
+	out := &RunOutput{Requests: r.finished, Unfinished: int(r.unfinished), RouteErrors: int(r.routeErrors.Load()),
 		Rejected: r.rejected, MapEpoch: r.smap.Map.Epoch(), StartUnixNs: int64(r.start)}
 	for _, n := range r.routers {
 		out.Routers = append(out.Routers, string(n))
@@ -554,7 +580,7 @@ func (r *liveRun) audit() []results.Invariant {
 			accounting = append(accounting, err.Error())
 		}
 	}
-	if n := len(r.pending); n > 0 {
+	if n := r.unfinished; n > 0 {
 		accounting = append(accounting, fmt.Sprintf("%d requests still in flight when the drain period ended", n))
 	}
 	if n := r.routeErrors.Load(); n > 0 {
@@ -590,7 +616,10 @@ func (r *liveRun) audit() []results.Invariant {
 // logged and skipped; a scrape that cannot be stored ends the run.
 func scrapeLoop(ctx context.Context, rc RunConfig, stop <-chan struct{}) error {
 	if rc.Scrape == nil {
-		<-stop
+		select {
+		case <-stop:
+		case <-ctx.Done():
+		}
 		return nil
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -659,12 +688,19 @@ func indexFor(ctx context.Context, rc RunConfig, pool *Pool) (membership.ShardMa
 		}
 		return membership.ShardMap{Map: StoreMap()}, rc.Store.Clients(), nil
 	}
-	smap, _, err := FollowShardMap(ctx, rc.Members, rc.Wait, func(s membership.ShardMap) {
+	smap, following, err := FollowShardMap(ctx, rc.Members, rc.Wait, func(s membership.ShardMap) {
 		rc.Log.Warn("a newer shard map was published during the run; agents keep the epoch they started with", "new_epoch", s.Map.Epoch())
 	})
 	if err != nil {
 		return membership.ShardMap{}, nil, err
 	}
+	go func() {
+		// The agents keep the map they started with, so the run can go on,
+		// but an unreadable record must be seen.
+		if err := <-following; err != nil && !errors.Is(err, context.Canceled) {
+			rc.Log.Error("following the shard map failed", "err", err)
+		}
+	}()
 	if err := matchesConfig(smap, rc.Config); err != nil {
 		return membership.ShardMap{}, nil, err
 	}

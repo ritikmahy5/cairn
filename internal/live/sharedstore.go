@@ -90,15 +90,16 @@ func (s *SharedStore) LongestPrefix(ctx context.Context, in *cairnv1.LongestPref
 	ms := map[string]*match{}
 	for i, cmd := range cmds {
 		for w, v := range cmd.Val() {
+			e, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("shared store: worker %s holds key %d with incarnation %q", w, i, v)
+			}
 			m := ms[w]
 			switch {
 			case i == 0:
-				e, err := strconv.ParseUint(v, 10, 32)
-				if err != nil {
-					return nil, fmt.Errorf("shared store: worker %s holds key 0 with incarnation %q", w, v)
-				}
 				ms[w] = &match{epoch: uint32(e), matched: 1}
-			case m != nil && m.matched == uint32(i):
+			case m != nil && m.matched == uint32(i) && m.epoch == uint32(e):
+				// Only blocks of the same run of the worker extend its match.
 				m.matched++
 			}
 		}
