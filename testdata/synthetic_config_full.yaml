@@ -27,6 +27,7 @@ index:
   replay_buffer_batches: 512
   anti_entropy_interval_s: 10
   retransmit_ms: 25
+  reshard_grace_s: 12
   reorder_window: 16
   replay_retry_ms: 5
   tombstone_grace_s: 2

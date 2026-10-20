@@ -51,6 +51,8 @@ type RunOutput struct {
 	Hedges uint64
 	// Faults counts what injected faults did.
 	Faults FaultStats
+	// MapSwitches counts routers' moves to a new shard map.
+	MapSwitches uint64
 	// FrozenDecisions were made by load alone while routers had heard no
 	// membership heartbeat for longer than their maximum freeze.
 	FrozenDecisions uint64
@@ -144,8 +146,13 @@ type runner struct {
 	workerCfgs []sim.WorkerConfig
 	agentCfgs  []agent.Config
 	faults     *injector
-	replicas   [][]*index.Replica // [shard][replica]
-	routers    []*route.Router
+	replicas   [][]*index.Replica // [shard][replica] under the newest shard map
+	// hosts are the index nodes; each serves one replica per shard-map
+	// epoch it has not dropped.
+	hosts     map[sm.NodeID]*index.Host
+	routerIDs []sm.NodeID
+	mapNow    *shardmap.Map // the newest shard map
+	routers   []*route.Router
 	// cells are the groups of workers and the routers serving them: one
 	// group of everything, except under the cells baseline.
 	cells   []cell
@@ -217,6 +224,7 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	r.out.Faults = r.faults.Stats()
 	for _, rt := range r.routers {
 		r.out.FrozenDecisions += rt.Stats().FrozenDecisions
+		r.out.MapSwitches += rt.Stats().MapSwitches
 	}
 	r.out.ReplicaLookups = map[sm.NodeID]uint64{}
 	for s, reps := range r.replicas {
@@ -341,16 +349,12 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 			deadline: func() (sm.Time, bool) { return r.agents[i].NextTick() },
 		})
 	}
+	r.hosts, r.routerIDs, r.mapNow = map[sm.NodeID]*index.Host{}, routerIDs, shards
 	for s, reps := range r.replicas {
-		for i := range reps {
-			name := replicaNode(s, i)
-			r.addNode(&node{id: name,
-				handle: func(now sm.Time, from sm.NodeID, m sm.Message) {
-					r.send(name, r.replicas[s][i].Handle(now, from, m))
-				},
-				tick:     func(now sm.Time) { r.send(name, r.replicas[s][i].Tick(now)) },
-				deadline: func() (sm.Time, bool) { return r.replicas[s][i].NextTick() },
-			})
+		for i, rep := range reps {
+			if err := r.addHost(replicaNode(s, i), rep); err != nil {
+				return err
+			}
 		}
 	}
 	for ri, name := range routerIDs {
@@ -390,6 +394,22 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 }
 
 func (r *runner) addNode(n *node) { r.nodes[n.id] = n }
+
+// addHost makes name an index node serving rep, or adds rep's epoch to the
+// node if it exists.
+func (r *runner) addHost(name sm.NodeID, rep *index.Replica) error {
+	if h := r.hosts[name]; h != nil {
+		return h.Adopt(rep)
+	}
+	h := index.NewHost(rep)
+	r.hosts[name] = h
+	r.addNode(&node{id: name,
+		handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(name, r.hosts[name].Handle(now, from, m)) },
+		tick:     func(now sm.Time) { r.send(name, r.hosts[name].Tick(now)) },
+		deadline: func() (sm.Time, bool) { return r.hosts[name].NextTick() },
+	})
+	return nil
+}
 
 // send delivers state-machine messages over the network and keeps the
 // sender's wake-up current.
@@ -541,11 +561,9 @@ func (r *runner) quiescent() bool {
 			return false
 		}
 	}
-	for _, shard := range r.replicas {
-		for _, rep := range shard {
-			if !rep.Quiescent() {
-				return false
-			}
+	for _, h := range r.hosts {
+		if !h.Quiescent() {
+			return false
 		}
 	}
 	for _, rt := range r.routers {
@@ -846,6 +864,30 @@ func (r *runner) audit() []results.Invariant {
 		}
 	}
 	add("digest-upkeep", digests)
+
+	// Key ownership (fencing at key level): every live key a replica of the
+	// newest map holds belongs to that replica's shard, by the segment head
+	// the agents know for it.
+	if len(r.replicas) > 0 {
+		heads := map[keys.BlockKey]keys.BlockKey{}
+		for _, a := range r.agents {
+			maps.Copy(heads, a.Heads())
+		}
+		var owned error
+		for s, reps := range r.replicas {
+			for _, rep := range reps {
+				for _, w := range setup.Workers(r.cfg) {
+					for k := range rep.LiveKeys(w) {
+						if h, known := heads[k]; known && r.mapNow.Owner(h).ID != uint32(s) && owned == nil {
+							owned = fmt.Errorf("shard %d (map epoch %d) holds key %s, which shard %d owns",
+								s, r.mapNow.Epoch(), k, r.mapNow.Owner(h).ID)
+						}
+					}
+				}
+			}
+		}
+		add("key-ownership", owned)
+	}
 	return inv
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/detrand"
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/setup"
+	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sim"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -24,7 +25,7 @@ const clientRetry = 100 * time.Millisecond
 type FaultStats struct {
 	MessagesDropped, MessagesDelayed, EngineEventsLost uint64
 	WorkerRestarts, AgentRestarts, ReplicaRestarts     int
-	CacheClears                                        int
+	CacheClears, Reshards                              int
 }
 
 // injector applies a run's configured faults. A nil injector injects
@@ -60,9 +61,6 @@ func newInjector(r *runner, streams *detrand.Streams) (*injector, error) {
 	}
 	in := &injector{r: r, rng: streams.Stream(detrand.StreamFaults), lossy: map[int]float64{}, down: map[int]bool{}, cold: map[int]bool{}}
 	for i, f := range r.cfg.Faults {
-		if f.Kind == "reshard" {
-			return nil, fmt.Errorf("des: faults[%d]: re-sharding is not implemented in this build", i)
-		}
 		if f.Kind == "replica_restart" && in.replicaIndex(f.Node) == nil {
 			return nil, fmt.Errorf("des: faults[%d]: no index replica named %q in this run", i, f.Node)
 		}
@@ -146,6 +144,8 @@ func (in *injector) schedule() {
 		case "replica_restart":
 			r.sched.At(at, label, func(sm.Time) { r.nodes[sm.NodeID(f.Node)].dead = true })
 			r.sched.At(until, label+" restarts", func(sm.Time) { in.restartReplica(f.Node) })
+		case "reshard":
+			r.sched.At(at, label, func(now sm.Time) { in.reshard(now, f) })
 		case "registry_down":
 			r.sched.At(at, label, func(sm.Time) { r.nodes[registryNode].dead = true })
 			r.sched.At(until, label+" heals", func(now sm.Time) {
@@ -310,10 +310,70 @@ func (in *injector) restartReplica(node string) {
 	r := in.r
 	at := in.replicaIndex(node)
 	in.stats.ReplicaRestarts++
-	r.replicas[at[0]][at[1]] = index.NewReplica(setup.Replica(r.cfg, uint32(at[0]), 1))
+	rep := index.NewReplica(setup.Replica(r.cfg, uint32(at[0]), r.mapNow.Epoch()))
+	r.replicas[at[0]][at[1]] = rep
+	r.hosts[sm.NodeID(node)] = index.NewHost(rep) // a restart loses every epoch it served
 	n := r.nodes[sm.NodeID(node)]
 	n.dead = false
 	r.wake(n)
+}
+
+// reshard publishes a shard map of f.Shards shards. Every index node of it
+// gets an empty, cold replica for the new epoch (nodes for new shards are
+// created), agents follow the new map at once and routers f.DelayMs later;
+// after index.reshard_grace_s the old epoch is dropped everywhere.
+func (in *injector) reshard(now sm.Time, f config.Fault) {
+	r := in.r
+	c := r.cfg
+	old := r.mapNow
+	m, err := shardmap.Uniform(old.Epoch()+1, f.Shards, c.Index.Replicas, c.Index.VnodesPerNode, replicaNode)
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	in.stats.Reshards++
+	grid := make([][]*index.Replica, f.Shards)
+	for s := range f.Shards {
+		for i := range c.Index.Replicas {
+			rc := setup.Replica(c, uint32(s), m.Epoch())
+			// Warm no earlier than one digest period from now, when every
+			// agent has offered the new owners its keys.
+			rc.Cold, rc.WarmFrom, rc.Notify = true, now.Add(setup.S(c.Index.AntiEntropyIntervalS)), r.routerIDs
+			rep := index.NewReplica(rc)
+			grid[s] = append(grid[s], rep)
+			if err := r.addHost(replicaNode(s, i), rep); err != nil {
+				r.fail(err)
+				return
+			}
+			r.wake(r.nodes[replicaNode(s, i)])
+		}
+	}
+	r.replicas, r.mapNow = grid, m
+	for i := range r.agents {
+		if err := r.agents[i].Follow(m); err != nil {
+			r.fail(err)
+			return
+		}
+		r.agentCfgs[i].Map = m // a restarted agent follows only the new map
+		r.wake(r.nodes[agentNode(i+1)])
+	}
+	r.sched.After(setup.Ms(f.DelayMs), "routers learn the new map", func(sm.Time) {
+		for i, rt := range r.routers {
+			if err := rt.Prepare(m); err != nil {
+				r.fail(err)
+				return
+			}
+			r.wake(r.nodes[routerNode(i+1)])
+		}
+	})
+	r.sched.After(setup.S(c.Index.ReshardGraceS), "old map dropped", func(sm.Time) {
+		for _, h := range r.hosts {
+			h.Drop(old.Epoch())
+		}
+		for i := range r.agents {
+			r.agents[i].Retire(old.Epoch())
+		}
+	})
 }
 
 // Stats returns what the faults did.
