@@ -55,6 +55,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	announceTTL := fs.Duration("announce-ttl", 3*time.Second, "lease time-to-live of this replica's announcement (whole seconds)")
 	mapWait := fs.Duration("map-wait", time.Minute, "how long to wait for a shard map to be published")
 	metrics := fs.String("metrics", ":9100", "Prometheus metrics listen address (empty: no metrics)")
+	metricsAdvertise := fs.String("metrics-advertise", "", "address others scrape metrics at (default: the advertised host with the metrics port)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -64,7 +65,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
-	if err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *metrics, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
+	if err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *metrics, *metricsAdvertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
 		log.Error("cairn-index failed", "err", err)
 		return 1
 	}
@@ -72,7 +73,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, metrics string, endpoints []string,
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, metrics, metricsAdvertise string, endpoints []string,
 	prefix string, announceTTL, mapWait time.Duration) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -132,8 +133,11 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 		if err != nil {
 			return err
 		}
-		if ann.MetricsAddr, err = live.MetricsAddr(ann.Addr, mlis.Addr().String()); err != nil {
-			return err
+		ann.MetricsAddr = metricsAdvertise
+		if ann.MetricsAddr == "" {
+			if ann.MetricsAddr, err = live.MetricsAddr(ann.Addr, mlis.Addr().String()); err != nil {
+				return err
+			}
 		}
 		go func() {
 			if err := obs.Serve(ctx, mlis, reg); err != nil {
