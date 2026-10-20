@@ -131,12 +131,17 @@ func (r *Run) Dir() string { return r.dir }
 // Manifest returns the manifest as written so far.
 func (r *Run) Manifest() Manifest { return r.manifest }
 
-// WriteFile writes one file of the run directory.
+// WriteFile writes one file of the run directory; name may include
+// subdirectories, which are created.
 func (r *Run) WriteFile(name string, data []byte) error {
 	if name == "summary.json" {
 		return errors.New("results: summary.json is written only by Finish")
 	}
-	if err := os.WriteFile(filepath.Join(r.dir, name), data, 0o644); err != nil {
+	path := filepath.Join(r.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("results: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("results: %w", err)
 	}
 	return nil
