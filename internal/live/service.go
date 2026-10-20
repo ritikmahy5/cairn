@@ -91,3 +91,21 @@ func ServeAnnounced(ctx context.Context, srv *grpc.Server, lis net.Listener, m *
 		return err
 	}
 }
+
+// MetricsAddr returns the address others scrape metrics at: the host of
+// advertised (the component's gRPC address) with the port of listen (its
+// metrics listen address), unless listen names a host itself.
+func MetricsAddr(advertised, listen string) (string, error) {
+	lhost, lport, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("live: metrics listen address %q: %w", listen, err)
+	}
+	if lhost != "" && lhost != "0.0.0.0" && lhost != "::" {
+		return listen, nil
+	}
+	host, _, err := net.SplitHostPort(advertised)
+	if err != nil {
+		return "", fmt.Errorf("live: advertised address %q: %w", advertised, err)
+	}
+	return net.JoinHostPort(host, lport), nil
+}
