@@ -84,6 +84,17 @@ func TestTamperedRunDirectoriesFail(t *testing.T) {
 			data, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
 			_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(strings.Replace(string(data), `"seed": 3`, `"seed": 4`, 1)), 0o644)
 		},
+		"edited time series": func(dir string) {
+			run := &Run{dir: dir}
+			_ = os.Remove(filepath.Join(dir, "timeseries.jsonl.gz"))
+			ts, _ := run.CreateRecords("timeseries.jsonl.gz")
+			_ = ts.WriteValue(TimeBucket{Second: 0, Requests: 99})
+			_ = ts.Close()
+		},
+		"summary policy differs": func(dir string) {
+			data, _ := os.ReadFile(filepath.Join(dir, "summary.json"))
+			_ = os.WriteFile(filepath.Join(dir, "summary.json"), []byte(strings.Replace(string(data), `"policy": "cairn"`, `"policy": "oracle"`, 1)), 0o644)
+		},
 		"unknown manifest field": func(dir string) {
 			data, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
 			_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(strings.Replace(string(data), "{", `{"extra": 1,`, 1)), 0o644)

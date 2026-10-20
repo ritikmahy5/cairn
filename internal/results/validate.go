@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/keys"
 )
 
 var (
@@ -30,6 +31,10 @@ func ValidateDir(dir string) error {
 	dir = filepath.Clean(dir) // "run/" and "run" name the same directory
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+
+	if filepath.Base(filepath.Dir(dir)) == "microbench" {
+		return validateMicrobench(dir)
+	}
 
 	for _, name := range []string{"manifest.json", "config.resolved.yaml", "requests.jsonl.gz", "timeseries.jsonl.gz", "invariants.json", "summary.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
@@ -89,27 +94,46 @@ func ValidateDir(dir string) error {
 		fail("manifest: cost_model_provenance %q differs from the configuration's %q", m.CostModelProvenance, cfg.Fleet.CostModel.Provenance)
 	}
 
-	recomputed := NewSummarizer(int(cfg.Namespace.BlockSize), cfg.Warmup(), cfg.Duration())
+	bs := int(cfg.Namespace.BlockSize)
+	recomputed := NewSummarizer(bs, cfg.Warmup(), cfg.Duration())
+	seen := map[uint64]bool{}
 	if err := eachLine(filepath.Join(dir, "requests.jsonl.gz"), func(line []byte, n int) error {
 		var r RequestRecord
 		if err := unmarshalStrict(line, &r); err != nil {
 			return fmt.Errorf("requests.jsonl.gz line %d: %w", n, err)
 		}
-		if r.DecideNs < r.ArriveNs || r.StartNs < r.DecideNs || r.FirstTokenNs < r.StartNs || r.DoneNs < r.FirstTokenNs {
+		reusable := keys.ReusableBlocks(r.InputTokens, bs)
+		switch {
+		case r.DecideNs < r.ArriveNs || r.StartNs < r.DecideNs || r.FirstTokenNs < r.StartNs || r.DoneNs < r.FirstTokenNs:
 			return fmt.Errorf("requests.jsonl.gz line %d: request %d times out of order", n, r.Req)
+		case seen[r.Req]:
+			return fmt.Errorf("requests.jsonl.gz line %d: request %d appears twice", n, r.Req)
+		case r.FullBlocks != r.InputTokens/bs || r.TrueBlocks < 0 || r.ClaimedBlocks < 0 ||
+			r.TrueBlocks > reusable || r.ClaimedBlocks > reusable || r.OracleBlocks > reusable:
+			return fmt.Errorf("requests.jsonl.gz line %d: request %d block counts impossible for %d input tokens", n, r.Req, r.InputTokens)
+		case r.Worker < 1 || int(r.Worker) > cfg.Fleet.Workers:
+			return fmt.Errorf("requests.jsonl.gz line %d: worker %d outside the fleet of %d", n, r.Worker, cfg.Fleet.Workers)
+		case r.Policy != cfg.Router.Policy:
+			return fmt.Errorf("requests.jsonl.gz line %d: policy %q, configuration says %q", n, r.Policy, cfg.Router.Policy)
 		}
+		seen[r.Req] = true
 		return recomputed.Write(r)
 	}); err != nil {
 		fail("%v", err)
 	}
+	var series []TimeBucket
 	if err := eachLine(filepath.Join(dir, "timeseries.jsonl.gz"), func(line []byte, n int) error {
 		var b TimeBucket
 		if err := unmarshalStrict(line, &b); err != nil {
 			return fmt.Errorf("timeseries.jsonl.gz line %d: %w", n, err)
 		}
+		series = append(series, b)
 		return nil
 	}); err != nil {
 		fail("%v", err)
+	}
+	if a, b := mustJSON(series), mustJSON(recomputed.TimeSeries()); !bytes.Equal(a, b) {
+		fail("timeseries.jsonl.gz does not match the time series recomputed from requests.jsonl.gz")
 	}
 	var invariants []Invariant
 	if err := decodeStrict(filepath.Join(dir, "invariants.json"), &invariants); err != nil {
@@ -125,6 +149,9 @@ func ValidateDir(dir string) error {
 		unit = "wall"
 	}
 	want := recomputed.Summary(unit)
+	if p, _ := stored.Extra["policy"].(string); p != cfg.Router.Policy {
+		fail("summary.json: extra.policy %q, configuration says %q", p, cfg.Router.Policy)
+	}
 	want.Extra, stored.Extra = nil, nil
 	a, _ := json.Marshal(stored)
 	b, _ := json.Marshal(want)
@@ -179,4 +206,50 @@ func eachLine(path string, f func(line []byte, n int) error) error {
 		return fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	return gz.Close()
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only plain data is marshalled here
+	}
+	return b
+}
+
+// validateMicrobench checks the microbenchmark variant of a run directory:
+// manifest, parameters, raw output and a summary with benchmark results.
+func validateMicrobench(dir string) error {
+	var errs []error
+	for _, name := range []string{"manifest.json", "config.resolved.yaml", "bench.txt", "summary.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			errs = append(errs, fmt.Errorf("missing %s", name))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	var m Manifest
+	if err := decodeStrict(filepath.Join(dir, "manifest.json"), &m); err != nil {
+		return err
+	}
+	if m.SchemaVersion != SchemaVersion || m.RunID != filepath.Base(dir) || m.Experiment != "microbench" ||
+		!commitPattern.MatchString(m.GitCommit) || runIDPattern.FindStringSubmatch(m.RunID) == nil {
+		errs = append(errs, fmt.Errorf("manifest: schema, run id, experiment or commit inconsistent with the directory"))
+	}
+	var sum struct {
+		Benchmarks []json.RawMessage `json:"benchmarks"`
+		Memory     []json.RawMessage `json:"memory"`
+		Params     json.RawMessage   `json:"params"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &sum)
+	}
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("summary.json: %w", err))
+	case len(sum.Benchmarks) == 0:
+		errs = append(errs, errors.New("summary.json has no benchmark results"))
+	}
+	return errors.Join(errs...)
 }

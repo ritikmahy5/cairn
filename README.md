@@ -51,7 +51,7 @@ configuration, per-request records and a summary computed from them.
 ```sh
 make build
 bin/cairn-sim run bench/configs/smoke/smoke.yaml   # six routing policies, 256 workers
-bin/cairn-sim check results/smoke/*/                 # validate the run directories
+bin/cairn-sim check results/smoke/2*/                # validate the run directories
 make venv                                            # pinned plotting dependencies
 .venv/bin/python analysis/plot.py smoke              # results/smoke/figures/
 ```

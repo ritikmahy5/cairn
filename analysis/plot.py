@@ -3,12 +3,13 @@
 
 Reads results/<experiment>/<run-id>/ (manifest.json, invariants.json,
 summary.json) and writes results/<experiment>/figures/. A figure uses only
-complete runs built from a clean source tree whose invariants all passed;
-every other run is listed as excluded. Each figure has a sidecar JSON file
-naming the runs it was drawn from.
+complete runs that pass `cairn-sim check` (which recomputes each summary
+from the raw records), were built from a clean source tree and whose
+invariants all passed; every other run is listed as excluded. Each figure
+has a sidecar JSON file naming the runs it was drawn from.
 
 Usage:
-    python analysis/plot.py <experiment> [--results DIR] [--include-dirty]
+    python analysis/plot.py <experiment> [--results DIR] [--cairn-sim BIN] [--include-dirty]
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,11 +29,15 @@ import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cairn", "oracle"]
 
 
-def load_runs(experiment_dir: Path, include_dirty: bool):
+def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str):
     runs, excluded = [], []
     for d in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name != "figures"):
         if not (d / "summary.json").exists():
             excluded.append({"run_id": d.name, "reason": "incomplete: no summary.json"})
+            continue
+        check = subprocess.run([cairn_sim, "check", str(d)], capture_output=True, text=True)
+        if check.returncode != 0:
+            excluded.append({"run_id": d.name, "reason": "fails cairn-sim check: " + check.stderr.strip()})
             continue
         manifest = json.loads((d / "manifest.json").read_text())
         invariants = json.loads((d / "invariants.json").read_text())
@@ -114,6 +120,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("experiment")
     parser.add_argument("--results", default="results", help="directory holding <experiment>/<run-id>/")
+    parser.add_argument("--cairn-sim", default="bin/cairn-sim", help="the cairn-sim binary used to validate runs")
     parser.add_argument("--include-dirty", action="store_true",
                         help="also plot runs built from a modified tree (the figure is marked not citable)")
     args = parser.parse_args()
@@ -122,7 +129,10 @@ def main() -> int:
     if not experiment_dir.is_dir():
         print(f"plot: no results for {args.experiment!r} under {args.results}", file=sys.stderr)
         return 1
-    runs, excluded = load_runs(experiment_dir, args.include_dirty)
+    if not Path(args.cairn_sim).is_file():
+        print(f"plot: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
+        return 1
+    runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim)
     for e in excluded:
         print(f"plot: excluded {e['run_id']}: {e['reason']}", file=sys.stderr)
     if not runs:
