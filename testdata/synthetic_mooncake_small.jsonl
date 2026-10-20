@@ -1,0 +1,4 @@
+{"timestamp": 0, "input_length": 1100, "output_length": 10, "hash_ids": [1, 2, 3]}
+{"timestamp": 5, "input_length": 1100, "output_length": 20, "hash_ids": [1, 2, 3]}
+{"timestamp": 7, "input_length": 600, "output_length": 5, "hash_ids": [1, 4]}
+{"timestamp": 9, "input_length": 300, "output_length": 0, "hash_ids": [5]}
