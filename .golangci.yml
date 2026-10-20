@@ -1,0 +1,23 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - errorlint   # errors compared with errors.Is/As and wrapped with %w
+    - misspell
+    - nolintlint  # every //nolint names a linter and says why
+    - revive      # exported identifiers are documented
+    - unconvert
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/ritikmahy5/cairn

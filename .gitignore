@@ -1,0 +1,24 @@
+# Build output and locally installed tool binaries
+/bin/
+/.tools/
+
+# Experiment output: only small reference runs are committed
+/results/*
+!/results/reference/
+
+# Downloaded traces (fetched with a checksum, never committed)
+/traces/
+
+# Raw event captures belong in testdata/ only
+*.msgpack
+!/testdata/**/*.msgpack
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Go test and profiling artefacts
+*.test
+*.out
+*.prof
