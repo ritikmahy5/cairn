@@ -64,7 +64,7 @@ simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
 	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout 120m ./...
 
 .PHONY: lint
-lint: fmt-check vet golangci-lint tidy-check buf-lint buf-breaking generate-check ## Formatting, vet, linters, proto checks, generated code
+lint: fmt-check vet golangci-lint tidy-check buf-lint buf-breaking generate-check compose-check ## Formatting, vet, linters, proto checks, generated code
 
 .PHONY: fmt-check
 fmt-check:
@@ -135,10 +135,31 @@ fuzz: ## Run every fuzz target for FUZZTIME each
 vulncheck: $(GOVULNCHECK_STAMP) ## Report known vulnerabilities reachable from the code
 	$(GOVULNCHECK) ./...
 
-.PHONY: compose-up compose-down
-compose-up compose-down:
-	@if [ ! -d deploy/compose ]; then echo "$@: deploy/compose does not exist yet; there is no local cluster to start" >&2; exit 1; fi
-	docker compose -f deploy/compose/compose.yaml $(if $(filter compose-up,$@),up -d --build,down)
+# The image is built from the committed tree only (git archive HEAD), so it
+# always corresponds to exactly one commit; uncommitted changes are not in it.
+IMAGE_TAG := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+
+.PHONY: image
+image: ## Build the cairn container image from HEAD (cairn:<commit> and cairn:local)
+	@git diff --quiet HEAD -- || echo "image: warning: uncommitted changes are not in the image; it is built from HEAD" >&2
+	git archive --format=tar HEAD | docker build -f deploy/docker/Dockerfile \
+		--build-arg GIT_COMMIT=$$(git rev-parse HEAD) -t cairn:$(IMAGE_TAG) -t cairn:local -
+
+.PHONY: compose-up
+compose-up: image ## Start the local cluster (deploy/compose) and wait until it is healthy
+	docker compose -f deploy/compose/compose.yaml up -d
+	@for i in $$(seq 60); do \
+		if docker compose -f deploy/compose/compose.yaml run --rm ctl >/dev/null 2>&1; then \
+			docker compose -f deploy/compose/compose.yaml run --rm ctl; exit 0; fi; sleep 2; done; \
+	docker compose -f deploy/compose/compose.yaml run --rm ctl; exit 1
+
+.PHONY: compose-down
+compose-down: ## Stop the local cluster and delete its containers
+	docker compose -f deploy/compose/compose.yaml down
+
+.PHONY: compose-check
+compose-check:
+	$(PYTHON) scripts/compose_cluster.py --out deploy/compose --check
 
 .PHONY: tools
 tools: $(GOLANGCI_LINT_STAMP) $(GOVULNCHECK_STAMP) $(BUF_STAMP) $(PROTOC_GEN_STAMP) ## Install pinned development tools into .tools/bin

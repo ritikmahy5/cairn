@@ -1,0 +1,8 @@
+[
+  {
+    "name": "replica-0-1",
+    "listen": "0.0.0.0:7000",
+    "upstream": "replica-0-1:7000",
+    "enabled": true
+  }
+]
