@@ -128,7 +128,7 @@ func TestIntegrationRepublishingTheSameShardMapIsANoOp(t *testing.T) {
 	ctx := context.Background()
 	publish := func(addr string) (int, string) {
 		var out, errb bytes.Buffer
-		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", "../../testdata/synthetic_config_full.yaml",
+		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", "../../testdata/synthetic_config_full.yaml", "-point", "1",
 			"-addr", addr}, &out, &errb)
 		return code, out.String() + errb.String()
 	}

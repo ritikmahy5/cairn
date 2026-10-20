@@ -217,6 +217,7 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", "", "run configuration whose index section gives shards, replicas and virtual nodes (required)")
 	epoch := fs.Uint64("epoch", 1, "epoch of the new map; must exceed the published one")
 	addr := fs.String("addr", "replica-{shard}-{replica}:7000", "address of each replica, with {shard} and {replica} substituted")
+	point := fs.Int("point", 0, "for a configuration with a sweep, the point (1-based) whose shard layout to publish")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *cfgPath == "" {
 		_, _ = fmt.Fprintln(stderr, "cairnctl shardmap publish: -config is required and no arguments are taken")
 		return 2
@@ -225,6 +226,10 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: invalid configuration: %v\n", *cfgPath, err)
 		return 1
+	}
+	if cfg, err = sweepPoint(cfg, *point); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
+		return 2
 	}
 	smap, err := shardMapFor(cfg, *epoch, *addr)
 	if err != nil {
@@ -277,4 +282,22 @@ func sameShardMap(a, b membership.ShardMap) bool {
 	x, err1 := membership.EncodeShardMap(a)
 	y, err2 := membership.EncodeShardMap(b)
 	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+// sweepPoint returns point n (1-based) of cfg's sweep. A configuration
+// with a sweep has no single shard layout, so n is required for one.
+func sweepPoint(cfg *config.Config, n int) (*config.Config, error) {
+	points, err := cfg.Expand()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case n == 0 && len(cfg.Sweep) == 0:
+		return cfg, nil
+	case n == 0:
+		return nil, fmt.Errorf("the configuration has a sweep of %d points; choose one with -point", len(points))
+	case n < 1 || n > len(points):
+		return nil, fmt.Errorf("-point %d, the configuration has %d points", n, len(points))
+	}
+	return &points[n-1], nil
 }

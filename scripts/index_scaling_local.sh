@@ -23,7 +23,7 @@ while read -r n shards replicas _ <&3; do
 	dir=$(mktemp -d)
 	cp "$cfg" "$dir/run.yaml"
 	python3 scripts/compose_cluster.py --out "$dir" --shards "$shards" --replicas "$replicas" --routers 0 \
-		--no-toxiproxy --config ./run.yaml
+		--no-toxiproxy --config ./run.yaml --point "$n"
 	compose=(docker compose -p cairn-scaling -f "$dir/compose.yaml")
 	echo "== point $n: $shards shards x $replicas replicas"
 	"${compose[@]}" up -d --quiet-pull </dev/null >/dev/null 2>&1
