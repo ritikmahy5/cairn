@@ -69,3 +69,34 @@ message Ack {
 message WrongEpoch {
   uint64 server_map_epoch = 1;
 }
+
+// DigestOffer summarizes the worker's resident keys owned by one shard as
+// 256 bucket digests: bucket b holds the sum, modulo 2^64, of a 64-bit hash
+// of (key, tier) over the keys whose last byte is b.
+message DigestOffer {
+  uint32 worker_id = 1;
+  uint32 worker_epoch = 2;
+  uint32 shard_id = 3;
+  uint64 map_epoch = 4;
+  // The agent's op version when the digest was taken.
+  uint64 op_version = 5;
+  // Highest sequence number sent on the stream by then; every mutation up
+  // to it is reflected in the digest.
+  uint64 high_seq = 6;
+  repeated fixed64 buckets = 7;
+}
+
+// Snapshot holds every resident key of the worker in the listed buckets
+// that the shard owns, as PUTs at op_version. The replica deletes, at that
+// version, the worker's keys in those buckets that the snapshot lacks.
+message Snapshot {
+  uint32 worker_id = 1;
+  uint32 worker_epoch = 2;
+  uint32 shard_id = 3;
+  uint64 map_epoch = 4;
+  uint64 op_version = 5;
+  // Echoes the request's high_seq.
+  uint64 high_seq = 6;
+  repeated uint32 buckets = 7;
+  repeated Mutation mutations = 8;
+}

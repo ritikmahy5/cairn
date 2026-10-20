@@ -21,9 +21,14 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// IngestRequest carries exactly one of its fields.
 type IngestRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Batch         *MutationBatch         `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Batch *MutationBatch         `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
+	// Anti-entropy: the agent's digests of the stream's keys, and a snapshot
+	// of the buckets the replica asked for.
+	Digest        *DigestOffer `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	Snapshot      *Snapshot    `protobuf:"bytes,3,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -65,11 +70,28 @@ func (x *IngestRequest) GetBatch() *MutationBatch {
 	return nil
 }
 
+func (x *IngestRequest) GetDigest() *DigestOffer {
+	if x != nil {
+		return x.Digest
+	}
+	return nil
+}
+
+func (x *IngestRequest) GetSnapshot() *Snapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
+// IngestResponse carries exactly one of its fields.
 type IngestResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ack           *Ack                   `protobuf:"bytes,1,opt,name=ack,proto3" json:"ack,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ack   *Ack                   `protobuf:"bytes,1,opt,name=ack,proto3" json:"ack,omitempty"`
+	// Asks the agent for a snapshot of the buckets whose digests differ.
+	SnapshotRequest *SnapshotRequest `protobuf:"bytes,2,opt,name=snapshot_request,json=snapshotRequest,proto3" json:"snapshot_request,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *IngestResponse) Reset() {
@@ -105,6 +127,13 @@ func (*IngestResponse) Descriptor() ([]byte, []int) {
 func (x *IngestResponse) GetAck() *Ack {
 	if x != nil {
 		return x.Ack
+	}
+	return nil
+}
+
+func (x *IngestResponse) GetSnapshotRequest() *SnapshotRequest {
+	if x != nil {
+		return x.SnapshotRequest
 	}
 	return nil
 }
@@ -309,11 +338,14 @@ var File_cairn_v1_index_proto protoreflect.FileDescriptor
 
 const file_cairn_v1_index_proto_rawDesc = "" +
 	"\n" +
-	"\x14cairn/v1/index.proto\x12\bcairn.v1\x1a\x17cairn/v1/mutation.proto\">\n" +
+	"\x14cairn/v1/index.proto\x12\bcairn.v1\x1a\x14cairn/v1/agent.proto\x1a\x17cairn/v1/mutation.proto\"\x9d\x01\n" +
 	"\rIngestRequest\x12-\n" +
-	"\x05batch\x18\x01 \x01(\v2\x17.cairn.v1.MutationBatchR\x05batch\"1\n" +
+	"\x05batch\x18\x01 \x01(\v2\x17.cairn.v1.MutationBatchR\x05batch\x12-\n" +
+	"\x06digest\x18\x02 \x01(\v2\x15.cairn.v1.DigestOfferR\x06digest\x12.\n" +
+	"\bsnapshot\x18\x03 \x01(\v2\x12.cairn.v1.SnapshotR\bsnapshot\"w\n" +
 	"\x0eIngestResponse\x12\x1f\n" +
-	"\x03ack\x18\x01 \x01(\v2\r.cairn.v1.AckR\x03ack\"\x8b\x01\n" +
+	"\x03ack\x18\x01 \x01(\v2\r.cairn.v1.AckR\x03ack\x12D\n" +
+	"\x10snapshot_request\x18\x02 \x01(\v2\x19.cairn.v1.SnapshotRequestR\x0fsnapshotRequest\"\x8b\x01\n" +
 	"\x14LongestPrefixRequest\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\x04R\vnamespaceId\x12\x12\n" +
 	"\x04keys\x18\x02 \x03(\fR\x04keys\x12\x1f\n" +
@@ -354,21 +386,27 @@ var file_cairn_v1_index_proto_goTypes = []any{
 	(*LongestPrefixResponse)(nil),             // 3: cairn.v1.LongestPrefixResponse
 	(*LongestPrefixResponse_WorkerMatch)(nil), // 4: cairn.v1.LongestPrefixResponse.WorkerMatch
 	(*MutationBatch)(nil),                     // 5: cairn.v1.MutationBatch
-	(*Ack)(nil),                               // 6: cairn.v1.Ack
+	(*DigestOffer)(nil),                       // 6: cairn.v1.DigestOffer
+	(*Snapshot)(nil),                          // 7: cairn.v1.Snapshot
+	(*Ack)(nil),                               // 8: cairn.v1.Ack
+	(*SnapshotRequest)(nil),                   // 9: cairn.v1.SnapshotRequest
 }
 var file_cairn_v1_index_proto_depIdxs = []int32{
 	5, // 0: cairn.v1.IngestRequest.batch:type_name -> cairn.v1.MutationBatch
-	6, // 1: cairn.v1.IngestResponse.ack:type_name -> cairn.v1.Ack
-	4, // 2: cairn.v1.LongestPrefixResponse.matches:type_name -> cairn.v1.LongestPrefixResponse.WorkerMatch
-	0, // 3: cairn.v1.IndexService.Ingest:input_type -> cairn.v1.IngestRequest
-	2, // 4: cairn.v1.IndexService.LongestPrefix:input_type -> cairn.v1.LongestPrefixRequest
-	1, // 5: cairn.v1.IndexService.Ingest:output_type -> cairn.v1.IngestResponse
-	3, // 6: cairn.v1.IndexService.LongestPrefix:output_type -> cairn.v1.LongestPrefixResponse
-	5, // [5:7] is the sub-list for method output_type
-	3, // [3:5] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	6, // 1: cairn.v1.IngestRequest.digest:type_name -> cairn.v1.DigestOffer
+	7, // 2: cairn.v1.IngestRequest.snapshot:type_name -> cairn.v1.Snapshot
+	8, // 3: cairn.v1.IngestResponse.ack:type_name -> cairn.v1.Ack
+	9, // 4: cairn.v1.IngestResponse.snapshot_request:type_name -> cairn.v1.SnapshotRequest
+	4, // 5: cairn.v1.LongestPrefixResponse.matches:type_name -> cairn.v1.LongestPrefixResponse.WorkerMatch
+	0, // 6: cairn.v1.IndexService.Ingest:input_type -> cairn.v1.IngestRequest
+	2, // 7: cairn.v1.IndexService.LongestPrefix:input_type -> cairn.v1.LongestPrefixRequest
+	1, // 8: cairn.v1.IndexService.Ingest:output_type -> cairn.v1.IngestResponse
+	3, // 9: cairn.v1.IndexService.LongestPrefix:output_type -> cairn.v1.LongestPrefixResponse
+	8, // [8:10] is the sub-list for method output_type
+	6, // [6:8] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_cairn_v1_index_proto_init() }
@@ -376,6 +414,7 @@ func file_cairn_v1_index_proto_init() {
 	if File_cairn_v1_index_proto != nil {
 		return
 	}
+	file_cairn_v1_agent_proto_init()
 	file_cairn_v1_mutation_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{

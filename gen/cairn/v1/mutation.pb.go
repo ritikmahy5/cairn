@@ -404,6 +404,208 @@ func (x *WrongEpoch) GetServerMapEpoch() uint64 {
 	return 0
 }
 
+// DigestOffer summarizes the worker's resident keys owned by one shard as
+// 256 bucket digests: bucket b holds the sum, modulo 2^64, of a 64-bit hash
+// of (key, tier) over the keys whose last byte is b.
+type DigestOffer struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkerId    uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	WorkerEpoch uint32                 `protobuf:"varint,2,opt,name=worker_epoch,json=workerEpoch,proto3" json:"worker_epoch,omitempty"`
+	ShardId     uint32                 `protobuf:"varint,3,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	MapEpoch    uint64                 `protobuf:"varint,4,opt,name=map_epoch,json=mapEpoch,proto3" json:"map_epoch,omitempty"`
+	// The agent's op version when the digest was taken.
+	OpVersion uint64 `protobuf:"varint,5,opt,name=op_version,json=opVersion,proto3" json:"op_version,omitempty"`
+	// Highest sequence number sent on the stream by then; every mutation up
+	// to it is reflected in the digest.
+	HighSeq       uint64   `protobuf:"varint,6,opt,name=high_seq,json=highSeq,proto3" json:"high_seq,omitempty"`
+	Buckets       []uint64 `protobuf:"fixed64,7,rep,packed,name=buckets,proto3" json:"buckets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DigestOffer) Reset() {
+	*x = DigestOffer{}
+	mi := &file_cairn_v1_mutation_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DigestOffer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DigestOffer) ProtoMessage() {}
+
+func (x *DigestOffer) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_mutation_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DigestOffer.ProtoReflect.Descriptor instead.
+func (*DigestOffer) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_mutation_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *DigestOffer) GetWorkerId() uint32 {
+	if x != nil {
+		return x.WorkerId
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetWorkerEpoch() uint32 {
+	if x != nil {
+		return x.WorkerEpoch
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetShardId() uint32 {
+	if x != nil {
+		return x.ShardId
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetMapEpoch() uint64 {
+	if x != nil {
+		return x.MapEpoch
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetOpVersion() uint64 {
+	if x != nil {
+		return x.OpVersion
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetHighSeq() uint64 {
+	if x != nil {
+		return x.HighSeq
+	}
+	return 0
+}
+
+func (x *DigestOffer) GetBuckets() []uint64 {
+	if x != nil {
+		return x.Buckets
+	}
+	return nil
+}
+
+// Snapshot holds every resident key of the worker in the listed buckets
+// that the shard owns, as PUTs at op_version. The replica deletes, at that
+// version, the worker's keys in those buckets that the snapshot lacks.
+type Snapshot struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	WorkerId    uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	WorkerEpoch uint32                 `protobuf:"varint,2,opt,name=worker_epoch,json=workerEpoch,proto3" json:"worker_epoch,omitempty"`
+	ShardId     uint32                 `protobuf:"varint,3,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	MapEpoch    uint64                 `protobuf:"varint,4,opt,name=map_epoch,json=mapEpoch,proto3" json:"map_epoch,omitempty"`
+	OpVersion   uint64                 `protobuf:"varint,5,opt,name=op_version,json=opVersion,proto3" json:"op_version,omitempty"`
+	// Echoes the request's high_seq.
+	HighSeq       uint64      `protobuf:"varint,6,opt,name=high_seq,json=highSeq,proto3" json:"high_seq,omitempty"`
+	Buckets       []uint32    `protobuf:"varint,7,rep,packed,name=buckets,proto3" json:"buckets,omitempty"`
+	Mutations     []*Mutation `protobuf:"bytes,8,rep,name=mutations,proto3" json:"mutations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Snapshot) Reset() {
+	*x = Snapshot{}
+	mi := &file_cairn_v1_mutation_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Snapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Snapshot) ProtoMessage() {}
+
+func (x *Snapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_mutation_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
+func (*Snapshot) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_mutation_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Snapshot) GetWorkerId() uint32 {
+	if x != nil {
+		return x.WorkerId
+	}
+	return 0
+}
+
+func (x *Snapshot) GetWorkerEpoch() uint32 {
+	if x != nil {
+		return x.WorkerEpoch
+	}
+	return 0
+}
+
+func (x *Snapshot) GetShardId() uint32 {
+	if x != nil {
+		return x.ShardId
+	}
+	return 0
+}
+
+func (x *Snapshot) GetMapEpoch() uint64 {
+	if x != nil {
+		return x.MapEpoch
+	}
+	return 0
+}
+
+func (x *Snapshot) GetOpVersion() uint64 {
+	if x != nil {
+		return x.OpVersion
+	}
+	return 0
+}
+
+func (x *Snapshot) GetHighSeq() uint64 {
+	if x != nil {
+		return x.HighSeq
+	}
+	return 0
+}
+
+func (x *Snapshot) GetBuckets() []uint32 {
+	if x != nil {
+		return x.Buckets
+	}
+	return nil
+}
+
+func (x *Snapshot) GetMutations() []*Mutation {
+	if x != nil {
+		return x.Mutations
+	}
+	return nil
+}
+
 var File_cairn_v1_mutation_proto protoreflect.FileDescriptor
 
 const file_cairn_v1_mutation_proto_rawDesc = "" +
@@ -441,7 +643,26 @@ const file_cairn_v1_mutation_proto_rawDesc = "" +
 	"\fworker_epoch\x18\a \x01(\rR\vworkerEpoch\"6\n" +
 	"\n" +
 	"WrongEpoch\x12(\n" +
-	"\x10server_map_epoch\x18\x01 \x01(\x04R\x0eserverMapEpochB\x90\x01\n" +
+	"\x10server_map_epoch\x18\x01 \x01(\x04R\x0eserverMapEpoch\"\xd9\x01\n" +
+	"\vDigestOffer\x12\x1b\n" +
+	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12!\n" +
+	"\fworker_epoch\x18\x02 \x01(\rR\vworkerEpoch\x12\x19\n" +
+	"\bshard_id\x18\x03 \x01(\rR\ashardId\x12\x1b\n" +
+	"\tmap_epoch\x18\x04 \x01(\x04R\bmapEpoch\x12\x1d\n" +
+	"\n" +
+	"op_version\x18\x05 \x01(\x04R\topVersion\x12\x19\n" +
+	"\bhigh_seq\x18\x06 \x01(\x04R\ahighSeq\x12\x18\n" +
+	"\abuckets\x18\a \x03(\x06R\abuckets\"\x88\x02\n" +
+	"\bSnapshot\x12\x1b\n" +
+	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12!\n" +
+	"\fworker_epoch\x18\x02 \x01(\rR\vworkerEpoch\x12\x19\n" +
+	"\bshard_id\x18\x03 \x01(\rR\ashardId\x12\x1b\n" +
+	"\tmap_epoch\x18\x04 \x01(\x04R\bmapEpoch\x12\x1d\n" +
+	"\n" +
+	"op_version\x18\x05 \x01(\x04R\topVersion\x12\x19\n" +
+	"\bhigh_seq\x18\x06 \x01(\x04R\ahighSeq\x12\x18\n" +
+	"\abuckets\x18\a \x03(\rR\abuckets\x120\n" +
+	"\tmutations\x18\b \x03(\v2\x12.cairn.v1.MutationR\tmutationsB\x90\x01\n" +
 	"\fcom.cairn.v1B\rMutationProtoP\x01Z0github.com/ritikmahy5/cairn/gen/cairn/v1;cairnv1\xa2\x02\x03CXX\xaa\x02\bCairn.V1\xca\x02\bCairn\\V1\xe2\x02\x14Cairn\\V1\\GPBMetadata\xea\x02\tCairn::V1b\x06proto3"
 
 var (
@@ -457,22 +678,25 @@ func file_cairn_v1_mutation_proto_rawDescGZIP() []byte {
 }
 
 var file_cairn_v1_mutation_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_cairn_v1_mutation_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_cairn_v1_mutation_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_cairn_v1_mutation_proto_goTypes = []any{
 	(Mutation_Op)(0),      // 0: cairn.v1.Mutation.Op
 	(*Mutation)(nil),      // 1: cairn.v1.Mutation
 	(*MutationBatch)(nil), // 2: cairn.v1.MutationBatch
 	(*Ack)(nil),           // 3: cairn.v1.Ack
 	(*WrongEpoch)(nil),    // 4: cairn.v1.WrongEpoch
+	(*DigestOffer)(nil),   // 5: cairn.v1.DigestOffer
+	(*Snapshot)(nil),      // 6: cairn.v1.Snapshot
 }
 var file_cairn_v1_mutation_proto_depIdxs = []int32{
 	0, // 0: cairn.v1.Mutation.op:type_name -> cairn.v1.Mutation.Op
 	1, // 1: cairn.v1.MutationBatch.mutations:type_name -> cairn.v1.Mutation
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	1, // 2: cairn.v1.Snapshot.mutations:type_name -> cairn.v1.Mutation
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_cairn_v1_mutation_proto_init() }
@@ -486,7 +710,7 @@ func file_cairn_v1_mutation_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cairn_v1_mutation_proto_rawDesc), len(file_cairn_v1_mutation_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
