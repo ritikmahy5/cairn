@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package cairn.v1;
 
+import "cairn/v1/agent.proto";
 import "cairn/v1/mutation.proto";
 
 // IndexService is served by every index replica.
@@ -14,12 +15,20 @@ service IndexService {
   rpc LongestPrefix(LongestPrefixRequest) returns (LongestPrefixResponse);
 }
 
+// IngestRequest carries exactly one of its fields.
 message IngestRequest {
   MutationBatch batch = 1;
+  // Anti-entropy: the agent's digests of the stream's keys, and a snapshot
+  // of the buckets the replica asked for.
+  DigestOffer digest = 2;
+  Snapshot snapshot = 3;
 }
 
+// IngestResponse carries exactly one of its fields.
 message IngestResponse {
   Ack ack = 1;
+  // Asks the agent for a snapshot of the buckets whose digests differ.
+  SnapshotRequest snapshot_request = 2;
 }
 
 message LongestPrefixRequest {

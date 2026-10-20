@@ -93,7 +93,7 @@ func (h *AgentHost) send(envs []sm.Envelope) {
 		if ch == nil {
 			ch = make(chan sm.Message, streamQueue)
 			switch e.Msg.(type) {
-			case *sm.MutationBatch:
+			case *sm.MutationBatch, *sm.DigestOffer, *sm.Snapshot:
 				go h.ingest(e.To, ch)
 			case *sm.LoadSample:
 				go h.reportLoad(e.To, ch)
@@ -161,12 +161,20 @@ func (h *AgentHost) ingestOnce(ctx context.Context, node sm.NodeID, ch chan sm.M
 				recvErr <- err
 				return
 			}
-			a, err := ackFromWire(resp.Ack)
+			var m sm.Message
+			switch {
+			case resp.Ack != nil && resp.SnapshotRequest == nil:
+				m, err = ackFromWire(resp.Ack)
+			case resp.SnapshotRequest != nil && resp.Ack == nil:
+				m, err = snapshotRequestFromWire(resp.SnapshotRequest)
+			default:
+				err = fmt.Errorf("live: ingest response from %s sets neither or both of ack and snapshot request", node)
+			}
 			if err != nil {
 				recvErr <- err
 				return
 			}
-			if err := h.loop.Deliver(ctx, h.agent.Handle, node, a); err != nil {
+			if err := h.loop.Deliver(ctx, h.agent.Handle, node, m); err != nil {
 				recvErr <- err
 				return
 			}
@@ -179,11 +187,11 @@ func (h *AgentHost) ingestOnce(ctx context.Context, node sm.NodeID, ch chan sm.M
 		case err := <-recvErr:
 			return err
 		case m := <-ch:
-			b, ok := m.(*sm.MutationBatch)
-			if !ok {
-				return fmt.Errorf("live: %T queued for an ingest stream", m)
+			req, err := ingestToWire(m)
+			if err != nil {
+				return err
 			}
-			if err := stream.Send(&cairnv1.IngestRequest{Batch: batchToWire(b)}); err != nil {
+			if err := stream.Send(req); err != nil {
 				return err
 			}
 		}

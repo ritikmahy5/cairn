@@ -98,12 +98,17 @@ func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
 			case <-ctx.Done():
 				return
 			case m := <-acks:
-				a, ok := m.(*sm.Ack)
-				if !ok {
+				var resp *cairnv1.IngestResponse
+				switch m := m.(type) {
+				case *sm.Ack:
+					resp = &cairnv1.IngestResponse{Ack: ackToWire(m)}
+				case *sm.SnapshotRequest:
+					resp = &cairnv1.IngestResponse{SnapshotRequest: snapshotRequestToWire(m)}
+				default:
 					errc <- fmt.Errorf("live: replica sent %T to an ingest stream", m)
 					return
 				}
-				if err := stream.Send(&cairnv1.IngestResponse{Ack: ackToWire(a)}); err != nil {
+				if err := stream.Send(resp); err != nil {
 					errc <- err
 					return
 				}
@@ -115,11 +120,11 @@ func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
 		if err != nil {
 			return err // io.EOF when the agent closes its side: a clean end
 		}
-		b, err := batchFromWire(req.Batch)
+		m, err := ingestFromWire(req)
 		if err != nil {
 			return status.Errorf(codes.InvalidArgument, "ingest: %v", err)
 		}
-		if err := s.loop.Deliver(ctx, s.replica.Handle, id, b); err != nil {
+		if err := s.loop.Deliver(ctx, s.replica.Handle, id, m); err != nil {
 			return err
 		}
 		select {

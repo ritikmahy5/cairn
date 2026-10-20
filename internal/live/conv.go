@@ -5,6 +5,7 @@ import (
 	"math"
 
 	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
+	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/route"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -155,5 +156,99 @@ func decisionToWire(d route.Decision) *cairnv1.RouteResponse {
 		Outstanding: d.Outstanding, QueuedTokens: d.QueuedTokens, Cost: d.Cost,
 		SegmentsQueried: uint32(d.SegmentsQueried), SegmentsFailed: uint32(d.SegmentsFailed),
 		HedgedLookups: uint32(d.Hedged), LookupNs: int64(d.Decided.Sub(d.Submitted)),
+	}
+}
+
+func streamOfWire(worker, epoch, shard uint32, mapEpoch uint64) sm.StreamID {
+	return sm.StreamID{Worker: sm.WorkerID(worker), WorkerEpoch: epoch, Shard: shard, MapEpoch: mapEpoch}
+}
+
+func offerToWire(o *sm.DigestOffer) *cairnv1.DigestOffer {
+	return &cairnv1.DigestOffer{WorkerId: uint32(o.Stream.Worker), WorkerEpoch: o.Stream.WorkerEpoch, ShardId: o.Stream.Shard,
+		MapEpoch: o.Stream.MapEpoch, OpVersion: o.OpVersion, HighSeq: o.HighSeq, Buckets: o.Buckets[:]}
+}
+
+func offerFromWire(w *cairnv1.DigestOffer) (*sm.DigestOffer, error) {
+	if len(w.Buckets) != digest.Buckets {
+		return nil, fmt.Errorf("digest offer has %d buckets, want %d", len(w.Buckets), digest.Buckets)
+	}
+	var d digest.Digest
+	copy(d[:], w.Buckets)
+	return &sm.DigestOffer{Stream: streamOfWire(w.WorkerId, w.WorkerEpoch, w.ShardId, w.MapEpoch), OpVersion: w.OpVersion,
+		HighSeq: w.HighSeq, Buckets: &d}, nil
+}
+
+func checkBuckets(bs []uint32) error {
+	for _, b := range bs {
+		if b >= digest.Buckets {
+			return fmt.Errorf("bucket %d out of range", b)
+		}
+	}
+	return nil
+}
+
+func snapshotRequestToWire(r *sm.SnapshotRequest) *cairnv1.SnapshotRequest {
+	return &cairnv1.SnapshotRequest{WorkerId: uint32(r.Stream.Worker), WorkerEpoch: r.Stream.WorkerEpoch, ShardId: r.Stream.Shard,
+		MapEpoch: r.Stream.MapEpoch, HighSeq: r.HighSeq, Buckets: r.Buckets}
+}
+
+func snapshotRequestFromWire(w *cairnv1.SnapshotRequest) (*sm.SnapshotRequest, error) {
+	if err := checkBuckets(w.Buckets); err != nil {
+		return nil, fmt.Errorf("snapshot request: %w", err)
+	}
+	return &sm.SnapshotRequest{Stream: streamOfWire(w.WorkerId, w.WorkerEpoch, w.ShardId, w.MapEpoch), HighSeq: w.HighSeq,
+		Buckets: w.Buckets}, nil
+}
+
+func snapshotToWire(s *sm.Snapshot) *cairnv1.Snapshot {
+	b := batchToWire(&sm.MutationBatch{FirstSeq: 1, Mutations: s.Mutations})
+	return &cairnv1.Snapshot{WorkerId: uint32(s.Stream.Worker), WorkerEpoch: s.Stream.WorkerEpoch, ShardId: s.Stream.Shard,
+		MapEpoch: s.Stream.MapEpoch, OpVersion: s.OpVersion, HighSeq: s.HighSeq, Buckets: s.Buckets, Mutations: b.Mutations}
+}
+
+func snapshotFromWire(w *cairnv1.Snapshot) (*sm.Snapshot, error) {
+	if err := checkBuckets(w.Buckets); err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	b, err := batchFromWire(&cairnv1.MutationBatch{FirstSeq: 1, Mutations: w.Mutations})
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	return &sm.Snapshot{Stream: streamOfWire(w.WorkerId, w.WorkerEpoch, w.ShardId, w.MapEpoch), OpVersion: w.OpVersion,
+		HighSeq: w.HighSeq, Buckets: w.Buckets, Mutations: b.Mutations}, nil
+}
+
+// ingestToWire converts a message an agent sends over Ingest.
+func ingestToWire(m sm.Message) (*cairnv1.IngestRequest, error) {
+	switch m := m.(type) {
+	case *sm.MutationBatch:
+		return &cairnv1.IngestRequest{Batch: batchToWire(m)}, nil
+	case *sm.DigestOffer:
+		return &cairnv1.IngestRequest{Digest: offerToWire(m)}, nil
+	case *sm.Snapshot:
+		return &cairnv1.IngestRequest{Snapshot: snapshotToWire(m)}, nil
+	}
+	return nil, fmt.Errorf("live: %T is not sent over Ingest", m)
+}
+
+// ingestFromWire converts a request received over Ingest; exactly one field
+// must be set.
+func ingestFromWire(req *cairnv1.IngestRequest) (sm.Message, error) {
+	set := 0
+	for _, ok := range []bool{req.Batch != nil, req.Digest != nil, req.Snapshot != nil} {
+		if ok {
+			set++
+		}
+	}
+	if set != 1 {
+		return nil, fmt.Errorf("ingest request sets %d of batch, digest and snapshot, want exactly one", set)
+	}
+	switch {
+	case req.Batch != nil:
+		return batchFromWire(req.Batch)
+	case req.Digest != nil:
+		return offerFromWire(req.Digest)
+	default:
+		return snapshotFromWire(req.Snapshot)
 	}
 }

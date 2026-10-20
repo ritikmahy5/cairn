@@ -28,8 +28,10 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// AgentService is served by the agent next to each worker. Index replicas
-// call it to recover state they missed.
+// AgentService is not served yet: agents push digests and snapshots to
+// replicas over IndexService.Ingest, because a replica that restarted does
+// not know which agents exist, while every agent knows its replicas. The
+// service is kept for engines whose agents can be called directly.
 type AgentServiceClient interface {
 	// Replay resends the batches of one stream from from_seq onwards. It fails
 	// with OUT_OF_RANGE when from_seq has already left the agent's bounded
@@ -102,8 +104,10 @@ func (c *agentServiceClient) Digest(ctx context.Context, in *DigestRequest, opts
 // All implementations must embed UnimplementedAgentServiceServer
 // for forward compatibility.
 //
-// AgentService is served by the agent next to each worker. Index replicas
-// call it to recover state they missed.
+// AgentService is not served yet: agents push digests and snapshots to
+// replicas over IndexService.Ingest, because a replica that restarted does
+// not know which agents exist, while every agent knows its replicas. The
+// service is kept for engines whose agents can be called directly.
 type AgentServiceServer interface {
 	// Replay resends the batches of one stream from from_seq onwards. It fails
 	// with OUT_OF_RANGE when from_seq has already left the agent's bounded

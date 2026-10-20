@@ -165,6 +165,11 @@ type storeStream struct {
 }
 
 func (st *storeStream) Send(req *cairnv1.IngestRequest) error {
+	if req.Batch == nil {
+		// The baseline has no anti-entropy: a single ordered writer per
+		// worker into one store leaves nothing to reconcile.
+		return nil
+	}
 	b, err := batchFromWire(req.Batch)
 	if err != nil {
 		return err

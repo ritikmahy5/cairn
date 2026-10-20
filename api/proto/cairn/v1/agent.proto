@@ -4,8 +4,10 @@ package cairn.v1;
 
 import "cairn/v1/mutation.proto";
 
-// AgentService is served by the agent next to each worker. Index replicas
-// call it to recover state they missed.
+// AgentService is not served yet: agents push digests and snapshots to
+// replicas over IndexService.Ingest, because a replica that restarted does
+// not know which agents exist, while every agent knows its replicas. The
+// service is kept for engines whose agents can be called directly.
 service AgentService {
   // Replay resends the batches of one stream from from_seq onwards. It fails
   // with OUT_OF_RANGE when from_seq has already left the agent's bounded
@@ -39,6 +41,10 @@ message SnapshotRequest {
   uint64 map_epoch = 3;
   // Digest buckets to include; empty means every bucket.
   repeated uint32 buckets = 4;
+  // The incarnation whose keys are wanted, and the high_seq of the digest
+  // offer that showed the mismatch, echoed in the snapshot.
+  uint32 worker_epoch = 5;
+  uint64 high_seq = 6;
 }
 
 message SnapshotResponse {

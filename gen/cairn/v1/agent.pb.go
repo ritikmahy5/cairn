@@ -150,7 +150,11 @@ type SnapshotRequest struct {
 	ShardId  uint32                 `protobuf:"varint,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
 	MapEpoch uint64                 `protobuf:"varint,3,opt,name=map_epoch,json=mapEpoch,proto3" json:"map_epoch,omitempty"`
 	// Digest buckets to include; empty means every bucket.
-	Buckets       []uint32 `protobuf:"varint,4,rep,packed,name=buckets,proto3" json:"buckets,omitempty"`
+	Buckets []uint32 `protobuf:"varint,4,rep,packed,name=buckets,proto3" json:"buckets,omitempty"`
+	// The incarnation whose keys are wanted, and the high_seq of the digest
+	// offer that showed the mismatch, echoed in the snapshot.
+	WorkerEpoch   uint32 `protobuf:"varint,5,opt,name=worker_epoch,json=workerEpoch,proto3" json:"worker_epoch,omitempty"`
+	HighSeq       uint64 `protobuf:"varint,6,opt,name=high_seq,json=highSeq,proto3" json:"high_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -211,6 +215,20 @@ func (x *SnapshotRequest) GetBuckets() []uint32 {
 		return x.Buckets
 	}
 	return nil
+}
+
+func (x *SnapshotRequest) GetWorkerEpoch() uint32 {
+	if x != nil {
+		return x.WorkerEpoch
+	}
+	return 0
+}
+
+func (x *SnapshotRequest) GetHighSeq() uint64 {
+	if x != nil {
+		return x.HighSeq
+	}
+	return 0
 }
 
 type SnapshotResponse struct {
@@ -418,12 +436,14 @@ const file_cairn_v1_agent_proto_rawDesc = "" +
 	"\bfrom_seq\x18\x04 \x01(\x04R\afromSeq\x12!\n" +
 	"\fworker_epoch\x18\x05 \x01(\rR\vworkerEpoch\"?\n" +
 	"\x0eReplayResponse\x12-\n" +
-	"\x05batch\x18\x01 \x01(\v2\x17.cairn.v1.MutationBatchR\x05batch\"\x80\x01\n" +
+	"\x05batch\x18\x01 \x01(\v2\x17.cairn.v1.MutationBatchR\x05batch\"\xbe\x01\n" +
 	"\x0fSnapshotRequest\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\rR\ashardId\x12\x1b\n" +
 	"\tmap_epoch\x18\x03 \x01(\x04R\bmapEpoch\x12\x18\n" +
-	"\abuckets\x18\x04 \x03(\rR\abuckets\"\x84\x01\n" +
+	"\abuckets\x18\x04 \x03(\rR\abuckets\x12!\n" +
+	"\fworker_epoch\x18\x05 \x01(\rR\vworkerEpoch\x12\x19\n" +
+	"\bhigh_seq\x18\x06 \x01(\x04R\ahighSeq\"\x84\x01\n" +
 	"\x10SnapshotResponse\x12!\n" +
 	"\fworker_epoch\x18\x01 \x01(\rR\vworkerEpoch\x12\x1b\n" +
 	"\tmap_epoch\x18\x02 \x01(\x04R\bmapEpoch\x120\n" +
