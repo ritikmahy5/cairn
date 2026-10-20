@@ -288,3 +288,22 @@ func TestAgentRenewsItsWorkersLease(t *testing.T) {
 		t.Fatal("renewed early")
 	}
 }
+
+func TestBacklogCountsWhatNoReplicaHasConfirmed(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch = 2
+	a := New(cfg)
+	// Five single-block chains: two batches of two are sent, one mutation waits.
+	for i := range uint64(5) {
+		a.OnEngineEvent(0, stored([]uint64{10 + i}, 0, false, tokens(int(i)*4, 4)))
+	}
+	if p, u := a.Backlog(); p != 1 || u != 4 {
+		t.Fatalf("backlog %d pending, %d unacked; want 1 and 4", p, u)
+	}
+	// Only fully acknowledged mutations leave the backlog: r1 lags.
+	a.Handle(1, "r0", ack(0, 4))
+	a.Handle(1, "r1", ack(0, 2))
+	if p, u := a.Backlog(); p != 1 || u != 2 {
+		t.Fatalf("after acks: %d pending, %d unacked; want 1 and 2", p, u)
+	}
+}
