@@ -166,9 +166,11 @@ func (x *Mutation) GetTier() uint32 {
 }
 
 // MutationBatch carries consecutive mutations of one stream. A stream is
-// identified by (worker_id, shard_id, map_epoch) and numbers its mutations
-// 1, 2, 3, ... without gaps, so a replica can detect a lost batch from
-// first_seq alone.
+// identified by (worker_id, worker_epoch, shard_id, map_epoch) and numbers its
+// mutations 1, 2, 3, ... without gaps, so a replica can detect a lost batch
+// from first_seq alone. A restarted worker or agent starts a new incarnation,
+// and with it new streams numbered from 1; its sequence numbers never mix
+// with those of the incarnation before it.
 type MutationBatch struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -256,7 +258,10 @@ func (x *MutationBatch) GetMutations() []*Mutation {
 	return nil
 }
 
-// Ack reports how far a replica has applied one stream.
+// Ack reports how far a replica has applied one stream. An agent ignores
+// acknowledgements for any incarnation other than its current one, so a
+// delayed Ack from before a restart cannot trim the new incarnation's
+// replay buffer.
 type Ack struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -267,6 +272,7 @@ type Ack struct {
 	NeedsReplay   bool   `protobuf:"varint,4,opt,name=needs_replay,json=needsReplay,proto3" json:"needs_replay,omitempty"`
 	ReplayFrom    uint64 `protobuf:"varint,5,opt,name=replay_from,json=replayFrom,proto3" json:"replay_from,omitempty"`
 	ShardId       uint32 `protobuf:"varint,6,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	WorkerEpoch   uint32 `protobuf:"varint,7,opt,name=worker_epoch,json=workerEpoch,proto3" json:"worker_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -339,6 +345,13 @@ func (x *Ack) GetReplayFrom() uint64 {
 func (x *Ack) GetShardId() uint32 {
 	if x != nil {
 		return x.ShardId
+	}
+	return 0
+}
+
+func (x *Ack) GetWorkerEpoch() uint32 {
+	if x != nil {
+		return x.WorkerEpoch
 	}
 	return 0
 }
@@ -416,7 +429,7 @@ const file_cairn_v1_mutation_proto_rawDesc = "" +
 	"\tmap_epoch\x18\x03 \x01(\x04R\bmapEpoch\x12\x19\n" +
 	"\bshard_id\x18\x04 \x01(\rR\ashardId\x12\x1b\n" +
 	"\tfirst_seq\x18\x05 \x01(\x04R\bfirstSeq\x120\n" +
-	"\tmutations\x18\x06 \x03(\v2\x12.cairn.v1.MutationR\tmutations\"\xbc\x01\n" +
+	"\tmutations\x18\x06 \x03(\v2\x12.cairn.v1.MutationR\tmutations\"\xdf\x01\n" +
 	"\x03Ack\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12\x1b\n" +
 	"\tmap_epoch\x18\x02 \x01(\x04R\bmapEpoch\x12\x1c\n" +
@@ -424,7 +437,8 @@ const file_cairn_v1_mutation_proto_rawDesc = "" +
 	"\fneeds_replay\x18\x04 \x01(\bR\vneedsReplay\x12\x1f\n" +
 	"\vreplay_from\x18\x05 \x01(\x04R\n" +
 	"replayFrom\x12\x19\n" +
-	"\bshard_id\x18\x06 \x01(\rR\ashardId\"6\n" +
+	"\bshard_id\x18\x06 \x01(\rR\ashardId\x12!\n" +
+	"\fworker_epoch\x18\a \x01(\rR\vworkerEpoch\"6\n" +
 	"\n" +
 	"WrongEpoch\x12(\n" +
 	"\x10server_map_epoch\x18\x01 \x01(\x04R\x0eserverMapEpochB\x90\x01\n" +

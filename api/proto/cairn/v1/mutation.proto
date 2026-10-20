@@ -29,9 +29,11 @@ message Mutation {
 }
 
 // MutationBatch carries consecutive mutations of one stream. A stream is
-// identified by (worker_id, shard_id, map_epoch) and numbers its mutations
-// 1, 2, 3, ... without gaps, so a replica can detect a lost batch from
-// first_seq alone.
+// identified by (worker_id, worker_epoch, shard_id, map_epoch) and numbers its
+// mutations 1, 2, 3, ... without gaps, so a replica can detect a lost batch
+// from first_seq alone. A restarted worker or agent starts a new incarnation,
+// and with it new streams numbered from 1; its sequence numbers never mix
+// with those of the incarnation before it.
 message MutationBatch {
   uint32 worker_id = 1;
   // Incarnation of the worker. It increases when the worker restarts or
@@ -44,7 +46,10 @@ message MutationBatch {
   repeated Mutation mutations = 6;
 }
 
-// Ack reports how far a replica has applied one stream.
+// Ack reports how far a replica has applied one stream. An agent ignores
+// acknowledgements for any incarnation other than its current one, so a
+// delayed Ack from before a restart cannot trim the new incarnation's
+// replay buffer.
 message Ack {
   uint32 worker_id = 1;
   uint64 map_epoch = 2;
@@ -54,6 +59,7 @@ message Ack {
   bool needs_replay = 4;
   uint64 replay_from = 5;
   uint32 shard_id = 6;
+  uint32 worker_epoch = 7;
 }
 
 // WrongEpoch is attached as an error detail (with gRPC status

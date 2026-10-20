@@ -21,12 +21,16 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// ReplayRequest names one stream by its full identity. The agent rejects a
+// request for an incarnation other than its current one instead of replaying
+// batches that belong to a different stream.
 type ReplayRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId      uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	ShardId       uint32                 `protobuf:"varint,2,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
 	MapEpoch      uint64                 `protobuf:"varint,3,opt,name=map_epoch,json=mapEpoch,proto3" json:"map_epoch,omitempty"`
 	FromSeq       uint64                 `protobuf:"varint,4,opt,name=from_seq,json=fromSeq,proto3" json:"from_seq,omitempty"`
+	WorkerEpoch   uint32                 `protobuf:"varint,5,opt,name=worker_epoch,json=workerEpoch,proto3" json:"worker_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -85,6 +89,13 @@ func (x *ReplayRequest) GetMapEpoch() uint64 {
 func (x *ReplayRequest) GetFromSeq() uint64 {
 	if x != nil {
 		return x.FromSeq
+	}
+	return 0
+}
+
+func (x *ReplayRequest) GetWorkerEpoch() uint32 {
+	if x != nil {
+		return x.WorkerEpoch
 	}
 	return 0
 }
@@ -399,12 +410,13 @@ var File_cairn_v1_agent_proto protoreflect.FileDescriptor
 
 const file_cairn_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x14cairn/v1/agent.proto\x12\bcairn.v1\x1a\x17cairn/v1/mutation.proto\"\x7f\n" +
+	"\x14cairn/v1/agent.proto\x12\bcairn.v1\x1a\x17cairn/v1/mutation.proto\"\xa2\x01\n" +
 	"\rReplayRequest\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\rR\ashardId\x12\x1b\n" +
 	"\tmap_epoch\x18\x03 \x01(\x04R\bmapEpoch\x12\x19\n" +
-	"\bfrom_seq\x18\x04 \x01(\x04R\afromSeq\"?\n" +
+	"\bfrom_seq\x18\x04 \x01(\x04R\afromSeq\x12!\n" +
+	"\fworker_epoch\x18\x05 \x01(\rR\vworkerEpoch\"?\n" +
 	"\x0eReplayResponse\x12-\n" +
 	"\x05batch\x18\x01 \x01(\v2\x17.cairn.v1.MutationBatchR\x05batch\"\x80\x01\n" +
 	"\x0fSnapshotRequest\x12\x1b\n" +

@@ -18,11 +18,15 @@ service AgentService {
   rpc Digest(DigestRequest) returns (DigestResponse);
 }
 
+// ReplayRequest names one stream by its full identity. The agent rejects a
+// request for an incarnation other than its current one instead of replaying
+// batches that belong to a different stream.
 message ReplayRequest {
   uint32 worker_id = 1;
   uint32 shard_id = 2;
   uint64 map_epoch = 3;
   uint64 from_seq = 4;
+  uint32 worker_epoch = 5;
 }
 
 message ReplayResponse {
