@@ -91,6 +91,8 @@ func assertAllDiffer(t *testing.T, path string, got, def reflect.Value) {
 				continue // the default is the only value valid without other changes
 			case "workload.path":
 				continue // must stay empty for the synthetic workload the fixture uses
+			case "workload.mutations":
+				continue // only valid for the load generator; see TestLoadGeneratorConfig
 			}
 			assertAllDiffer(t, joinPath(path, name), got.Field(i), def.Field(i))
 		}
@@ -489,4 +491,31 @@ func sweepText(s Sweep) []string {
 		out = append(out, line)
 	}
 	return out
+}
+
+func TestLoadGeneratorConfig(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_mutations.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := cfg.Workload.Mutations; m.RatePerWorker != 2500 || m.BlocksPerWorker != 4096 || m.ChainBlocks != 32 {
+		t.Fatalf("mutations %+v", m)
+	}
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("resolved load-generator config does not parse: %v\n%s", err, data)
+	}
+	base := "experiment: x\nseed: 1\nworkload: {kind: %s%s}\nmode: %s\n"
+	for name, c := range map[string]struct{ doc, field string }{
+		"needs live mode":       {fmt.Sprintf(base, "mutations", "", "des"), "workload.kind"},
+		"section for synthetic": {fmt.Sprintf(base, "synthetic", ", mutations: {rate_per_worker: 5}", "des"), "workload.mutations"},
+		"chain over resident":   {fmt.Sprintf(base, "mutations", ", mutations: {blocks_per_worker: 8, chain_blocks: 16}", "live"), "workload.mutations.blocks_per_worker"},
+		"zero rate":             {fmt.Sprintf(base, "mutations", ", mutations: {rate_per_worker: 0}", "live"), "workload.mutations.rate_per_worker"},
+		"live lease not whole":  {fmt.Sprintf(base, "synthetic", "", "live") + "membership: {lease_ttl_ms: 2500}\n", "membership.lease_ttl_ms"},
+	} {
+		t.Run(name, func(t *testing.T) { _ = fieldError(t, c.doc, c.field) })
+	}
 }

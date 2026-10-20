@@ -67,16 +67,25 @@ func (c *Config) validateFields() []error {
 		v.add("namespace.block_size", "must be at least 1")
 	}
 
-	v.oneOf("workload.kind", c.Workload.Kind, "mooncake", "synthetic")
+	v.oneOf("workload.kind", c.Workload.Kind, "mooncake", "synthetic", "mutations")
 	switch c.Workload.Kind {
 	case "mooncake":
 		if c.Workload.Path == "" {
 			v.add("workload.path", `is required when workload.kind is "mooncake"`)
 		}
-	case "synthetic":
+	case "synthetic", "mutations":
 		if c.Workload.Path != "" {
-			v.add("workload.path", `must be empty when workload.kind is "synthetic"; got %q`, c.Workload.Path)
+			v.add("workload.path", `must be empty when workload.kind is %q; got %q`, c.Workload.Kind, c.Workload.Path)
 		}
+	}
+	if c.Workload.Kind == "mutations" {
+		mu := c.Workload.Mutations
+		if c.Mode != ModeLive {
+			v.add("workload.kind", `"mutations" drives deployed replicas; it requires mode "live"`)
+		}
+		v.positive("workload.mutations.rate_per_worker", mu.RatePerWorker)
+		v.atLeast("workload.mutations.chain_blocks", mu.ChainBlocks, 1)
+		v.atLeast("workload.mutations.blocks_per_worker", mu.BlocksPerWorker, mu.ChainBlocks)
 	}
 	v.positive("workload.time_scale", c.Workload.TimeScale)
 	if c.Workload.Kind == "synthetic" {
@@ -125,6 +134,9 @@ func (c *Config) validateFields() []error {
 
 	mb := c.Membership
 	v.positive("membership.lease_ttl_ms", mb.LeaseTTLMs)
+	if c.Mode == ModeLive && math.Mod(mb.LeaseTTLMs, 1000) != 0 {
+		v.add("membership.lease_ttl_ms", "must be a whole number of seconds in live mode, where leases are etcd leases; got %g", mb.LeaseTTLMs)
+	}
 	v.fitsNanos("membership.lease_ttl_ms", mb.LeaseTTLMs, 1e6)
 	v.positive("membership.renew_ms", mb.RenewMs)
 	if mb.RenewMs >= mb.LeaseTTLMs {
