@@ -26,7 +26,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
 
-POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cairn", "oracle"]
+POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
 
 def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str):

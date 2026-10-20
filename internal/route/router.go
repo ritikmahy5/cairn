@@ -416,7 +416,10 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		return r.advance(now, p)
 	case *sm.MembershipUpdate:
 		st := r.live[m.Worker]
-		if st == nil || m.Incarnation < st.incarnation {
+		if st == nil {
+			return nil, nil // a worker this router does not serve
+		}
+		if m.Incarnation < st.incarnation {
 			r.stats.StaleMembership++
 			return nil, nil
 		}

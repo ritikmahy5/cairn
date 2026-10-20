@@ -130,6 +130,12 @@ func (c *Config) validateFields() []error {
 	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
 	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
 	v.positive("router.load_sample_ms", r.LoadSampleMs)
+	if r.Policy == "cells" {
+		v.atLeast("router.cells", r.Cells, 1)
+		if r.Cells > c.Fleet.Workers {
+			v.add("router.cells", "must not exceed fleet.workers (%d), or some cells have no workers; got %d", c.Fleet.Workers, r.Cells)
+		}
+	}
 	v.fitsNanos("router.load_sample_ms", r.LoadSampleMs, 1e6)
 
 	mb := c.Membership

@@ -131,9 +131,12 @@ type runner struct {
 	agents   []*agent.Agent
 	replicas [][]*index.Replica // [shard][replica]
 	routers  []*route.Router
-	nodes    map[sm.NodeID]*node
-	src      sim.Source
-	srcDone  bool
+	// cells are the groups of workers and the routers serving them: one
+	// group of everything, except under the cells baseline.
+	cells   []cell
+	nodes   map[sm.NodeID]*node
+	src     sim.Source
+	srcDone bool
 	// followUps counts follow-up requests scheduled but not yet arrived.
 	followUps int
 	pending   map[uint64]*inflight // routed or running requests by id
@@ -234,9 +237,15 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 		})
 	}
 
-	routerIDs := make([]sm.NodeID, c.Router.Replicas)
-	for i := range routerIDs {
-		routerIDs[i] = routerNode(i + 1)
+	// Each cell has router.replicas routers, numbered across cells.
+	var routerIDs []sm.NodeID
+	for i, ws := range setup.Cells(c) {
+		cl := cell{workers: ws}
+		for j := range c.Router.Replicas {
+			cl.routers = append(cl.routers, i*c.Router.Replicas+j)
+			routerIDs = append(routerIDs, routerNode(i*c.Router.Replicas+j+1))
+		}
+		r.cells = append(r.cells, cl)
 	}
 	r.grace = setup.Ms(c.Membership.GraceMs)
 	r.registry = membership.NewRegistry(setup.Ms(c.Membership.LeaseTTLMs), routerIDs)
@@ -249,6 +258,7 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	// every router for the full-replica design, nowhere otherwise (agents
 	// then only report load).
 	var shards *shardmap.Map
+	cellMaps := make([]*shardmap.Map, len(r.cells))
 	source, policy, err := setup.Policy(c, streams.Stream(detrand.StreamRouting))
 	if err != nil {
 		return err
@@ -269,13 +279,21 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 		}
 	case route.SourceFullReplica:
 		r.feed = true
-		shards = shardmap.Single(1, routerIDs...)
 	default:
 		shards = shardmap.Single(1, nowhere)
 	}
+	// A full-replica router holds the entries of the workers it serves, so
+	// each cell's agents feed that cell's routers.
+	for i, cl := range r.cells {
+		cellMaps[i] = shards
+		if source == route.SourceFullReplica {
+			cellMaps[i] = shardmap.Single(1, r.routerNames(cl)...)
+		}
+	}
 
 	for i, id := range ids {
-		r.agents = append(r.agents, agent.New(setup.Agent(c, id, 1, shards, routerIDs, registryNode)))
+		ci := r.cellOfWorker(id)
+		r.agents = append(r.agents, agent.New(setup.Agent(c, id, 1, cellMaps[ci], r.routerNames(r.cells[ci]), registryNode)))
 		a := r.agents[i]
 		r.addNode(&node{id: agentNode(int(id)),
 			handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(agentNode(int(id)), a.Handle(now, from, m)) },
@@ -293,8 +311,9 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 			})
 		}
 	}
-	for _, name := range routerIDs {
-		rc := setup.Router(c, ids, source, policy, shards)
+	for ri, name := range routerIDs {
+		ci := ri / c.Router.Replicas
+		rc := setup.Router(c, r.cells[ci].workers, source, policy, cellMaps[ci])
 		rc.TrueMatch = func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) }
 		rc.TrueLoad = func(w sm.WorkerID) (int64, int64) {
 			l := r.workers[w-1].Load()
@@ -523,7 +542,16 @@ func (r *runner) arrive(now sm.Time, req *sim.Request) {
 
 // submit sends a request to its router.
 func (r *runner) submit(now sm.Time, f *inflight) {
-	i := int(f.req.ID % uint64(len(r.routers)))
+	cl := r.cells[0]
+	if len(r.cells) > 1 {
+		// The cells front door: the prompt's first block picks the cell.
+		ci := int(f.req.ID % uint64(len(r.cells)))
+		if len(f.req.Keys) > 0 {
+			ci = setup.CellOf(f.req.Keys[0], len(r.cells))
+		}
+		cl = r.cells[ci]
+	}
+	i := cl.routers[int(f.req.ID%uint64(len(cl.routers)))]
 	name := routerNode(i + 1)
 	f.record.Router = string(name)
 	d, e := r.routers[i].Submit(now, route.Request{ID: f.req.ID, Tokens: f.req.Prompt})
@@ -739,9 +767,38 @@ func (r *runner) replicaViews() [][]*index.Replica {
 	if len(r.replicas) > 0 {
 		return r.replicas
 	}
-	var reps []*index.Replica
-	for _, rt := range r.routers {
-		reps = append(reps, rt.Replica())
+	// Full replicas: each cell's routers are the replicas of its entries.
+	var views [][]*index.Replica
+	for _, cl := range r.cells {
+		var reps []*index.Replica
+		for _, i := range cl.routers {
+			reps = append(reps, r.routers[i].Replica())
+		}
+		views = append(views, reps)
 	}
-	return [][]*index.Replica{reps}
+	return views
+}
+
+// cell is a group of workers and the routers (indices into runner.routers)
+// that serve them.
+type cell struct {
+	workers []sm.WorkerID
+	routers []int
+}
+
+func (r *runner) routerNames(cl cell) []sm.NodeID {
+	names := make([]sm.NodeID, len(cl.routers))
+	for i, ri := range cl.routers {
+		names[i] = routerNode(ri + 1)
+	}
+	return names
+}
+
+func (r *runner) cellOfWorker(w sm.WorkerID) int {
+	for i, cl := range r.cells {
+		if w >= cl.workers[0] && w <= cl.workers[len(cl.workers)-1] {
+			return i
+		}
+	}
+	panic(fmt.Sprintf("des: worker %d is in no cell", w))
 }

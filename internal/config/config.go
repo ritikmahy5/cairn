@@ -225,6 +225,9 @@ type Router struct {
 	// LoadSampleMs is how often each agent sends its worker's load to the
 	// routers.
 	LoadSampleMs float64 `yaml:"load_sample_ms"`
+	// Cells is the number of cells for policy "cells": workers are split
+	// into this many groups, each served by its own full-replica routers.
+	Cells int `yaml:"cells"`
 }
 
 // Score weighs the routing cost α·new_prefill_tokens + β·queued_tokens.
@@ -317,6 +320,7 @@ func Default() Config {
 			Score:        Score{Alpha: 1.0, Beta: 1.0, Epsilon: 0.25},
 			Lookup:       Lookup{Parallelism: 4, HedgeAfterQuantile: 0.95, TimeoutMs: 50},
 			LoadSampleMs: 100,
+			Cells:        4,
 		},
 		Membership: Membership{LeaseTTLMs: 3000, RenewMs: 1000, GraceMs: 500},
 		Network:    Network{Latency: Latency{Dist: "lognormal", MedianUs: 200, P99Us: 2000}},
