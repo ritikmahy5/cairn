@@ -28,4 +28,4 @@ router:
 network:
   latency: { dist: lognormal, median_us: 200, p99_us: 2000 }
 sweep:
-  router.policy: [random, least_loaded, approximate, full_replica, cairn, oracle]
+  router.policy: [random, least_loaded, approximate, full_replica, cells, cairn, oracle]

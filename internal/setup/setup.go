@@ -5,6 +5,7 @@
 package setup
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"strconv"
@@ -70,7 +71,7 @@ func Policy(c *config.Config, rng *rand.Rand) (route.Source, route.Policy, error
 		return route.SourceNone, route.LeastLoaded{}, nil
 	case "approximate":
 		return route.SourceApproximate, score, nil
-	case "full_replica":
+	case "full_replica", "cells":
 		return route.SourceFullReplica, score, nil
 	case "cairn":
 		return route.SourceIndex, score, nil
@@ -116,4 +117,27 @@ func RouterNode(i int) sm.NodeID { return sm.NodeID("router-" + strconv.Itoa(i))
 // AgentNode names worker w's agent.
 func AgentNode(w sm.WorkerID) sm.NodeID {
 	return sm.NodeID("agent-" + strconv.FormatUint(uint64(w), 10))
+}
+
+// Cells splits the configured workers into the groups that routers serve:
+// one group of every worker, except for policy "cells", which splits them
+// into router.cells contiguous groups of sizes differing by at most one.
+func Cells(c *config.Config) [][]sm.WorkerID {
+	ws := Workers(c)
+	if c.Router.Policy != "cells" {
+		return [][]sm.WorkerID{ws}
+	}
+	n := c.Router.Cells
+	out := make([][]sm.WorkerID, n)
+	for i := range n {
+		out[i] = ws[i*len(ws)/n : (i+1)*len(ws)/n]
+	}
+	return out
+}
+
+// CellOf returns the cell, of n, that a request whose first block key is
+// head goes to: a front door can compute it from the prompt alone, and
+// every request sharing that first block lands in the same cell.
+func CellOf(head keys.BlockKey, n int) int {
+	return int(binary.LittleEndian.Uint64(head[8:]) % uint64(n))
 }

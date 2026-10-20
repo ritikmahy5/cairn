@@ -14,7 +14,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
-var policies = []string{"random", "least_loaded", "approximate", "full_replica", "cairn", "oracle"}
+var policies = []string{"random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"}
 
 // smallConfig is a quick configuration: 8 workers, a short synthetic
 // workload with plenty of sharing.
@@ -167,7 +167,7 @@ func TestRepeatedPromptOnOneWorkerHasTheAnalyticReuseRatio(t *testing.T) {
 	const k, P, bs, extra = 10, 20, 16, 5
 	for _, p := range policies {
 		cfg := smallConfig(t, p)
-		cfg.Fleet.Workers = 1
+		cfg.Fleet.Workers, cfg.Router.Cells = 1, 1
 		prompt := tokens(99, P*bs+extra)
 		var reqs []*sim.Request
 		for i := range uint64(k) {
@@ -270,5 +270,31 @@ func TestRecordsCountTheHedgesRoutersSent(t *testing.T) {
 	}
 	if out.Hedges == 0 || uint64(sum) != out.Hedges {
 		t.Fatalf("records count %d hedges, routers sent %d", sum, out.Hedges)
+	}
+}
+
+// Under the cells baseline a request is routed only within its cell, and
+// each cell's routers know only that cell's workers.
+func TestCellsRouteWithinTheCellOfTheFirstBlock(t *testing.T) {
+	cfg := smallConfig(t, "cells")
+	cfg.Router.Cells = 4 // 8 workers: cells {1,2} {3,4} {5,6} {7,8}
+	out, recs := runCollect(t, cfg, nil)
+	if out.Requests == 0 {
+		t.Fatal("no requests")
+	}
+	used := map[int]bool{}
+	for _, rec := range recs {
+		var router int
+		if _, err := fmt.Sscanf(rec.Router, "router-%d", &router); err != nil {
+			t.Fatal(err)
+		}
+		cell := (router - 1) / cfg.Router.Replicas
+		used[cell] = true
+		if lo, hi := uint32(2*cell+1), uint32(2*cell+2); rec.Worker < lo || rec.Worker > hi {
+			t.Fatalf("request %d decided by %s (cell %d) went to worker %d", rec.Req, rec.Router, cell, rec.Worker)
+		}
+	}
+	if len(used) < 2 {
+		t.Fatalf("requests reached only cells %v", used)
 	}
 }
