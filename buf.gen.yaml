@@ -1,4 +1,6 @@
 version: v2
+# Delete gen/ before generating, so code for a removed proto does not linger.
+clean: true
 managed:
   enabled: true
   override:
