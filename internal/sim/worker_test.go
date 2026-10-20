@@ -245,3 +245,34 @@ func TestEngineHashIsNotTheCanonicalKey(t *testing.T) {
 		t.Fatalf("engine hash %x", h)
 	}
 }
+
+func TestEventsAreNumberedInOrder(t *testing.T) {
+	w := newWorker(t, 100, 2)
+	all := run(t, w, newAgent(), w.Admit(0, request(1, 0, seqTokens(0, 3*bs+1), seqTokens(500, bs))))
+	for i, ev := range all.Events {
+		if ev.Seq != uint64(i+1) {
+			t.Fatalf("event %d has sequence number %d", i, ev.Seq)
+		}
+	}
+	if len(all.Events) < 2 {
+		t.Fatalf("only %d events", len(all.Events))
+	}
+}
+
+func TestClearCacheKeepsOnlyBlocksInUse(t *testing.T) {
+	w := newWorker(t, 100, 2)
+	a := newAgent()
+	all := run(t, w, a, w.Admit(0, request(1, 0, seqTokens(0, 3*bs+1), nil)))
+	// Request 2 starts and holds its blocks; request 1's are idle.
+	w.Admit(sm.Time(time.Second), request(2, sm.Time(time.Second), seqTokens(100, 2*bs+1), seqTokens(900, 4*bs)))
+	out := w.ClearCache()
+	if len(out.Events) != 1 || out.Events[0].Kind != agent.AllCleared || out.Events[0].Seq != all.Events[len(all.Events)-1].Seq+1 {
+		t.Fatalf("clear reported %+v after %d events", out.Events, len(all.Events))
+	}
+	if k := keys.DeriveChain(testNS.ID(), bs, seqTokens(0, 3*bs+1)); w.Cached(k[0]) {
+		t.Fatal("an idle block survived the clear")
+	}
+	if err := w.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
