@@ -266,3 +266,25 @@ func TestConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentRenewsItsWorkersLease(t *testing.T) {
+	cfg := testConfig()
+	cfg.Registry, cfg.RenewEvery = "registry", 10*time.Millisecond
+	a := New(cfg)
+	if next, ok := a.NextTick(); !ok || next != 0 {
+		t.Fatalf("first renewal not due at once: %v %v", next, ok)
+	}
+	out := a.Tick(0)
+	if len(out) != 1 || out[0].To != "registry" {
+		t.Fatalf("out %+v", out)
+	}
+	if r := out[0].Msg.(*sm.LeaseRenew); r.Worker != 7 || r.Incarnation != 1 {
+		t.Fatalf("renewal %+v", r)
+	}
+	if next, _ := a.NextTick(); next != 10*ms {
+		t.Fatalf("next renewal at %v, want 10ms", next)
+	}
+	if out := a.Tick(5 * ms); len(out) != 0 {
+		t.Fatal("renewed early")
+	}
+}

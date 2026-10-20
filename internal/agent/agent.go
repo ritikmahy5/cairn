@@ -43,6 +43,10 @@ type Config struct {
 	Map *shardmap.Map
 	// Routers receive load samples.
 	Routers []sm.NodeID
+	// Registry, if set, holds the worker's liveness lease, renewed every
+	// RenewEvery with the worker epoch as its incarnation.
+	Registry   sm.NodeID
+	RenewEvery time.Duration
 
 	MaxBatch        int
 	BatchDelay      time.Duration
@@ -57,6 +61,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("agent: segment length must be at least 1, got %d", c.SegmentLen)
 	case c.Map == nil:
 		return fmt.Errorf("agent: no shard map")
+	case c.Registry != "" && c.RenewEvery <= 0:
+		return fmt.Errorf("agent: lease renewal interval must be positive, got %v", c.RenewEvery)
 	case c.MaxBatch < 1 || c.BatchDelay < 0 || c.ReplayBuffer < 1 || c.RetransmitAfter <= 0:
 		return fmt.Errorf("agent: max batch %d, batch delay %v, replay buffer %d, retransmit %v out of range",
 			c.MaxBatch, c.BatchDelay, c.ReplayBuffer, c.RetransmitAfter)
@@ -127,6 +133,7 @@ type Agent struct {
 	resident  map[keys.BlockKey]uint8
 	opVersion uint64
 	streams   map[uint32]*stream // by shard
+	nextRenew sm.Time            // when the lease is next renewed; 0 renews at once
 	stats     Stats
 }
 
@@ -334,10 +341,14 @@ func (a *Agent) resend(st *stream, to sm.NodeID, from uint64) []sm.Envelope {
 	return out
 }
 
-// Tick flushes batches whose delay has passed and retransmits batches that
-// a replica has not acknowledged in time.
+// Tick renews the lease when due, flushes batches whose delay has passed and
+// retransmits batches that a replica has not acknowledged in time.
 func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 	var out []sm.Envelope
+	if a.cfg.Registry != "" && now >= a.nextRenew {
+		out = append(out, sm.Envelope{To: a.cfg.Registry, Msg: &sm.LeaseRenew{Worker: a.cfg.Worker, Incarnation: a.cfg.WorkerEpoch}})
+		a.nextRenew = now.Add(a.cfg.RenewEvery)
+	}
 	for _, id := range slices.Sorted(maps.Keys(a.streams)) {
 		st := a.streams[id]
 		if len(st.pending) > 0 && now.Sub(st.pendingSince) >= a.cfg.BatchDelay {
@@ -364,6 +375,9 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 		if !ok || t < next {
 			next, ok = t, true
 		}
+	}
+	if a.cfg.Registry != "" {
+		consider(a.nextRenew)
 	}
 	for _, st := range a.streams {
 		if len(st.pending) > 0 {
