@@ -1,0 +1,115 @@
+package live
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ritikmahy5/cairn/internal/index"
+	"github.com/ritikmahy5/cairn/internal/route"
+)
+
+// Metrics are read from the state machines on their own loops at scrape
+// time, so exporting them takes no locks in the machines and costs nothing
+// between scrapes.
+
+// scrapeTimeout bounds how long a scrape waits for a busy loop.
+const scrapeTimeout = 2 * time.Second
+
+type metric struct {
+	desc  *prometheus.Desc
+	kind  prometheus.ValueType
+	value func() float64
+}
+
+type collector struct {
+	mu      sync.Mutex // concurrent scrapes share the values read
+	metrics []metric
+	read    func(ctx context.Context) error // refreshes the values the metrics read
+}
+
+func (c *collector) Describe(ch chan<- *prometheus.Desc) {
+	for _, m := range c.metrics {
+		ch <- m.desc
+	}
+}
+
+func (c *collector) Collect(ch chan<- prometheus.Metric) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
+	if err := c.read(ctx); err != nil {
+		for _, m := range c.metrics {
+			ch <- prometheus.NewInvalidMetric(m.desc, err)
+		}
+		return
+	}
+	for _, m := range c.metrics {
+		ch <- prometheus.MustNewConstMetric(m.desc, m.kind, m.value())
+	}
+}
+
+func counter(name, help string, labels prometheus.Labels, v func() float64) metric {
+	return metric{desc: prometheus.NewDesc(name, help, nil, labels), kind: prometheus.CounterValue, value: v}
+}
+
+func gauge(name, help string, labels prometheus.Labels, v func() float64) metric {
+	return metric{desc: prometheus.NewDesc(name, help, nil, labels), kind: prometheus.GaugeValue, value: v}
+}
+
+// ReplicaCollector exports a replica's counters and sizes.
+func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Collector {
+	type snapshot struct {
+		st            index.Stats
+		keys, entries int
+	}
+	var snap snapshot
+	c := &collector{read: func(ctx context.Context) error {
+		v, err := Query(ctx, s.loop, func() snapshot {
+			k, e := s.replica.Size()
+			return snapshot{s.replica.Stats(), k, e}
+		})
+		snap = v
+		return err
+	}}
+	u := func(f func() uint64) func() float64 { return func() float64 { return float64(f()) } }
+	c.metrics = []metric{
+		counter("cairn_replica_batches_total", "Mutation batches received.", labels, u(func() uint64 { return snap.st.Batches })),
+		counter("cairn_replica_duplicate_batches_total", "Batches already applied when they arrived.", labels, u(func() uint64 { return snap.st.Duplicates })),
+		counter("cairn_replica_mutations_applied_total", "Mutations applied.", labels, u(func() uint64 { return snap.st.Applied })),
+		counter("cairn_replica_early_batches_total", "Batches held because an earlier batch of their stream was missing.", labels, u(func() uint64 { return snap.st.EarlyHeld })),
+		counter("cairn_replica_replay_requests_total", "Requests to agents to resend a stream from a gap.", labels, u(func() uint64 { return snap.st.ReplayRequests })),
+		counter("cairn_replica_wrong_epoch_total", "Batches and lookups under a shard map this replica does not serve.", labels, u(func() uint64 { return snap.st.WrongShardOrEpoch })),
+		counter("cairn_replica_lookups_total", "Lookups answered.", labels, u(func() uint64 { return snap.st.Lookups })),
+		counter("cairn_replica_replies_dropped_total", "Acknowledgements and lookup answers whose connection was gone or full.", labels, func() float64 { return float64(s.Dropped.Load()) }),
+		gauge("cairn_replica_keys", "Distinct block keys held.", labels, func() float64 { return float64(snap.keys) }),
+		gauge("cairn_replica_entries", "Block-on-worker entries held, including tombstones.", labels, func() float64 { return float64(snap.entries) }),
+	}
+	return c
+}
+
+// RouterCollector exports a router's counters.
+func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Collector {
+	var st route.Stats
+	c := &collector{read: func(ctx context.Context) error {
+		v, err := Query(ctx, s.loop, s.router.Stats)
+		st = v
+		return err
+	}}
+	u := func(f func() uint64) func() float64 { return func() float64 { return float64(f()) } }
+	c.metrics = []metric{
+		counter("cairn_router_decisions_total", "Requests routed.", labels, u(func() uint64 { return st.Decisions })),
+		counter("cairn_router_lookups_sent_total", "Segment lookups sent to replicas, hedges included.", labels, u(func() uint64 { return st.LookupsSent })),
+		counter("cairn_router_lookup_responses_total", "Segment lookup answers used.", labels, u(func() uint64 { return st.LookupResponses })),
+		counter("cairn_router_lookup_late_total", "Lookup answers that arrived after their segment was settled.", labels, u(func() uint64 { return st.LateResponses })),
+		counter("cairn_router_lookup_timeouts_total", "Segments counted as unmatched because no answer came in time.", labels, u(func() uint64 { return st.LookupTimeouts })),
+		counter("cairn_router_hedges_total", "Second lookups sent to another replica of a slow segment.", labels, u(func() uint64 { return st.Hedges })),
+		counter("cairn_router_wrong_epoch_responses_total", "Lookup answers under another shard map.", labels, u(func() uint64 { return st.WrongEpochResponses })),
+		counter("cairn_router_lookup_errors_total", "Lookup calls that failed in transport.", labels, func() float64 { return float64(s.LookupErrors.Load()) }),
+		counter("cairn_router_stale_load_samples_total", "Load samples older than the last one seen.", labels, u(func() uint64 { return st.StaleLoadSamples })),
+	}
+	return c
+}

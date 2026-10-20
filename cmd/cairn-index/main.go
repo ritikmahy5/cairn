@@ -18,10 +18,12 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -31,6 +33,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/index"
 	"github.com/ritikmahy5/cairn/internal/live"
 	"github.com/ritikmahy5/cairn/internal/membership"
+	"github.com/ritikmahy5/cairn/internal/obs"
 	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -51,6 +54,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	prefix := fs.String("prefix", "/cairn", "etcd key prefix")
 	announceTTL := fs.Duration("announce-ttl", 3*time.Second, "lease time-to-live of this replica's announcement (whole seconds)")
 	mapWait := fs.Duration("map-wait", time.Minute, "how long to wait for a shard map to be published")
+	metrics := fs.String("metrics", ":9100", "Prometheus metrics listen address (empty: no metrics)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -60,7 +64,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
-	if err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
+	if err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *metrics, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
 		log.Error("cairn-index failed", "err", err)
 		return 1
 	}
@@ -68,7 +72,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen string, endpoints []string,
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, metrics string, endpoints []string,
 	prefix string, announceTTL, mapWait time.Duration) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -120,9 +124,27 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
 
+	ann := membership.Announcement{Kind: "replica", Node: node, Addr: first.Addrs[node], MapEpoch: first.Map.Epoch()}
+	if metrics != "" {
+		reg := obs.NewRegistry()
+		reg.MustRegister(srv.ReplicaCollector(prometheus.Labels{"node": string(node), "shard": strconv.FormatUint(uint64(*shard), 10)}))
+		mlis, err := net.Listen("tcp", metrics)
+		if err != nil {
+			return err
+		}
+		if ann.MetricsAddr, err = live.MetricsAddr(ann.Addr, mlis.Addr().String()); err != nil {
+			return err
+		}
+		go func() {
+			if err := obs.Serve(ctx, mlis, reg); err != nil {
+				log.Error("metrics server failed", "err", err)
+			}
+		}()
+	}
+
 	go srv.Run(ctx)
 	hs.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
-	log.Info("serving", "shard", *shard, "map_epoch", first.Map.Epoch(), "listen", lis.Addr().String(), "addr", first.Addrs[node])
-	return live.ServeAnnounced(ctx, gs, lis, m, membership.Announcement{Kind: "replica", Node: node, Addr: first.Addrs[node],
-		MapEpoch: first.Map.Epoch()}, announceTTL)
+	log.Info("serving", "shard", *shard, "map_epoch", first.Map.Epoch(), "listen", lis.Addr().String(), "addr", ann.Addr,
+		"metrics", ann.MetricsAddr)
+	return live.ServeAnnounced(ctx, gs, lis, m, ann, announceTTL)
 }

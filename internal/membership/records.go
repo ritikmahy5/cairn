@@ -45,6 +45,8 @@ type Announcement struct {
 	Node     sm.NodeID `json:"node"`
 	Addr     string    `json:"addr"`
 	MapEpoch uint64    `json:"map_epoch,omitempty"` // the shard map it serves, if any
+	// MetricsAddr is where it serves Prometheus metrics at /metrics, if it does.
+	MetricsAddr string `json:"metrics_addr,omitempty"`
 }
 
 // Key layout under a prefix (by default /cairn):
