@@ -94,6 +94,7 @@ type Worker struct {
 	used    int // allocated blocks: cached plus private
 	queue   []*job
 	running []*job
+	seq     uint64 // the last engine event's sequence number
 	// Rejected counts requests that could never fit in the cache.
 	Rejected int
 }
@@ -179,7 +180,32 @@ func (w *Worker) Admit(now sm.Time, r *Request) Output {
 		return Output{}
 	}
 	w.queue = append(w.queue, &job{req: r})
-	return w.startQueued(now)
+	return w.numbered(w.startQueued(now))
+}
+
+// numbered gives out's events the next sequence numbers, as an engine
+// numbers the events it publishes, so a consumer can tell if it missed some.
+func (w *Worker) numbered(out Output) Output {
+	for i := range out.Events {
+		w.seq++
+		out.Events[i].Seq = w.seq
+	}
+	return out
+}
+
+// ClearCache drops every cached block that no running request is using
+// and reports the cache cleared, as an engine's prefix-cache reset does.
+// Blocks in use stay cached, so afterwards the worker may hold blocks its
+// agent has forgotten: lost reuse, never a false match.
+func (w *Worker) ClearCache() Output {
+	for b := w.lruHead; b != nil; {
+		next := b.next
+		w.unlink(b)
+		delete(w.cached, b.key)
+		w.used--
+		b = next
+	}
+	return w.numbered(Output{Events: []agent.EngineEvent{{Kind: agent.AllCleared}}})
 }
 
 // startQueued starts queued requests in arrival order while a slot is free
@@ -259,7 +285,7 @@ func (w *Worker) Advance(now sm.Time) Output {
 		out.Finished = append(out.Finished, Finished{Request: j.req, FirstToken: j.firstToken, Done: j.done})
 		out.merge(w.startQueued(j.done))
 	}
-	return out
+	return w.numbered(out)
 }
 
 // nextDue returns the running job whose next phase is due earliest at or
