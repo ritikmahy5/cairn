@@ -2,6 +2,7 @@ package route
 
 import (
 	"encoding/binary"
+	"math"
 	"math/rand/v2"
 
 	"github.com/ritikmahy5/cairn/internal/keys"
@@ -82,9 +83,11 @@ func (LeastLoaded) Choose(a Ask, cands []Candidate) Choice {
 }
 
 // Score minimizes α·(prefill tokens not reused) + β·(queued prefill tokens)
-// over the workers whose outstanding requests are at most (1+ε) times the
-// mean, so no worker takes more than its share even when it holds the most
-// popular prefixes. Every cache-aware policy uses this scoring, so they
+// over the workers that stay within the cap of consistent hashing with
+// bounded loads: counting the new request, no worker may hold more than
+// ⌈(1+ε)·(outstanding+1)/workers⌉ requests. No worker takes much more than
+// its share even when it holds the most popular prefixes, and at low load
+// the ceiling still leaves room to follow the cache. Every cache-aware policy uses this scoring, so they
 // differ only in what they believe each worker has cached. Ties go by the
 // request's first block, so equal prefixes break ties the same way.
 type Score struct {
@@ -100,11 +103,11 @@ func (p Score) Choose(a Ask, cands []Candidate) Choice {
 	for _, c := range cands {
 		total += c.Outstanding
 	}
-	mean := float64(float64(total) / float64(len(cands)))
-	limit := float64(float64(1+p.Epsilon) * mean)
+	share := float64(float64(total+1) / float64(len(cands)))
+	limit := math.Ceil(float64(float64(1+p.Epsilon) * share))
 	best, bestCost := -1, 0.0
 	for i, c := range cands {
-		if float64(c.Outstanding) > limit {
+		if float64(c.Outstanding+1) > limit {
 			continue
 		}
 		newTokens := a.InputTokens - c.Matched*a.BlockSize

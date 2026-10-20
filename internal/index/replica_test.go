@@ -267,7 +267,7 @@ func TestLongestPrefixCountsLeadingLiveKeysPerWorker(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
-	out := r.Handle(5, "router", &sm.LookupRequest{ID: 99, Keys: chain})
+	out := r.Handle(5, "router", &sm.LookupRequest{ID: 99, Keys: chain, MapEpoch: 1})
 	resp, ok := out[0].Msg.(*sm.LookupResponse)
 	if len(out) != 1 || out[0].To != "router" || !ok || resp.ID != 99 || resp.ServedMapEpoch != 1 || !slices.Equal(resp.Matches, want) {
 		t.Fatalf("lookup response %+v", out)
@@ -279,5 +279,14 @@ func TestInvalidOpsAreCountedNotApplied(t *testing.T) {
 	r.Handle(0, "agent", batch(streamOf(1, 1), 1, sm.Mutation{Key: key(1), OpVersion: 1}))
 	if r.Stats().InvalidMutations != 1 || len(r.LiveKeys(1)) != 0 {
 		t.Fatalf("stats %+v", r.Stats())
+	}
+}
+
+func TestLookupsUnderAnotherShardMapGetNoMatches(t *testing.T) {
+	r := NewReplica(testConfig())
+	r.Handle(0, "agent", batch(streamOf(1, 1), 1, put(key(1), 1)))
+	resp := r.Handle(1, "router", &sm.LookupRequest{ID: 1, Keys: []keys.BlockKey{key(1)}, MapEpoch: 2})[0].Msg.(*sm.LookupResponse)
+	if len(resp.Matches) != 0 || resp.ServedMapEpoch != 1 {
+		t.Fatalf("response %+v", resp)
 	}
 }

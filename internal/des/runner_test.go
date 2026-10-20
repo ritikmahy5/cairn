@@ -218,7 +218,10 @@ func TestIndexFidelityWithAPerfectNetwork(t *testing.T) {
 
 		// Control: with network latency and batching the index lags the
 		// workers, and the same comparison must notice.
-		_, lagging := runCollect(t, smallConfig(t, p), nil)
+		lagCfg := smallConfig(t, p)
+		lagCfg.Network.Latency.MedianUs, lagCfg.Network.Latency.P99Us = 2000, 20000
+		lagCfg.Index.Batch.MaxDelayMs = 20
+		_, lagging := runCollect(t, lagCfg, nil)
 		lag := 0
 		for _, r := range lagging {
 			if r.ClaimedBlocks != r.TrueBlocks {

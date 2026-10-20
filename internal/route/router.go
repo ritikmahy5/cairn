@@ -135,12 +135,20 @@ type Decision struct {
 type Stats struct {
 	Decisions, LookupsSent, LookupResponses, LateResponses uint64
 	LookupTimeouts, EarlyTerminations, StaleLoadSamples    uint64
+	WrongEpochResponses                                    uint64
 }
 
 type load struct {
-	at                         sm.Time // when the last sample was taken
-	outstanding, queuedTokens  int64   // from the last sample
-	pendingReqs, pendingTokens int64   // routed here since
+	at                        sm.Time // when the last sample was taken
+	outstanding, queuedTokens int64   // from the last sample
+	// routed lists requests sent to the worker that a sample may not
+	// reflect yet, oldest first.
+	routed []routedRequest
+}
+
+type routedRequest struct {
+	at     sm.Time
+	tokens int64
 }
 
 type segment struct {
@@ -286,7 +294,14 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		r.stats.LookupResponses++
 		p := r.pending[l.request]
 		p.inflight--
-		p.results[l.segment] = segment{done: true, matches: m.Matches}
+		if m.ServedMapEpoch != r.cfg.MapEpoch {
+			// Answered under another shard map: the replica may not own
+			// these keys, so the segment counts as unmatched.
+			r.stats.WrongEpochResponses++
+			p.results[l.segment] = segment{done: true, failed: true}
+		} else {
+			p.results[l.segment] = segment{done: true, matches: m.Matches}
+		}
 		return r.advance(now, p)
 	case *sm.LoadSample:
 		l := r.loads[m.Worker]
@@ -295,7 +310,12 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 			return nil, nil
 		}
 		l.at, l.outstanding, l.queuedTokens = m.At, int64(m.Running)+int64(m.Queued), m.QueuedTokens
-		l.pendingReqs, l.pendingTokens = 0, 0
+		// Keep only what was routed after the sample was taken.
+		n := 0
+		for n < len(l.routed) && l.routed[n].at <= m.At {
+			n++
+		}
+		l.routed = l.routed[n:]
 		return nil, nil
 	case *sm.MutationBatch:
 		if r.replica == nil {
@@ -360,8 +380,7 @@ func (r *Router) decide(submitted, now sm.Time, req Request, a Ask, matched map[
 	chosen := cands[c.Index]
 	newTokens := len(req.Tokens) - chosen.Matched*r.bs
 	l := r.loads[c.Worker]
-	l.pendingReqs++
-	l.pendingTokens += int64(newTokens)
+	l.routed = append(l.routed, routedRequest{at: now, tokens: int64(newTokens)})
 	r.stats.Decisions++
 	return Decision{
 		RequestID: req.ID, Worker: c.Worker, Claimed: chosen.Matched, NewPrefillTokens: newTokens,
@@ -378,7 +397,11 @@ func (r *Router) loadOf(w sm.WorkerID) (outstanding, queuedTokens int64) {
 		return r.cfg.TrueLoad(w)
 	}
 	l := r.loads[w]
-	return l.outstanding + l.pendingReqs, l.queuedTokens + l.pendingTokens
+	tokens := l.queuedTokens
+	for _, rr := range l.routed {
+		tokens += rr.tokens
+	}
+	return l.outstanding + int64(len(l.routed)), tokens
 }
 
 // Tick times out lookups that have not answered; their segments count as

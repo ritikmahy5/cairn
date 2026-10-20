@@ -128,9 +128,15 @@ func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelop
 		return r.ingest(now, from, m)
 	case *sm.LookupRequest:
 		r.stats.Lookups++
-		return []sm.Envelope{{To: from, Msg: &sm.LookupResponse{
-			ID: m.ID, Matches: r.LongestPrefix(m.Keys), ServedMapEpoch: r.cfg.MapEpoch,
-		}}}
+		resp := &sm.LookupResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch}
+		if m.MapEpoch == r.cfg.MapEpoch {
+			resp.Matches = r.LongestPrefix(m.Keys)
+		} else {
+			// Under another shard map these keys may not be ours: answer
+			// with our epoch only, so the router refreshes its map.
+			r.stats.WrongShardOrEpoch++
+		}
+		return []sm.Envelope{{To: from, Msg: resp}}
 	default:
 		panic(fmt.Sprintf("index: replica cannot handle %T", m))
 	}

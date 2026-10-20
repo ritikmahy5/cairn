@@ -55,8 +55,8 @@ func TestScorePrefersReuseWithinTheLoadCap(t *testing.T) {
 		{Worker: 2, Matched: 6, Outstanding: 1, QueuedTokens: 100},
 		{Worker: 3, Matched: 0, Outstanding: 0, QueuedTokens: 0},
 	}
-	// Mean outstanding 3.33, cap (1+0.25)·3.33 = 4.2: worker 1 is not
-	// eligible even though its prefill queue is empty.
+	// Cap ⌈1.25·(10+1)/3⌉ = 5 requests including the new one: worker 1 (9
+	// outstanding) is not eligible even though its prefill queue is empty.
 	c := Score{Alpha: 1, Beta: 0, Epsilon: 0.25}.Choose(askOf(7, 7), cands)
 	if c.Worker != 2 {
 		t.Fatalf("chose %d, want 2 (most reuse among eligible)", c.Worker)
@@ -132,11 +132,19 @@ func TestApproximateRouterRemembersItsOwnDecisions(t *testing.T) {
 	if first[0].Claimed != 0 || second[0].Worker != first[0].Worker || second[0].Claimed != 5 {
 		t.Fatalf("first %+v, second %+v", first[0], second[0])
 	}
-	// A small assumed capacity forgets old prefixes.
+	// A small assumed cache keeps a prompt's first blocks, the ones that
+	// can still match, and forgets its deepest ones.
 	small := newRouter(t, Config{Source: SourceApproximate, ApproxCapacity: 3})
 	small.Submit(0, Request{ID: 1, Tokens: prompt})
-	if d, _ := small.Submit(1, Request{ID: 2, Tokens: prompt}); d[0].Claimed != 0 {
-		t.Fatalf("claimed %d blocks although only the last 3 are remembered", d[0].Claimed)
+	if d, _ := small.Submit(1, Request{ID: 2, Tokens: prompt}); d[0].Claimed != 3 {
+		t.Fatalf("claimed %d blocks; the first 3 should be remembered", d[0].Claimed)
+	}
+	// A second prompt pushes out the first one's blocks, deepest first, and
+	// what remains of the first prompt is still a usable prefix.
+	other := toks(1000, 2*bs+1)
+	small.Submit(2, Request{ID: 3, Tokens: other})
+	if d, _ := small.Submit(3, Request{ID: 4, Tokens: prompt}); d[0].Claimed != 1 {
+		t.Fatalf("claimed %d blocks of the first prompt, want its 1 remaining head block", d[0].Claimed)
 	}
 }
 
@@ -324,5 +332,54 @@ func TestConfigValidation(t *testing.T) {
 		if cfg.Validate() == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The cap is ⌈(1+ε)·(outstanding+1)/workers⌉ including the new request.
+// With 3 requests on 4 workers it is ⌈1.25·4/4⌉ = 2, so a worker already
+// serving one request can still take a request that matches its cache; a
+// cap of (1+ε)·mean without the ceiling (0.94) would exclude it. With 1
+// request on 4 workers the cap is 1: the rule spreads very light load.
+func TestLoadCapFollowsBoundedLoadHashing(t *testing.T) {
+	cands := []Candidate{{Worker: 1, Matched: 8, Outstanding: 1}, {Worker: 2, Outstanding: 1}, {Worker: 3, Outstanding: 1}, {Worker: 4}}
+	if c := (Score{Alpha: 1, Epsilon: 0.25}).Choose(askOf(1, 1), cands); c.Worker != 1 {
+		t.Fatalf("chose %d; worker 1 is within the cap and has the match", c.Worker)
+	}
+	light := []Candidate{{Worker: 1, Matched: 8, Outstanding: 1}, {Worker: 2}, {Worker: 3}, {Worker: 4}}
+	if c := (Score{Alpha: 1, Epsilon: 0.25}).Choose(askOf(1, 1), light); c.Worker == 1 {
+		t.Fatal("worker 1 exceeds the cap of 1 but was chosen")
+	}
+}
+
+// A sample taken before some routed requests must not erase them.
+func TestLateSampleKeepsLaterRoutedRequests(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceNone, Policy: LeastLoaded{}, Workers: workers(2)})
+	r.Submit(10, Request{ID: 1, Tokens: toks(0, 40)})
+	r.Submit(10, Request{ID: 2, Tokens: toks(0, 40)})
+	r.Handle(11, "agent-1", &sm.LoadSample{Worker: 1, At: 5})
+	r.Handle(11, "agent-2", &sm.LoadSample{Worker: 2, At: 5})
+	o1, _ := r.loadOf(1)
+	o2, _ := r.loadOf(2)
+	if o1+o2 != 2 {
+		t.Fatalf("outstanding %d + %d after a sample older than both decisions, want 2", o1, o2)
+	}
+	r.Handle(12, "agent-1", &sm.LoadSample{Worker: 1, At: 12, Running: 1})
+	if o, _ := r.loadOf(1); o != 1 {
+		t.Fatalf("worker 1 outstanding %d after a sample covering its request, want 1", o)
+	}
+}
+
+func TestLookupsAnsweredUnderAnotherShardMapCountAsUnmatched(t *testing.T) {
+	g := newLookupRig(t, 4, map[sm.WorkerID]int{1: 8})
+	_, out := g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	var d []Decision
+	for _, e := range out {
+		resp := g.replica.Handle(1, "router", e.Msg)[0].Msg.(*sm.LookupResponse)
+		resp.ServedMapEpoch = 2
+		ds, _ := g.router.Handle(1, "replica", resp)
+		d = append(d, ds...)
+	}
+	if len(d) != 1 || d[0].Claimed != 0 || g.router.Stats().WrongEpochResponses == 0 {
+		t.Fatalf("decision %+v stats %+v", d, g.router.Stats())
 	}
 }

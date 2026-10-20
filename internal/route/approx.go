@@ -37,7 +37,12 @@ func (a *approxIndex) routed(w sm.WorkerID, chain []keys.BlockKey) {
 		c = &approxCache{nodes: map[keys.BlockKey]*approxNode{}}
 		a.workers[w] = c
 	}
-	for _, k := range chain {
+	// Touch the chain from its last block to its first, so the first block
+	// is the most recently used and a full cache forgets the deepest blocks
+	// first. Forgetting a prefix's head would strand every block after it,
+	// since a match stops at the first missing block.
+	for i := len(chain) - 1; i >= 0; i-- {
+		k := chain[i]
 		if n, ok := c.nodes[k]; ok {
 			c.unlink(n)
 			c.pushBack(n)
