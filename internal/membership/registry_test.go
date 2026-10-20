@@ -22,7 +22,7 @@ func updates(t *testing.T, out []sm.Envelope) []*sm.MembershipUpdate {
 }
 
 func TestLeasesExpireUnlessRenewed(t *testing.T) {
-	g := NewRegistry(30*time.Millisecond, []sm.NodeID{"router"})
+	g := NewRegistry(30*time.Millisecond, 0, []sm.NodeID{"router"})
 	if u := updates(t, g.Handle(0, "agent-1", &sm.LeaseRenew{Worker: 1, Incarnation: 1})); len(u) != 1 || !u[0].Alive {
 		t.Fatalf("first renewal: %+v", u)
 	}
@@ -48,7 +48,7 @@ func TestLeasesExpireUnlessRenewed(t *testing.T) {
 }
 
 func TestNewIncarnationsReplaceOldOnes(t *testing.T) {
-	g := NewRegistry(time.Second, []sm.NodeID{"router"})
+	g := NewRegistry(time.Second, 0, []sm.NodeID{"router"})
 	g.Handle(0, "agent-1", &sm.LeaseRenew{Worker: 1, Incarnation: 1})
 	if u := updates(t, g.Handle(1*ms, "agent-1", &sm.LeaseRenew{Worker: 1, Incarnation: 2})); len(u) != 1 || u[0].Incarnation != 2 {
 		t.Fatalf("restart: %+v", u)
@@ -60,5 +60,40 @@ func TestNewIncarnationsReplaceOldOnes(t *testing.T) {
 	g.Tick(sm.Time(2 * time.Second))
 	if u := updates(t, g.Handle(sm.Time(3*time.Second), "agent-1", &sm.LeaseRenew{Worker: 1, Incarnation: 2})); len(u) != 1 || !u[0].Alive {
 		t.Fatalf("return after expiry: %+v", u)
+	}
+}
+
+func TestRegistrySendsHeartbeatsAndExtendsLeasesOnResume(t *testing.T) {
+	g := NewRegistry(3*time.Second, time.Second, []sm.NodeID{"router"})
+	beats := func(out []sm.Envelope) int {
+		n := 0
+		for _, e := range out {
+			if _, ok := e.Msg.(*sm.MembershipHeartbeat); ok {
+				n++
+			}
+		}
+		return n
+	}
+	if n := beats(g.Tick(0)); n != 1 {
+		t.Fatalf("%d heartbeats at start", n)
+	}
+	if next, _ := g.NextTick(); next != sm.Time(time.Second) {
+		t.Fatalf("next tick %v, want the next heartbeat at 1 s", next)
+	}
+	g.Handle(0, "agent-1", &sm.LeaseRenew{Worker: 1, Incarnation: 1})
+	// Unreachable from 1 s to 10 s: nothing could renew. Coming back, the
+	// lease gets a full time-to-live instead of expiring at once.
+	g.Resume(sm.Time(10 * time.Second))
+	for _, e := range g.Tick(sm.Time(10 * time.Second)) {
+		if u, ok := e.Msg.(*sm.MembershipUpdate); ok && !u.Alive {
+			t.Fatal("a lease expired on resume")
+		}
+	}
+	if _, expired := g.ExpiredAt(1); expired {
+		t.Fatal("lease expired on resume")
+	}
+	g.Tick(sm.Time(13 * time.Second))
+	if at, expired := g.ExpiredAt(1); !expired || at != sm.Time(13*time.Second) {
+		t.Fatalf("lease expiry %v %v, want 13 s", at, expired)
 	}
 }

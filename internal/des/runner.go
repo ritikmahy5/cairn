@@ -49,6 +49,13 @@ type RunOutput struct {
 	Retries int
 	// Hedges counts second lookups the routers sent to slow segments.
 	Hedges uint64
+	// Faults counts what injected faults did.
+	Faults FaultStats
+	// FrozenDecisions were made by load alone while routers had heard no
+	// membership heartbeat for longer than their maximum freeze.
+	FrozenDecisions uint64
+	// ReplicaLookups counts the lookups each index replica answered.
+	ReplicaLookups map[sm.NodeID]uint64
 	// AgentStats and ReplicaStats are the counters of every agent and of
 	// every replica (routers' full replicas included), summed.
 	AgentStats   agent.Stats
@@ -124,17 +131,21 @@ type inflight struct {
 }
 
 type runner struct {
-	cfg      *config.Config
-	sched    *Scheduler
-	net      *Network
-	ns       keys.Namespace
-	nsID     keys.NamespaceID
-	bs       int
-	feed     bool // whether workers' cache events reach the index
-	workers  []*sim.Worker
-	agents   []*agent.Agent
-	replicas [][]*index.Replica // [shard][replica]
-	routers  []*route.Router
+	cfg     *config.Config
+	sched   *Scheduler
+	net     *Network
+	ns      keys.Namespace
+	nsID    keys.NamespaceID
+	bs      int
+	feed    bool // whether workers' cache events reach the index
+	workers []*sim.Worker
+	agents  []*agent.Agent
+	// The configurations they were built from, for restarts.
+	workerCfgs []sim.WorkerConfig
+	agentCfgs  []agent.Config
+	faults     *injector
+	replicas   [][]*index.Replica // [shard][replica]
+	routers    []*route.Router
 	// cells are the groups of workers and the routers serving them: one
 	// group of everything, except under the cells baseline.
 	cells   []cell
@@ -203,6 +214,16 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	for _, a := range r.agents {
 		r.out.AgentStats = r.out.AgentStats.Plus(a.Stats())
 	}
+	r.out.Faults = r.faults.Stats()
+	for _, rt := range r.routers {
+		r.out.FrozenDecisions += rt.Stats().FrozenDecisions
+	}
+	r.out.ReplicaLookups = map[sm.NodeID]uint64{}
+	for s, reps := range r.replicas {
+		for i, rep := range reps {
+			r.out.ReplicaLookups[replicaNode(s, i)] = rep.Stats().Lookups
+		}
+	}
 	if r.feed {
 		for _, view := range r.replicaViews() {
 			for _, rep := range view {
@@ -237,17 +258,19 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	}
 	ids := setup.Workers(c)
 	for _, id := range ids {
-		worker := sim.NewWorker(sim.WorkerConfig{
+		wc := sim.WorkerConfig{
 			ID: id, BlockSize: r.bs, CapacityBlocks: c.Fleet.CapacityBlocks, MaxConcurrency: c.Fleet.MaxConcurrency,
 			Cost: cost, Namespace: r.nsID,
-		})
-		r.workers = append(r.workers, worker)
+		}
+		r.workerCfgs = append(r.workerCfgs, wc)
+		r.workers = append(r.workers, sim.NewWorker(wc))
 		w := int(id)
 		// Requests reach a worker directly (see decided); its node only
 		// completes request phases on time.
+		// Closures look the worker up each time: a restart replaces it.
 		r.addNode(&node{id: workerNode(w),
-			tick:     func(now sm.Time) { r.workerOutput(w, worker.Advance(now)) },
-			deadline: worker.NextTick,
+			tick:     func(now sm.Time) { r.workerOutput(w, r.workers[w-1].Advance(now)) },
+			deadline: func() (sm.Time, bool) { return r.workers[w-1].NextTick() },
 		})
 	}
 
@@ -262,7 +285,7 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 		r.cells = append(r.cells, cl)
 	}
 	r.grace = setup.Ms(c.Membership.GraceMs)
-	r.registry = membership.NewRegistry(setup.Ms(c.Membership.LeaseTTLMs), routerIDs)
+	r.registry = membership.NewRegistry(setup.Ms(c.Membership.LeaseTTLMs), setup.Ms(c.Membership.RenewMs), routerIDs)
 	r.addNode(&node{id: registryNode,
 		handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(registryNode, r.registry.Handle(now, from, m)) },
 		tick:     func(now sm.Time) { r.send(registryNode, r.registry.Tick(now)) },
@@ -307,21 +330,26 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 
 	for i, id := range ids {
 		ci := r.cellOfWorker(id)
-		r.agents = append(r.agents, agent.New(setup.Agent(c, id, 1, cellMaps[ci], r.routerNames(r.cells[ci]), registryNode)))
-		a := r.agents[i]
+		ac := setup.Agent(c, id, 1, cellMaps[ci], r.routerNames(r.cells[ci]), registryNode)
+		r.agentCfgs = append(r.agentCfgs, ac)
+		r.agents = append(r.agents, agent.New(ac))
 		r.addNode(&node{id: agentNode(int(id)),
-			handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(agentNode(int(id)), a.Handle(now, from, m)) },
-			tick:     func(now sm.Time) { r.send(agentNode(int(id)), a.Tick(now)) },
-			deadline: a.NextTick,
+			handle: func(now sm.Time, from sm.NodeID, m sm.Message) {
+				r.send(agentNode(int(id)), r.agents[i].Handle(now, from, m))
+			},
+			tick:     func(now sm.Time) { r.send(agentNode(int(id)), r.agents[i].Tick(now)) },
+			deadline: func() (sm.Time, bool) { return r.agents[i].NextTick() },
 		})
 	}
 	for s, reps := range r.replicas {
-		for i, rep := range reps {
+		for i := range reps {
 			name := replicaNode(s, i)
 			r.addNode(&node{id: name,
-				handle:   func(now sm.Time, from sm.NodeID, m sm.Message) { r.send(name, rep.Handle(now, from, m)) },
-				tick:     func(now sm.Time) { r.send(name, rep.Tick(now)) },
-				deadline: rep.NextTick,
+				handle: func(now sm.Time, from sm.NodeID, m sm.Message) {
+					r.send(name, r.replicas[s][i].Handle(now, from, m))
+				},
+				tick:     func(now sm.Time) { r.send(name, r.replicas[s][i].Tick(now)) },
+				deadline: func() (sm.Time, bool) { return r.replicas[s][i].NextTick() },
 			})
 		}
 	}
@@ -350,6 +378,9 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 		})
 	}
 
+	if r.faults, err = newInjector(r, streams); err != nil {
+		return err
+	}
 	src, err := setup.Workload(c, streams, trace)
 	if err != nil {
 		return err
@@ -373,17 +404,28 @@ func (r *runner) send(from sm.NodeID, envs []sm.Envelope) {
 			return
 		}
 		msg := e.Msg
+		drop, delay := r.faults.link(from, e.To)
+		if drop {
+			continue
+		}
 		// Lease renewals and membership updates are the control plane: in a
 		// deployment they are etcd leases and watches over TCP, which a lost
 		// packet delays but does not drop. They get latency, not loss.
 		control := from == registryNode || e.To == registryNode
-		r.net.Send(from, e.To, control, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
-			if to.dead {
-				return // delivered to a crashed machine
-			}
-			to.handle(now, from, msg)
-			r.wake(to)
-		})
+		deliver := func() {
+			r.net.Send(from, e.To, control, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
+				if to.dead {
+					return // delivered to a crashed machine
+				}
+				to.handle(now, from, msg)
+				r.wake(to)
+			})
+		}
+		if delay > 0 {
+			r.sched.After(delay, "delayed "+string(from)+">"+string(e.To), func(sm.Time) { deliver() })
+		} else {
+			deliver()
+		}
 	}
 	if n := r.nodes[from]; n != nil {
 		r.wake(n)
@@ -406,8 +448,14 @@ func (r *runner) wake(n *node) {
 	}
 	n.wakeAt, n.waiting = next, true
 	r.sched.At(next, "tick "+string(n.id), func(now sm.Time) {
-		if !n.waiting || n.wakeAt != now || n.dead {
-			return // superseded by an earlier wake-up, or crashed
+		if !n.waiting || n.wakeAt != now {
+			return // superseded by an earlier wake-up
+		}
+		if n.dead {
+			// Crashed: forget the wake-up, or a restart would think one
+			// was still pending and the node would never tick again.
+			n.waiting = false
+			return
 		}
 		n.waiting = false
 		n.tick(now)
@@ -431,6 +479,7 @@ func (r *runner) run() {
 	for _, id := range slices.Sorted(maps.Keys(r.nodes)) {
 		r.wake(r.nodes[id])
 	}
+	r.faults.schedule()
 	for _, c := range r.crashes {
 		r.sched.At(c.at, "crash "+strconv.Itoa(c.worker), func(now sm.Time) { r.crash(now, c.worker) })
 	}
@@ -461,8 +510,8 @@ func (r *runner) run() {
 				outOfRange += a.Stats().ReplayOutOfRange
 			}
 			r.fail(fmt.Errorf("des: index did not settle within %v of the last completion (%d events pending; "+
-				"%d batches dropped from full replay buffers, %d replay requests out of range: a replica that lost "+
-				"a dropped batch cannot recover until digest-based repair exists)",
+				"%d batches dropped from full replay buffers, %d replay requests out of range: without anti-entropy "+
+				"a replica that lost a batch no buffer still holds cannot recover)",
 				drainLimit, r.sched.Pending(), overflow, outOfRange))
 		}
 	}
@@ -614,6 +663,12 @@ func (r *runner) decided(router sm.NodeID, ds []route.Decision) {
 			}
 		}
 		w := int(d.Worker)
+		if drop, _ := r.faults.link(router, workerNode(w)); drop {
+			// The request never reaches the worker; the client times out
+			// and sends it again.
+			r.sched.After(clientRetry, "client retry", func(now sm.Time) { r.retry(now, f) })
+			continue
+		}
 		r.net.Send(router, workerNode(w), true, "request "+strconv.Itoa(w), func(now sm.Time) {
 			if _, dead := r.crashed[w]; dead {
 				// The worker died before the request arrived: the client
@@ -644,8 +699,11 @@ func (r *runner) decided(router sm.NodeID, ds []route.Decision) {
 func (r *runner) workerOutput(w int, out sim.Output) {
 	now := r.sched.Now()
 	a := r.agents[w-1]
-	if r.feed {
+	if r.feed && !r.faults.agentDown(w) {
 		for _, ev := range out.Events {
+			if r.faults.loseEvent(w) {
+				continue // lost on the way from the engine to the agent
+			}
 			r.send(agentNode(w), a.OnEngineEvent(now, ev))
 		}
 	}
@@ -717,8 +775,23 @@ func (r *runner) audit() []results.Invariant {
 		for k := range a.Resident() {
 			got[k] = true
 		}
-		if !maps.Equal(got, r.workers[i].CachedKeys()) && tracks == nil {
-			tracks = fmt.Errorf("worker %d: agent tracks %d keys, worker caches %d", i+1, len(got), len(r.workers[i].CachedKeys()))
+		cached := r.workers[i].CachedKeys()
+		if r.faults.isCold(i + 1) {
+			// The agent may know less than the worker holds, never more,
+			// once it has seen the worker's latest event (a lost final
+			// event shows only when the next one arrives).
+			if a.EngineSeq() != r.workers[i].LastSeq() {
+				continue
+			}
+			for k := range got {
+				if !cached[k] && tracks == nil {
+					tracks = fmt.Errorf("worker %d: agent tracks key %s the worker does not hold", i+1, k)
+				}
+			}
+			continue
+		}
+		if !maps.Equal(got, cached) && tracks == nil {
+			tracks = fmt.Errorf("worker %d: agent tracks %d keys, worker caches %d", i+1, len(got), len(cached))
 		}
 		if s := a.Stats(); (s.UnknownParent > 0 || s.UnknownBlock > 0 || s.InvalidEvents > 0) && tracks == nil {
 			tracks = fmt.Errorf("worker %d: agent could not follow %d events", i+1, s.UnknownParent+s.UnknownBlock+s.InvalidEvents)

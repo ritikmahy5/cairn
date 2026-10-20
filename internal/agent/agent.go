@@ -219,6 +219,10 @@ func (a *Agent) bump() {
 	a.nextRenew = 0
 }
 
+// EngineSeq returns the sequence number of the last numbered engine event
+// the agent processed.
+func (a *Agent) EngineSeq() uint64 { return a.engineSeq }
+
 // WorkerEpoch returns the worker incarnation the agent speaks for.
 func (a *Agent) WorkerEpoch() uint32 { return a.cfg.WorkerEpoch }
 
