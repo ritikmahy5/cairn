@@ -45,55 +45,60 @@ func replicaHolding(chain []keys.BlockKey, held map[sm.WorkerID]int) *index.Repl
 	return r
 }
 
+func askOf(prefix, request uint64) Ask {
+	return Ask{InputTokens: 64, BlockSize: bs, PrefixTie: prefix, RequestTie: request}
+}
+
 func TestScorePrefersReuseWithinTheLoadCap(t *testing.T) {
 	cands := []Candidate{
-		{Worker: 1, Matched: 10, Load: 900}, // most reuse but overloaded
-		{Worker: 2, Matched: 6, Load: 100},
-		{Worker: 3, Matched: 0, Load: 0},
+		{Worker: 1, Matched: 10, Outstanding: 9, QueuedTokens: 0}, // most reuse, every slot busy
+		{Worker: 2, Matched: 6, Outstanding: 1, QueuedTokens: 100},
+		{Worker: 3, Matched: 0, Outstanding: 0, QueuedTokens: 0},
 	}
-	// Mean load 333, cap (1+0.25)·333 = 417: worker 1 is not eligible.
-	c := Score{Alpha: 1, Beta: 0, Epsilon: 0.25}.Choose(64, bs, cands, 7)
+	// Mean outstanding 3.33, cap (1+0.25)·3.33 = 4.2: worker 1 is not
+	// eligible even though its prefill queue is empty.
+	c := Score{Alpha: 1, Beta: 0, Epsilon: 0.25}.Choose(askOf(7, 7), cands)
 	if c.Worker != 2 {
 		t.Fatalf("chose %d, want 2 (most reuse among eligible)", c.Worker)
 	}
 	// With a generous cap, reuse wins outright.
-	if c := (Score{Alpha: 1, Beta: 0, Epsilon: 10}).Choose(64, bs, cands, 7); c.Worker != 1 {
+	if c := (Score{Alpha: 1, Beta: 0, Epsilon: 10}).Choose(askOf(7, 7), cands); c.Worker != 1 {
 		t.Fatalf("chose %d, want 1", c.Worker)
 	}
-	// With load weighted heavily, the idle worker wins.
-	if c := (Score{Alpha: 1, Beta: 10, Epsilon: 10}).Choose(64, bs, cands, 7); c.Worker != 3 {
-		t.Fatalf("chose %d, want 3", c.Worker)
+	// With queued prefill weighted heavily, an idle worker wins.
+	if c := (Score{Alpha: 1, Beta: 10, Epsilon: 10}).Choose(askOf(7, 7), cands); c.Worker == 2 {
+		t.Fatalf("chose %d, the worker with queued prefill", c.Worker)
 	}
 }
 
-func TestTiesAreBrokenConsistentlyByPrefix(t *testing.T) {
+func TestScoreBreaksTiesByPrefixAndLeastLoadedByRequest(t *testing.T) {
 	cands := []Candidate{{Worker: 1}, {Worker: 2}, {Worker: 3}, {Worker: 4}}
-	seen := map[sm.WorkerID]bool{}
+	byPrefix, byRequest := map[sm.WorkerID]bool{}, map[sm.WorkerID]bool{}
 	for tie := uint64(0); tie < 64; tie++ {
-		a := Score{Alpha: 1, Beta: 1}.Choose(16, bs, cands, tie)
-		b := Score{Alpha: 1, Beta: 1}.Choose(16, bs, slices.Clone(cands), tie)
+		a := Score{Alpha: 1, Beta: 1}.Choose(askOf(tie, 1), cands)
+		b := Score{Alpha: 1, Beta: 1}.Choose(askOf(tie, 2), slices.Clone(cands))
 		if a.Worker != b.Worker {
-			t.Fatal("same tie key chose different workers")
+			t.Fatal("the score broke the same prefix tie differently for two requests")
 		}
-		if l := (LeastLoaded{}).Choose(16, bs, cands, tie); l.Worker != a.Worker {
-			t.Fatal("least-loaded and score break the same tie differently")
-		}
-		seen[a.Worker] = true
+		byPrefix[a.Worker] = true
+		// Least-loaded must not care about content: one shared prefix, many
+		// requests, many workers.
+		byRequest[(LeastLoaded{}).Choose(askOf(42, tie), cands).Worker] = true
 	}
-	if len(seen) != 4 {
-		t.Fatalf("ties always go to the same few workers: %v", seen)
+	if len(byPrefix) != 4 || len(byRequest) != 4 {
+		t.Fatalf("ties concentrate: by prefix %v, by request %v", byPrefix, byRequest)
 	}
 }
 
 func TestRandomAndLeastLoaded(t *testing.T) {
-	cands := []Candidate{{Worker: 1, Load: 5}, {Worker: 2, Load: 1}, {Worker: 3, Load: 9}}
-	if c := (LeastLoaded{}).Choose(16, bs, cands, 0); c.Worker != 2 {
+	cands := []Candidate{{Worker: 1, Outstanding: 5}, {Worker: 2, Outstanding: 1}, {Worker: 3, Outstanding: 9}}
+	if c := (LeastLoaded{}).Choose(askOf(0, 0), cands); c.Worker != 2 {
 		t.Fatalf("least loaded chose %d", c.Worker)
 	}
 	a, b := Random{R: rand.New(rand.NewPCG(1, 1))}, Random{R: rand.New(rand.NewPCG(1, 1))}
 	counts := map[sm.WorkerID]int{}
 	for range 300 {
-		x, y := a.Choose(16, bs, cands, 0), b.Choose(16, bs, cands, 0)
+		x, y := a.Choose(askOf(0, 0), cands), b.Choose(askOf(0, 0), cands)
 		if x != y {
 			t.Fatal("random is not reproducible from its seed")
 		}
@@ -162,7 +167,7 @@ func TestOracleUsesTrueCachesAndLoads(t *testing.T) {
 			}
 			return 0
 		},
-		TrueLoad: func(sm.WorkerID) int64 { return 0 },
+		TrueLoad: func(sm.WorkerID) (int64, int64) { return 0, 0 },
 	})
 	if d, _ := r.Submit(0, Request{ID: 1, Tokens: toks(0, 3*bs)}); d[0].Worker != 2 || d[0].Claimed != 2 {
 		t.Fatalf("decision %+v (an aligned prompt can reuse all but its last block)", d[0])
@@ -267,24 +272,43 @@ func TestShortPromptsAreRoutedWithoutLookups(t *testing.T) {
 
 func TestLoadSamplesAndRoutedWorkShapeTheEstimate(t *testing.T) {
 	r := newRouter(t, Config{Source: SourceNone, Policy: LeastLoaded{}, Workers: workers(2)})
-	r.Handle(0, "agent-1", &sm.LoadSample{Worker: 1, At: 10, QueuedTokens: 100})
-	r.Handle(0, "agent-2", &sm.LoadSample{Worker: 2, At: 10, QueuedTokens: 50})
+	r.Handle(0, "agent-1", &sm.LoadSample{Worker: 1, At: 10, Running: 3, Queued: 1, QueuedTokens: 100})
+	r.Handle(0, "agent-2", &sm.LoadSample{Worker: 2, At: 10, Running: 2, QueuedTokens: 50})
 	d, _ := r.Submit(11, Request{ID: 1, Tokens: toks(0, 80)})
 	if d[0].Worker != 2 {
-		t.Fatalf("chose %d, want the less loaded worker 2", d[0].Worker)
+		t.Fatalf("chose %d, want worker 2 with fewer outstanding requests", d[0].Worker)
 	}
-	// Worker 2 now has 50 sampled + 80 routed: the next request goes to 1.
-	if d, _ := r.Submit(12, Request{ID: 2, Tokens: toks(0, 80)}); d[0].Worker != 1 {
-		t.Fatalf("chose %d, want 1 after accounting for routed work", d[0].Worker)
+	d, _ = r.Submit(12, Request{ID: 2, Tokens: toks(0, 80)})
+	d2, _ := r.Submit(13, Request{ID: 3, Tokens: toks(0, 80)})
+	// Worker 2 now has 2 sampled + 2 routed = 4, like worker 1: the third
+	// goes by queued tokens (worker 1: 100, worker 2: 50 + 160).
+	if d[0].Worker != 2 || d2[0].Worker != 1 {
+		t.Fatalf("chose %d then %d, want 2 then 1 after accounting for routed work", d[0].Worker, d2[0].Worker)
 	}
 	// A sample older than the last one is ignored; a newer one resets.
-	r.Handle(13, "agent-1", &sm.LoadSample{Worker: 1, At: 5, QueuedTokens: 0})
-	if r.Stats().StaleLoadSamples != 1 || r.loadOf(1) != 180 {
-		t.Fatalf("stale sample: load %d stats %+v", r.loadOf(1), r.Stats())
+	r.Handle(14, "agent-1", &sm.LoadSample{Worker: 1, At: 5})
+	if out, queued := r.loadOf(1); r.Stats().StaleLoadSamples != 1 || out != 5 || queued != 180 {
+		t.Fatalf("stale sample: load %d/%d stats %+v", out, queued, r.Stats())
 	}
-	r.Handle(14, "agent-1", &sm.LoadSample{Worker: 1, At: 14, QueuedTokens: 7})
-	if r.loadOf(1) != 7 {
-		t.Fatalf("load after a fresh sample %d", r.loadOf(1))
+	r.Handle(15, "agent-1", &sm.LoadSample{Worker: 1, At: 14, Running: 1, QueuedTokens: 7})
+	if out, queued := r.loadOf(1); out != 1 || queued != 7 {
+		t.Fatalf("load after a fresh sample %d/%d", out, queued)
+	}
+}
+
+// Requests that all share one prefix must still spread over the fleet under
+// least-loaded routing: it is the cache-oblivious baseline.
+func TestLeastLoadedSpreadsASharedPrefix(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceNone, Policy: LeastLoaded{}, Workers: workers(8)})
+	used := map[sm.WorkerID]int{}
+	for i := range uint64(16) {
+		d, _ := r.Submit(sm.Time(i), Request{ID: i + 1, Tokens: toks(0, 10*bs)})
+		used[d[0].Worker]++
+	}
+	for w, n := range used {
+		if n != 2 {
+			t.Fatalf("worker %d got %d of 16 requests (all: %v); want 2 each", w, n, used)
+		}
 	}
 }
 

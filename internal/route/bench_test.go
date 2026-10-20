@@ -12,12 +12,12 @@ import (
 func BenchmarkScore256(b *testing.B) {
 	cands := make([]Candidate, 256)
 	for i := range cands {
-		cands[i] = Candidate{Worker: sm.WorkerID(i + 1), Matched: i % 17, Load: int64(i * 37 % 1000)}
+		cands[i] = Candidate{Worker: sm.WorkerID(i + 1), Matched: i % 17, Outstanding: int64(i % 9), QueuedTokens: int64(i * 37 % 1000)}
 	}
 	p := Score{Alpha: 1, Beta: 1, Epsilon: 0.25}
 	b.ReportAllocs()
 	for b.Loop() {
-		p.Choose(6000, 16, cands, 42)
+		p.Choose(Ask{InputTokens: 6000, BlockSize: 16, PrefixTie: 42, RequestTie: 7}, cands)
 	}
 }
 

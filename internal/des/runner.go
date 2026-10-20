@@ -230,7 +230,10 @@ func (r *runner) build(streams *Streams, trace io.Reader) error {
 			Timeout: msToDuration(c.Router.Lookup.TimeoutMs), Shards: routerShards, MapEpoch: 1,
 			ApproxCapacity: c.Fleet.CapacityBlocks, Replica: replicaCfg,
 			TrueMatch: func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) },
-			TrueLoad:  func(w sm.WorkerID) int64 { return r.workers[w-1].Load().QueuedTokens },
+			TrueLoad: func(w sm.WorkerID) (int64, int64) {
+				l := r.workers[w-1].Load()
+				return int64(l.Running) + int64(l.Queued), l.QueuedTokens
+			},
 		})
 		r.routers = append(r.routers, rt)
 		r.addNode(&node{id: name,

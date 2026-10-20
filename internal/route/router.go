@@ -73,9 +73,9 @@ type Config struct {
 	Replica index.Config
 
 	// For SourceOracle: the true number of leading blocks of a chain cached
-	// on a worker, and its true queued work.
+	// on a worker, and its true outstanding requests and queued tokens.
 	TrueMatch func(w sm.WorkerID, chain []keys.BlockKey) int
-	TrueLoad  func(w sm.WorkerID) int64
+	TrueLoad  func(w sm.WorkerID) (outstanding, queuedTokens int64)
 }
 
 // Validate reports invalid settings.
@@ -121,10 +121,11 @@ type Decision struct {
 	// Claimed is the number of leading blocks the router believed Worker
 	// could reuse.
 	Claimed int
-	// NewPrefillTokens and Load are the score terms for Worker.
-	NewPrefillTokens int
-	Load             int64
-	Cost             float64
+	// NewPrefillTokens, Outstanding and QueuedTokens are the score terms for
+	// Worker.
+	NewPrefillTokens          int
+	Outstanding, QueuedTokens int64
+	Cost                      float64
 	// SegmentsQueried and SegmentsFailed count index lookups.
 	SegmentsQueried, SegmentsFailed int
 	Submitted, Decided              sm.Time
@@ -137,9 +138,9 @@ type Stats struct {
 }
 
 type load struct {
-	sampled int64   // queued tokens in the last sample
-	at      sm.Time // when that sample was taken
-	pending int64   // tokens routed here since
+	at                         sm.Time // when the last sample was taken
+	outstanding, queuedTokens  int64   // from the last sample
+	pendingReqs, pendingTokens int64   // routed here since
 }
 
 type segment struct {
@@ -152,7 +153,7 @@ type pendingRequest struct {
 	req       Request
 	submitted sm.Time
 	chain     []keys.BlockKey // reusable part of the chain
-	tie       uint64
+	ask       Ask
 	segs      []keys.Segment
 	results   []segment
 	issued    int // segments sent so far, in order
@@ -212,7 +213,7 @@ func (r *Router) Stats() Stats { return r.stats }
 func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 	full := keys.DeriveChain(r.ns, uint32(r.bs), req.Tokens)
 	chain := full[:min(len(full), keys.ReusableBlocks(len(req.Tokens), r.bs))]
-	tie := tieKey(full, req.ID)
+	a := ask(len(req.Tokens), r.bs, full, req.ID)
 	if r.cfg.Source != SourceIndex || len(chain) == 0 {
 		var matched map[sm.WorkerID]int
 		switch r.cfg.Source {
@@ -229,14 +230,14 @@ func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 				matched[w] = r.cfg.TrueMatch(w, chain)
 			}
 		}
-		d := r.decide(now, now, req, tie, matched, 0, 0)
+		d := r.decide(now, now, req, a, matched, 0, 0)
 		if r.approx != nil {
 			r.approx.routed(d.Worker, full)
 		}
 		return []Decision{d}, nil
 	}
 	p := &pendingRequest{
-		req: req, submitted: now, chain: chain, tie: tie, segs: keys.Segments(chain, r.cfg.SegmentLen),
+		req: req, submitted: now, chain: chain, ask: a, segs: keys.Segments(chain, r.cfg.SegmentLen),
 		alive: map[sm.WorkerID]bool{}, matched: map[sm.WorkerID]int{},
 	}
 	p.results = make([]segment, len(p.segs))
@@ -293,7 +294,8 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 			r.stats.StaleLoadSamples++
 			return nil, nil
 		}
-		l.sampled, l.at, l.pending = m.QueuedTokens, m.At, 0
+		l.at, l.outstanding, l.queuedTokens = m.At, int64(m.Running)+int64(m.Queued), m.QueuedTokens
+		l.pendingReqs, l.pendingTokens = 0, 0
 		return nil, nil
 	case *sm.MutationBatch:
 		if r.replica == nil {
@@ -344,33 +346,39 @@ func (r *Router) advance(now sm.Time, p *pendingRequest) ([]Decision, []sm.Envel
 		}
 	}
 	delete(r.pending, p.req.ID)
-	return []Decision{r.decide(p.submitted, now, p.req, p.tie, p.matched, p.issued, p.failed)}, nil
+	return []Decision{r.decide(p.submitted, now, p.req, p.ask, p.matched, p.issued, p.failed)}, nil
 }
 
 // decide applies the policy and records the routed load.
-func (r *Router) decide(submitted, now sm.Time, req Request, tie uint64, matched map[sm.WorkerID]int, queried, failed int) Decision {
+func (r *Router) decide(submitted, now sm.Time, req Request, a Ask, matched map[sm.WorkerID]int, queried, failed int) Decision {
 	cands := make([]Candidate, len(r.cfg.Workers))
 	for i, w := range r.cfg.Workers {
-		cands[i] = Candidate{Worker: w, Matched: matched[w], Load: r.loadOf(w)}
+		outstanding, queued := r.loadOf(w)
+		cands[i] = Candidate{Worker: w, Matched: matched[w], Outstanding: outstanding, QueuedTokens: queued}
 	}
-	c := r.cfg.Policy.Choose(len(req.Tokens), r.bs, cands, tie)
+	c := r.cfg.Policy.Choose(a, cands)
 	chosen := cands[c.Index]
 	newTokens := len(req.Tokens) - chosen.Matched*r.bs
-	r.loads[c.Worker].pending += int64(newTokens)
+	l := r.loads[c.Worker]
+	l.pendingReqs++
+	l.pendingTokens += int64(newTokens)
 	r.stats.Decisions++
 	return Decision{
 		RequestID: req.ID, Worker: c.Worker, Claimed: chosen.Matched, NewPrefillTokens: newTokens,
-		Load: chosen.Load, Cost: c.Cost, SegmentsQueried: queried, SegmentsFailed: failed,
-		Submitted: submitted, Decided: now,
+		Outstanding: chosen.Outstanding, QueuedTokens: chosen.QueuedTokens, Cost: c.Cost,
+		SegmentsQueried: queried, SegmentsFailed: failed, Submitted: submitted, Decided: now,
 	}
 }
 
-func (r *Router) loadOf(w sm.WorkerID) int64 {
+// loadOf returns the router's estimate of a worker's outstanding requests
+// and queued prefill tokens: the last sample plus what the router has sent
+// there since.
+func (r *Router) loadOf(w sm.WorkerID) (outstanding, queuedTokens int64) {
 	if r.cfg.Source == SourceOracle {
 		return r.cfg.TrueLoad(w)
 	}
 	l := r.loads[w]
-	return l.sampled + l.pending
+	return l.outstanding + l.pendingReqs, l.queuedTokens + l.pendingTokens
 }
 
 // Tick times out lookups that have not answered; their segments count as
