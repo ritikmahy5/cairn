@@ -534,3 +534,63 @@ func TestRoutingFallsBackToLoadAfterTheMaximumFreeze(t *testing.T) {
 		t.Fatal("still frozen after a heartbeat")
 	}
 }
+
+func nextMap(t *testing.T) *shardmap.Map {
+	t.Helper()
+	m, err := shardmap.New(2, []shardmap.Shard{{ID: 0, Replicas: []sm.NodeID{"a", "b"}}, {ID: 1, Replicas: []sm.NodeID{"c", "d"}}}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The router moves to a new shard map only once every shard of it has a
+// warm replica; until then requests are routed under the old map.
+func TestRouterSwitchesMapsOnceEveryNewShardIsWarm(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: 4, Timeout: 10 * time.Millisecond,
+		Map: shardmap.Single(1, "old")})
+	if err := r.Prepare(nextMap(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.Handle(0, "a", &sm.ReplicaWarm{Shard: 0, MapEpoch: 2})
+	if r.MapEpoch() != 1 {
+		t.Fatal("switched with shard 1 still cold")
+	}
+	_, out := r.Submit(0, Request{ID: 1, Tokens: toks(0, 8*bs+1)})
+	for _, e := range out {
+		if e.To != "old" || e.Msg.(*sm.LookupRequest).MapEpoch != 1 {
+			t.Fatalf("lookup %+v before the switch", e)
+		}
+	}
+	r.Handle(1, "d", &sm.ReplicaWarm{Shard: 1, MapEpoch: 2})
+	if r.MapEpoch() != 2 || r.Stats().MapSwitches != 1 {
+		t.Fatalf("map epoch %d after every shard warmed", r.MapEpoch())
+	}
+	// Under the new map the warm replica of each shard is asked first.
+	_, out = r.Submit(2, Request{ID: 2, Tokens: toks(100, 8*bs+1)})
+	for _, e := range out {
+		if e.To == "b" || e.To == "c" || e.Msg.(*sm.LookupRequest).MapEpoch != 2 {
+			t.Fatalf("lookup %+v went to a cold replica or the old map", e)
+		}
+	}
+	if err := r.Prepare(nextMap(t)); err == nil {
+		t.Fatal("prepared an epoch that is not newer")
+	}
+}
+
+// A replica that has already moved to the new map answers under it; the
+// router takes that as its cue to switch too.
+func TestRouterSwitchesWhenAReplicaAnswersUnderTheNewMap(t *testing.T) {
+	g := newLookupRig(t, 4, map[sm.WorkerID]int{1: 8})
+	m, _ := shardmap.New(2, []shardmap.Shard{{ID: 0, Replicas: []sm.NodeID{"replica"}}}, 8)
+	if err := g.router.Prepare(m); err != nil {
+		t.Fatal(err)
+	}
+	_, out := g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	resp := g.replica.Handle(1, "router", out[0].Msg)[0].Msg.(*sm.LookupResponse)
+	resp.ServedMapEpoch = 2
+	g.router.Handle(1, "replica", resp)
+	if g.router.MapEpoch() != 2 {
+		t.Fatalf("still at map epoch %d after an answer under epoch 2", g.router.MapEpoch())
+	}
+}
