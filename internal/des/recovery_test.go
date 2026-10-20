@@ -205,3 +205,32 @@ func TestSimRecovery_StaleShardMapIsFencedThenRefreshed(t *testing.T) {
 		}
 	}
 }
+
+// Re-sharding to fewer shards retires whole index nodes. Routers that learn
+// of the new map only after the old one was dropped still ask them, and are
+// refused with the new epoch like any stale router.
+func TestSimRecovery_ShrinkingShardMapRetiresNodes(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		cfg := faultConfig(t, seed, config.Fault{Kind: "reshard", AtS: 10, Shards: 1, DelayMs: 8000})
+		cfg.Index.ReshardGraceS = 3
+		out, _ := runFaulty(t, cfg)
+		if out.Faults.Reshards != 1 || out.MapSwitches != uint64(cfg.Router.Replicas) {
+			t.Fatalf("seed %d: %d reshards, %d router switches (want one per router)", seed, out.Faults.Reshards, out.MapSwitches)
+		}
+	}
+}
+
+// A node that re-sharding retired can still crash and restart; it comes
+// back serving nothing.
+func TestSimRecovery_RetiredReplicaRestartsServingNothing(t *testing.T) {
+	for _, seed := range simSeeds(t) {
+		cfg := faultConfig(t, seed,
+			config.Fault{Kind: "reshard", AtS: 5, Shards: 1},
+			config.Fault{Kind: "replica_restart", AtS: 12, UntilS: 13, Node: "replica-1-0"})
+		cfg.Index.ReshardGraceS = 3
+		out, _ := runFaulty(t, cfg)
+		if out.Faults.ReplicaRestarts != 1 {
+			t.Fatalf("seed %d: %d restarts", seed, out.Faults.ReplicaRestarts)
+		}
+	}
+}

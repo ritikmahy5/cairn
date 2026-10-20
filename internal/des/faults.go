@@ -327,14 +327,23 @@ func (in *injector) replicaIndex(node string) *[2]int {
 }
 
 // restartReplica replaces a stopped replica with an empty one, which the
-// agents' digest offers then rebuild.
+// agents' digest offers then rebuild. A node that re-sharding has retired
+// comes back serving nothing.
 func (in *injector) restartReplica(node string) {
 	r := in.r
-	at := in.replicaIndex(node)
 	in.stats.ReplicaRestarts++
-	rep := index.NewReplica(setup.Replica(r.cfg, uint32(at[0]), r.mapNow.Epoch()))
-	r.replicas[at[0]][at[1]] = rep
-	r.hosts[sm.NodeID(node)] = index.NewHost(rep) // a restart loses every epoch it served
+	h := r.hosts[sm.NodeID(node)]
+	if at := in.replicaIndex(node); at != nil {
+		rep := index.NewReplica(setup.Replica(r.cfg, uint32(at[0]), r.mapNow.Epoch()))
+		r.replicas[at[0]][at[1]] = rep
+		h = index.NewHost(rep) // a restart loses every epoch it served
+		r.hosts[sm.NodeID(node)] = h
+	}
+	for _, e := range h.Epochs() {
+		if e != r.mapNow.Epoch() {
+			h.Drop(e, r.mapNow.Epoch())
+		}
+	}
 	n := r.nodes[sm.NodeID(node)]
 	n.dead = false
 	r.wake(n)
@@ -390,7 +399,7 @@ func (in *injector) reshard(now sm.Time, f config.Fault) {
 	})
 	r.sched.After(setup.S(c.Index.ReshardGraceS), "old map dropped", func(sm.Time) {
 		for _, h := range r.hosts {
-			h.Drop(old.Epoch())
+			h.Drop(old.Epoch(), m.Epoch())
 		}
 		for i := range r.agents {
 			r.agents[i].Retire(old.Epoch())

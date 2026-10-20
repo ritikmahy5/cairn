@@ -17,15 +17,18 @@ import (
 // replica refuses one: lookups are answered with the host's newest epoch
 // and no matches, so the router refreshes its map, and mutations are
 // dropped (the agent's own map change will resend them to the right
-// owner).
+// owner). A host the new map has no place for ends up serving nothing; it
+// keeps refusing with the epoch that retired it.
 type Host struct {
 	replicas map[uint64]*Replica
 	refused  uint64
+	// newest is the newest shard-map epoch the host has heard of.
+	newest uint64
 }
 
 // NewHost returns a host serving the given replica.
 func NewHost(r *Replica) *Host {
-	return &Host{replicas: map[uint64]*Replica{r.cfg.MapEpoch: r}}
+	return &Host{replicas: map[uint64]*Replica{r.cfg.MapEpoch: r}, newest: r.cfg.MapEpoch}
 }
 
 // Adopt starts serving r's epoch alongside the others.
@@ -34,11 +37,15 @@ func (h *Host) Adopt(r *Replica) error {
 		return fmt.Errorf("index: host already serves shard-map epoch %d", r.cfg.MapEpoch)
 	}
 	h.replicas[r.cfg.MapEpoch] = r
+	h.newest = max(h.newest, r.cfg.MapEpoch)
 	return nil
 }
 
-// Drop stops serving epoch; its entries are gone.
-func (h *Host) Drop(epoch uint64) { delete(h.replicas, epoch) }
+// Drop stops serving epoch, which successor replaced; its entries are gone.
+func (h *Host) Drop(epoch, successor uint64) {
+	delete(h.replicas, epoch)
+	h.newest = max(h.newest, successor)
+}
 
 // Replica returns the replica serving epoch, if any.
 func (h *Host) Replica(epoch uint64) (*Replica, bool) {
@@ -74,8 +81,7 @@ func (h *Host) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
 	}
 	h.refused++
 	if l, ok := m.(*sm.LookupRequest); ok {
-		epochs := h.Epochs()
-		return []sm.Envelope{{To: from, Msg: &sm.LookupResponse{ID: l.ID, ServedMapEpoch: epochs[len(epochs)-1]}}}
+		return []sm.Envelope{{To: from, Msg: &sm.LookupResponse{ID: l.ID, ServedMapEpoch: h.newest}}}
 	}
 	return nil
 }
