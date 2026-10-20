@@ -1,9 +1,10 @@
 version: "2"
 
 run:
-  # Lint the integration tests too.
+  # Lint the integration and Docker-backed tests too.
   build-tags:
     - integration
+    - docker
 
 linters:
   default: standard

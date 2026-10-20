@@ -62,7 +62,7 @@ func TestPointsListsEveryDeployment(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	// The fixture sweeps five segment lengths and five seeds.
-	if len(lines) != 25 || lines[0] != "1\t4\t3\t3" || !strings.HasPrefix(lines[24], "25\t") {
+	if len(lines) != 25 || lines[0] != "1\t4\t3\t3\tfull_replica" || !strings.HasPrefix(lines[24], "25\t") {
 		t.Fatalf("points output:\n%s", out)
 	}
 	if code, _, _ := runCLI("run", "-point", "26", "../../testdata/synthetic_config_full.yaml"); code != 2 {

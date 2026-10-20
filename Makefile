@@ -59,6 +59,18 @@ test: ## Unit and property tests with the race detector, plus fixture cross-chec
 integration: ## Integration tests against in-process dependencies (embedded etcd)
 	$(GO) test -race -tags integration -run '^TestIntegration' ./...
 
+# Tests against real services in containers (Redis for the shared-store
+# baseline). Needs a running Docker daemon.
+REDIS_IMAGE := redis:8.10.2-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
+
+.PHONY: integration-docker
+integration-docker: ## Integration tests against services in Docker (needs a Docker daemon)
+	@id=$$(docker run -d --rm -p 127.0.0.1::6379 $(REDIS_IMAGE)); \
+	trap 'docker stop $$id >/dev/null' EXIT; \
+	port=$$(docker port $$id 6379/tcp | head -1 | sed 's/.*://'); \
+	for i in $$(seq 30); do docker exec $$id redis-cli ping >/dev/null 2>&1 && break; sleep 0.5; done; \
+	CAIRN_TEST_REDIS=127.0.0.1:$$port $(GO) test -race -tags docker -run '^TestDocker' ./...
+
 .PHONY: simtest
 simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
 	CAIRN_SIM_SEEDS=$(SEEDS) $(GO) test -run '^TestSim' -timeout 120m ./...
@@ -76,6 +88,7 @@ fmt-check:
 vet:
 	$(GO) vet ./...
 	$(GO) vet -tags integration ./...
+	$(GO) vet -tags docker ./...
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT_STAMP)

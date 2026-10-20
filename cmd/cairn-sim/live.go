@@ -21,7 +21,7 @@ import (
 )
 
 type liveOptions struct {
-	endpoints, prefix        string
+	endpoints, prefix, redis string
 	wait, drain, scrapeEvery time.Duration
 }
 
@@ -36,8 +36,15 @@ func runLive(cfg *config.Config, run *results.Run, trace io.Reader, records *res
 		return run.Dir(), "", err
 	}
 	defer func() { _ = m.Close() }()
+	store, err := sharedStore(cfg, lo)
+	if err != nil {
+		return run.Dir(), "", err
+	}
+	if store != nil {
+		defer func() { _ = store.Close() }()
+	}
 	out, runErr := live.Run(ctx, live.RunConfig{
-		Config: cfg, Members: m, Trace: trace, Sink: results.Tee{records, summarizer}, Log: log,
+		Config: cfg, Members: m, Trace: trace, Store: store, Sink: results.Tee{records, summarizer}, Log: log,
 		Wait: lo.wait, Drain: lo.drain, ScrapeEvery: lo.scrapeEvery,
 		Scrape: scrapeWriter(run),
 	})
@@ -117,7 +124,14 @@ func runLoadGen(cfg *config.Config, run *results.Run, lo liveOptions, stderr io.
 		return run.Dir(), "", err
 	}
 	defer func() { _ = m.Close() }()
-	out, err := live.LoadGen(ctx, live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain,
+	store, err := sharedStore(cfg, lo)
+	if err != nil {
+		return run.Dir(), "", err
+	}
+	if store != nil {
+		defer func() { _ = store.Close() }()
+	}
+	out, err := live.LoadGen(ctx, live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain, Store: store,
 		ScrapeEvery: lo.scrapeEvery, Scrape: scrapeWriter(run)})
 	if err != nil {
 		return run.Dir(), "", fmt.Errorf("%s: %w (directory left without summary.json)", run.Dir(), err)
@@ -163,4 +177,15 @@ func runLoadGen(cfg *config.Config, run *results.Run, lo liveOptions, stderr io.
 		}
 	}
 	return run.Dir(), line, nil
+}
+
+// sharedStore opens the shared store for policy shared_store.
+func sharedStore(cfg *config.Config, lo liveOptions) (*live.SharedStore, error) {
+	if cfg.Router.Policy != "shared_store" {
+		return nil, nil
+	}
+	if lo.redis == "" {
+		return nil, fmt.Errorf("router.policy shared_store needs -redis")
+	}
+	return live.NewSharedStore(lo.redis), nil
 }

@@ -73,7 +73,9 @@ func Policy(c *config.Config, rng *rand.Rand) (route.Source, route.Policy, error
 		return route.SourceApproximate, score, nil
 	case "full_replica", "cells":
 		return route.SourceFullReplica, score, nil
-	case "cairn":
+	case "cairn", "shared_store":
+		// The shared store answers the same lookups as the index; only
+		// where the entries live differs.
 		return route.SourceIndex, score, nil
 	case "oracle":
 		return route.SourceOracle, score, nil

@@ -11,7 +11,6 @@ import (
 
 	"github.com/ritikmahy5/cairn/internal/agent"
 	"github.com/ritikmahy5/cairn/internal/config"
-	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -40,13 +39,8 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	}
 	pool := NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
 	defer pool.Close()
-	smap, _, err := FollowShardMap(ctx, rc.Members, rc.Wait, func(s membership.ShardMap) {
-		rc.Log.Warn("a newer shard map was published during the run; agents keep the epoch they started with", "new_epoch", s.Map.Epoch())
-	})
+	smap, clients, err := indexFor(ctx, rc, pool)
 	if err != nil {
-		return nil, err
-	}
-	if err := matchesConfig(smap, c); err != nil {
 		return nil, err
 	}
 	clock := NewClock()
@@ -59,7 +53,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	var workers []*genWorker
 	for _, id := range setup.Workers(c) {
 		a := agent.New(setup.Agent(c, id, incarnation, smap.Map, nil, "registry"))
-		h := NewAgentHost(a, clock, IndexClientsAt(pool, smap.Addrs), nil, rc.Members, "registry", rc.Log.With("worker", id))
+		h := NewAgentHost(a, clock, clients, nil, rc.Members, "registry", rc.Log.With("worker", id))
 		workers = append(workers, &genWorker{id: id, agent: a, host: h})
 	}
 
