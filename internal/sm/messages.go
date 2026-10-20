@@ -148,12 +148,21 @@ type Snapshot struct {
 	Mutations []Mutation
 }
 
+// ReplicaWarm tells routers that the sending replica of Shard under
+// MapEpoch has caught up with every worker it has heard from, so lookups
+// may rely on it.
+type ReplicaWarm struct {
+	Shard    uint32
+	MapEpoch uint64
+}
+
 // MembershipHeartbeat tells a router that the membership store is
 // reachable, so silence about workers means nothing changed.
 type MembershipHeartbeat struct{}
 
 func (*MutationBatch) isMessage()       {}
 func (*MembershipHeartbeat) isMessage() {}
+func (*ReplicaWarm) isMessage()         {}
 func (*DigestOffer) isMessage()         {}
 func (*SnapshotRequest) isMessage()     {}
 func (*Snapshot) isMessage()            {}

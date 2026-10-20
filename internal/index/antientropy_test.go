@@ -129,3 +129,51 @@ func TestOffersFromOldIncarnationsAreIgnoredAndNewOnesStartClean(t *testing.T) {
 		t.Fatal("lookup still sees the old incarnation")
 	}
 }
+
+func TestColdReplicaWarmsUpOnceCaughtUpWithEveryWorker(t *testing.T) {
+	cfg := testConfig()
+	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 10, []sm.NodeID{"router-1", "router-2"}
+	r := NewReplica(cfg)
+	a, b := keyIn(1, 1), keyIn(2, 2)
+	// Two workers offer; worker 1 matches at once (nothing held), worker 2
+	// needs a snapshot.
+	r.Handle(1, "agent-1", &sm.DigestOffer{Stream: streamOf(1, 1), Buckets: &digest.Digest{}})
+	out := r.Handle(2, "agent-2", &sm.DigestOffer{Stream: streamOf(2, 1), HighSeq: 1, Buckets: digestOf(a, b)})
+	if _, ok := out[0].Msg.(*sm.SnapshotRequest); !ok || r.Warm() {
+		t.Fatalf("worker 2's offer answered with %+v, warm %v", out, r.Warm())
+	}
+	// Before WarmFrom nothing makes it warm.
+	r.Handle(3, "agent-2", &sm.Snapshot{Stream: streamOf(2, 1), OpVersion: 1, HighSeq: 1, Buckets: []uint32{1, 2},
+		Mutations: []sm.Mutation{put(a, 0), put(b, 0)}})
+	if r.Warm() {
+		t.Fatal("warm before WarmFrom")
+	}
+	if next, _ := r.NextTick(); next != 10 {
+		t.Fatalf("next tick %v, want WarmFrom", next)
+	}
+	notes := r.Tick(10)
+	if !r.Warm() || len(notes) != 2 {
+		t.Fatalf("at WarmFrom: warm %v, %d notices", r.Warm(), len(notes))
+	}
+	if w, ok := notes[0].Msg.(*sm.ReplicaWarm); !ok || w.Shard != 0 || w.MapEpoch != 1 || notes[0].To != "router-1" {
+		t.Fatalf("notice %+v", notes[0])
+	}
+}
+
+func TestColdReplicaWaitsForAWorkerStillOutOfSync(t *testing.T) {
+	cfg := testConfig()
+	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 0, []sm.NodeID{"router"}
+	r := NewReplica(cfg)
+	r.Handle(1, "agent-1", &sm.DigestOffer{Stream: streamOf(1, 1), HighSeq: 1, Buckets: digestOf(keyIn(1, 1))})
+	if r.Tick(2); r.Warm() {
+		t.Fatal("warm while a worker's digest mismatches")
+	}
+	if _, ok := r.NextTick(); ok {
+		t.Fatal("a cold replica past WarmFrom asked to be ticked again with nothing to do")
+	}
+	out := r.Handle(3, "agent-1", &sm.Snapshot{Stream: streamOf(1, 1), OpVersion: 1, HighSeq: 1, Buckets: []uint32{1},
+		Mutations: []sm.Mutation{put(keyIn(1, 1), 0)}})
+	if !r.Warm() || len(out) != 2 {
+		t.Fatalf("after the snapshot: warm %v, %d envelopes", r.Warm(), len(out))
+	}
+}
