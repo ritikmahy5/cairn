@@ -1,4 +1,4 @@
-package des
+package detrand
 
 import (
 	"crypto/sha256"

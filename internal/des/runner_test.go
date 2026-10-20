@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/detrand"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/sim"
@@ -121,7 +122,7 @@ func tokens(seed uint64, n int) []uint32 {
 }
 
 func tokenStream(seed uint64) interface{ Uint32() uint32 } {
-	return NewStreams(seed).Stream("tokens")
+	return detrand.NewStreams(seed).Stream("tokens")
 }
 
 func requestOf(id uint64, at time.Duration, prompt []uint32, ns keys.NamespaceID, bs int) *sim.Request {

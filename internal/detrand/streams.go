@@ -1,4 +1,4 @@
-package des
+package detrand
 
 import (
 	"crypto/sha256"
@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 )
 
-// Names of the random streams used by the simulator. Each component draws
+// Names of the random streams a run draws from. Each component draws
 // only from its own stream, so changing how much randomness one component
 // consumes (say, a new network fault) does not change what any other
 // component sees.
@@ -15,6 +15,9 @@ const (
 	StreamWorkload = "workload"
 	StreamFaults   = "faults"
 	StreamCost     = "cost"
+	// StreamRouting is drawn by routing policies that draw (the random
+	// baseline).
+	StreamRouting = "routing"
 )
 
 // streamDomain separates stream-seed derivation from other hash uses.
