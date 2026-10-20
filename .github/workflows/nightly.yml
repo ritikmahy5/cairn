@@ -20,7 +20,15 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Deterministic simulation tests over 10,000 seeds
-        run: make simtest SEEDS=10000
+        run: make simtest SEEDS=10000 2>&1 | tee simtest.log
+      # A failure prints its seed; keep the log so the seed can be added to
+      # internal/des/testdata/sim_regression_seeds.txt with the fix.
+      - name: Keep the failing run's log
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: simtest-failure
+          path: simtest.log
 
   fuzz:
     runs-on: ubuntu-24.04

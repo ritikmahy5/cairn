@@ -34,7 +34,7 @@ func runFaulty(t *testing.T, cfg *config.Config) (*RunOutput, []results.RequestR
 	if err != nil {
 		t.Fatalf("seed %d: %v; reproduce with CAIRN_SIM_SEED=%d", cfg.Seed, err, cfg.Seed)
 	}
-	invariantsHold(t, cfg.Router.Policy, out.Invariants)
+	invariantsHold(t, cfg.Seed, cfg.Router.Policy, out.Invariants)
 	return out, c.recs
 }
 

@@ -1,7 +1,6 @@
 package des
 
 import (
-	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -16,11 +15,11 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
-func invariantsHold(t *testing.T, label string, inv []results.Invariant) {
+func invariantsHold(t *testing.T, seed uint64, label string, inv []results.Invariant) {
 	t.Helper()
 	for _, i := range inv {
 		if !i.Passed {
-			t.Fatalf("%s: invariant %s failed: %s", label, i.Name, i.Detail)
+			t.Fatalf("seed %d %s: invariant %s failed: %s; reproduce with CAIRN_SIM_SEED=%d", seed, label, i.Name, i.Detail, seed)
 		}
 	}
 }
@@ -45,7 +44,7 @@ func TestSimRandomWorkerCrashes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d %s: %v; reproduce with CAIRN_SIM_SEED=%d", seed, policy, err, seed)
 			}
-			invariantsHold(t, fmt.Sprintf("seed %d %s", seed, policy), out.Invariants)
+			invariantsHold(t, seed, policy, out.Invariants)
 			retries += out.Retries
 			for _, rec := range c.recs {
 				if rec.DeadWorkerChosen {
@@ -74,7 +73,7 @@ func TestSimConvergenceUnderLossWithinTheReplayWindow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d %s: %v; reproduce with CAIRN_SIM_SEED=%d", seed, policy, err, seed)
 			}
-			invariantsHold(t, policy, out.Invariants)
+			invariantsHold(t, seed, policy, out.Invariants)
 			if out.Network.Dropped == 0 {
 				t.Fatalf("seed %d: the network dropped nothing", seed)
 			}
@@ -97,7 +96,7 @@ func TestSimConvergenceAfterLossBeyondTheReplayWindow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d %s: %v; reproduce with CAIRN_SIM_SEED=%d", seed, policy, err, seed)
 			}
-			invariantsHold(t, policy, out.Invariants)
+			invariantsHold(t, seed, policy, out.Invariants)
 			if out.AgentStats.ReplayOutOfRange == 0 || out.ReplicaStats.Snapshots == 0 {
 				t.Fatalf("seed %d %s: %d replays out of range, %d snapshots: the scenario never needed anti-entropy",
 					seed, policy, out.AgentStats.ReplayOutOfRange, out.ReplicaStats.Snapshots)
