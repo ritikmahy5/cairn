@@ -19,7 +19,7 @@ fi
 bin/cairn-sim validate "$cfg" >/dev/null
 
 status=0
-while read -r n shards replicas routers policy <&3; do
+while read -r n shards replicas routers policy _ <&3; do
 	dir=$(mktemp -d)
 	cp "$cfg" "$dir/run.yaml"
 	store=()
