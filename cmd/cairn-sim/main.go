@@ -3,6 +3,8 @@
 // Usage:
 //
 //	cairn-sim validate <config.yaml>   check a run configuration and exit
+//	cairn-sim run <config.yaml>        run a simulation into results/<experiment>/
+//	cairn-sim check <run-dir>...       validate run directories
 //	cairn-sim microbench               run the microbenchmarks into results/microbench/
 //
 // Exit status: 0 on success, 1 if the configuration is invalid, 2 on a usage
@@ -22,6 +24,8 @@ const usage = `usage: cairn-sim <command> [arguments]
 
 commands:
   validate <config.yaml>   check a run configuration and report every problem
+  run <config.yaml>        run every point of the configuration into results/<experiment>/<run-id>/
+  check <run-dir>...       validate run directories against the results format
   microbench               run the microbenchmark suite into results/microbench/<run-id>/
 `
 
@@ -43,6 +47,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return validate(args[1], stdout, stderr)
+	case "run":
+		return runCmd(args[1:], stdout, stderr)
+	case "check":
+		return checkCmd(args[1:], stdout, stderr)
 	case "microbench":
 		return microbenchCmd(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":

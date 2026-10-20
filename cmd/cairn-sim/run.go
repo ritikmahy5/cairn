@@ -1,0 +1,165 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/des"
+	"github.com/ritikmahy5/cairn/internal/results"
+)
+
+// runCmd runs every point of a configuration's sweep and writes one run
+// directory per point.
+func runCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("results", "results", "directory that holds results/<experiment>/<run-id>/")
+	notes := fs.String("notes", "", "free-text note stored in each manifest")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim run [-results dir] [-notes text] <config.yaml>")
+		return 2
+	}
+	path := fs.Arg(0)
+	cfg, err := config.Load(path)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: invalid configuration\n", path)
+		for _, e := range split(err) {
+			_, _ = fmt.Fprintf(stderr, "  %v\n", e)
+		}
+		return 1
+	}
+	if cfg.Mode != config.ModeDES {
+		_, _ = fmt.Fprintln(stderr, "run: only simulation (mode: des) runs exist so far")
+		return 1
+	}
+	build, err := results.ReadBuild()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
+		return 1
+	}
+	if build.Dirty {
+		_, _ = fmt.Fprintln(stderr, "run: warning: built from a modified tree; these runs must not be cited")
+	}
+	points, err := cfg.Expand()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
+		return 1
+	}
+	failed := 0
+	for i := range points {
+		suffix := ""
+		if len(points) > 1 {
+			suffix = fmt.Sprintf("-%d", i+1)
+		}
+		dir, line, err := runPoint(&points[i], suffix, *root, *notes, build)
+		if err != nil {
+			failed++
+			_, _ = fmt.Fprintf(stderr, "run %d/%d: %v\n", i+1, len(points), err)
+			continue
+		}
+		_, _ = fmt.Fprintf(stdout, "%s  %s\n", dir, line)
+	}
+	if failed > 0 {
+		_, _ = fmt.Fprintf(stderr, "run: %d of %d runs failed\n", failed, len(points))
+		return 1
+	}
+	return 0
+}
+
+// runPoint executes one configuration and returns its run directory and a
+// one-line result.
+func runPoint(cfg *config.Config, suffix, root, notes string, build results.Build) (string, string, error) {
+	started := time.Now()
+	workload := results.WorkloadInfo{Kind: cfg.Workload.Kind, Path: cfg.Workload.Path}
+	var trace io.Reader
+	if cfg.Workload.Kind == "mooncake" {
+		sum, err := results.FileSHA256(cfg.Workload.Path)
+		if err != nil {
+			return "", "", err
+		}
+		f, err := os.Open(cfg.Workload.Path)
+		if err != nil {
+			return "", "", err
+		}
+		defer func() { _ = f.Close() }()
+		workload.SHA256, trace = sum, f
+	}
+	run, err := results.Create(root, results.Manifest{
+		RunID: results.RunID(started, build.Commit, cfg.Seed) + suffix, Experiment: cfg.Experiment, Mode: string(cfg.Mode),
+		Seed: cfg.Seed, GitCommit: build.Commit, GitDirty: build.Dirty, GoVersion: build.GoVersion,
+		Host: results.LocalHost(), StartedAt: started.UTC().Format(time.RFC3339), Workload: workload,
+		CostModelProvenance: cfg.Fleet.CostModel.Provenance, Notes: notes,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		return "", "", err
+	}
+	if err := run.WriteFile("config.resolved.yaml", resolved); err != nil {
+		return "", "", err
+	}
+	records, err := run.CreateRecords("requests.jsonl.gz")
+	if err != nil {
+		return "", "", err
+	}
+	summarizer := results.NewSummarizer(int(cfg.Namespace.BlockSize), cfg.Warmup(), cfg.Duration())
+	out, runErr := des.Run(cfg, trace, results.Tee{records, summarizer})
+	if err := records.Close(); err != nil && runErr == nil {
+		runErr = err
+	}
+	if runErr != nil {
+		return run.Dir(), "", fmt.Errorf("%s: %w (directory left without summary.json)", run.Dir(), runErr)
+	}
+	if err := run.WriteJSON("invariants.json", out.Invariants); err != nil {
+		return "", "", err
+	}
+	ts, err := run.CreateRecords("timeseries.jsonl.gz")
+	if err != nil {
+		return "", "", err
+	}
+	for _, b := range summarizer.TimeSeries() {
+		if err := ts.WriteValue(b); err != nil {
+			return "", "", err
+		}
+	}
+	if err := ts.Close(); err != nil {
+		return "", "", err
+	}
+	summary := summarizer.Summary("virtual")
+	summary.Extra["policy"] = cfg.Router.Policy
+	summary.Extra["event_log_sha256"] = out.EventLogSHA256
+	summary.Extra["events"] = out.Events
+	summary.Extra["network"] = out.Network
+	if out.Mooncake != nil {
+		summary.Extra["mooncake"] = out.Mooncake
+	}
+	if err := run.Finish(time.Now(), summary); err != nil {
+		return "", "", err
+	}
+	passed := true
+	for _, inv := range out.Invariants {
+		passed = passed && inv.Passed
+	}
+	line := fmt.Sprintf("policy %s, %d requests, reuse ratio %s, invariants passed: %v",
+		cfg.Router.Policy, out.Requests, fmtRatio(summary.ReuseRatio), passed)
+	if !passed {
+		return run.Dir(), line, fmt.Errorf("%s: an invariant failed (see invariants.json)", run.Dir())
+	}
+	return run.Dir(), line, nil
+}
+
+func fmtRatio(f *float64) string {
+	if f == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.4f", *f)
+}
