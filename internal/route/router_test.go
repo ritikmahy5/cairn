@@ -384,3 +384,87 @@ func TestLookupsAnsweredUnderAnotherShardMapCountAsUnmatched(t *testing.T) {
 		t.Fatalf("decision %+v stats %+v", d, g.router.Stats())
 	}
 }
+
+func TestDeadWorkersAreNotChosen(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceNone, Policy: LeastLoaded{}, Workers: workers(3)})
+	r.Handle(0, "registry", &sm.MembershipUpdate{Worker: 2, Incarnation: 1, Alive: false})
+	for i := range uint64(30) {
+		if d, _ := r.Submit(sm.Time(i), Request{ID: i + 1, Tokens: toks(0, 40)}); d[0].Worker == 2 {
+			t.Fatal("chose a worker whose lease expired")
+		}
+	}
+	// An update from an older incarnation does not revive it.
+	r.Handle(1, "registry", &sm.MembershipUpdate{Worker: 2, Incarnation: 0, Alive: true})
+	if r.live[2].alive || r.Stats().StaleMembership != 1 {
+		t.Fatal("stale membership update applied")
+	}
+	r.Handle(2, "registry", &sm.MembershipUpdate{Worker: 1, Incarnation: 1, Alive: false})
+	r.Handle(2, "registry", &sm.MembershipUpdate{Worker: 3, Incarnation: 1, Alive: false})
+	if d, _ := r.Submit(3, Request{ID: 99, Tokens: toks(0, 40)}); !d[0].NoLiveWorker || d[0].Worker != 0 {
+		t.Fatalf("with every lease expired: %+v", d[0])
+	}
+}
+
+// hedgeRig is a router with one shard on two replicas.
+func hedgeRig(t *testing.T) (*Router, []uint32) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 64, Parallelism: 1, Timeout: 40 * time.Millisecond,
+		HedgeQuantile: 0.95, Map: shardmap.Single(1, "fast", "slow")})
+	return r, toks(0, 4*bs+1)
+}
+
+func respond(r *Router, now sm.Time, e sm.Envelope) []Decision {
+	req := e.Msg.(*sm.LookupRequest)
+	d, _ := r.Handle(now, e.To, &sm.LookupResponse{ID: req.ID, ServedMapEpoch: 1})
+	return d
+}
+
+func TestSlowLookupsAreHedgedToAnotherReplica(t *testing.T) {
+	r, prompt := hedgeRig(t)
+	ms := sm.Time(time.Millisecond)
+	_, out := r.Submit(0, Request{ID: 1, Tokens: prompt})
+	if len(out) != 1 {
+		t.Fatalf("%d lookups", len(out))
+	}
+	first := out[0].To
+	// Without latency samples the hedge waits a quarter of the timeout.
+	if next, _ := r.NextTick(); next != 10*ms {
+		t.Fatalf("hedge scheduled at %v, want 10ms", next)
+	}
+	_, hedge := r.Tick(10 * ms)
+	if len(hedge) != 1 || hedge[0].To == first {
+		t.Fatalf("hedge %+v (first went to %s)", hedge, first)
+	}
+	// The hedge answers first and decides; the original's late answer is
+	// ignored.
+	d := respond(r, 12*ms, hedge[0])
+	if len(d) != 1 || d[0].Hedged != 1 || r.Stats().Hedges != 1 {
+		t.Fatalf("decision %+v stats %+v", d, r.Stats())
+	}
+	if late := respond(r, 15*ms, out[0]); late != nil || r.Stats().LateResponses != 1 {
+		t.Fatal("late answer from the original replica was used")
+	}
+}
+
+func TestLookupsGoToTheFasterReplica(t *testing.T) {
+	r, prompt := hedgeRig(t)
+	// Teach the router that "slow" takes 20 ms and "fast" 1 ms.
+	for i := range uint64(10) {
+		at := sm.Time(i) * sm.Time(100*time.Millisecond)
+		_, out := r.Submit(at, Request{ID: i + 1, Tokens: prompt})
+		lat := time.Millisecond
+		if out[0].To == "slow" {
+			lat = 20 * time.Millisecond
+		}
+		respond(r, at.Add(lat), out[0])
+	}
+	for i := range uint64(5) {
+		_, out := r.Submit(sm.Time(5*time.Second)+sm.Time(i), Request{ID: 100 + i, Tokens: prompt})
+		if out[0].To != "fast" {
+			t.Fatalf("lookup went to %s after the router measured both", out[0].To)
+		}
+	}
+	// With enough samples the hedge delay follows the replica's own tail.
+	if d := r.hedgeDelay("fast"); d != time.Millisecond {
+		t.Fatalf("hedge delay for the fast replica %v, want 1ms", d)
+	}
+}
