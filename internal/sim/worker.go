@@ -193,6 +193,9 @@ func (w *Worker) numbered(out Output) Output {
 	return out
 }
 
+// LastSeq returns the sequence number of the worker's last engine event.
+func (w *Worker) LastSeq() uint64 { return w.seq }
+
 // ClearCache drops every cached block that no running request is using
 // and reports the cache cleared, as an engine's prefix-cache reset does.
 // Blocks in use stay cached, so afterwards the worker may hold blocks its

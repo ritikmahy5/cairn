@@ -30,18 +30,34 @@ type lease struct {
 
 // Registry holds worker leases.
 type Registry struct {
-	ttl      time.Duration
-	watchers []sm.NodeID
-	leases   map[sm.WorkerID]*lease
+	ttl       time.Duration
+	heartbeat time.Duration
+	nextBeat  sm.Time
+	watchers  []sm.NodeID
+	leases    map[sm.WorkerID]*lease
 }
 
 // NewRegistry returns a registry whose leases last ttl after each renewal
-// and which reports changes to watchers.
-func NewRegistry(ttl time.Duration, watchers []sm.NodeID) *Registry {
-	if ttl <= 0 {
-		panic(fmt.Sprintf("membership: lease time-to-live must be positive, got %v", ttl))
+// and which reports changes to watchers, plus a heartbeat every heartbeat
+// (zero for none) so they can tell an unchanged fleet from an unreachable
+// registry.
+func NewRegistry(ttl, heartbeat time.Duration, watchers []sm.NodeID) *Registry {
+	if ttl <= 0 || heartbeat < 0 {
+		panic(fmt.Sprintf("membership: lease time-to-live must be positive and heartbeat not negative, got %v and %v", ttl, heartbeat))
 	}
-	return &Registry{ttl: ttl, watchers: slices.Clone(watchers), leases: map[sm.WorkerID]*lease{}}
+	return &Registry{ttl: ttl, heartbeat: heartbeat, watchers: slices.Clone(watchers), leases: map[sm.WorkerID]*lease{}}
+}
+
+// Resume is called when the registry becomes reachable again after an
+// outage: like etcd when it regains a leader, it extends every live lease
+// by a full time-to-live, since no worker could renew while it was gone.
+func (g *Registry) Resume(now sm.Time) {
+	for _, l := range g.leases {
+		if l.alive {
+			l.expires = now.Add(g.ttl)
+		}
+	}
+	g.nextBeat = now
 }
 
 // Handle processes a lease renewal.
@@ -63,9 +79,15 @@ func (g *Registry) Handle(now sm.Time, _ sm.NodeID, m sm.Message) []sm.Envelope 
 	return g.broadcast(&sm.MembershipUpdate{Worker: r.Worker, Incarnation: r.Incarnation, Alive: true})
 }
 
-// Tick expires leases that have run out.
+// Tick expires leases that have run out and sends heartbeats when due.
 func (g *Registry) Tick(now sm.Time) []sm.Envelope {
 	var out []sm.Envelope
+	if g.heartbeat > 0 && now >= g.nextBeat {
+		g.nextBeat = now.Add(g.heartbeat)
+		for _, w := range g.watchers {
+			out = append(out, sm.Envelope{To: w, Msg: &sm.MembershipHeartbeat{}})
+		}
+	}
 	for _, w := range slices.SortedFunc(maps.Keys(g.leases), cmp.Compare[sm.WorkerID]) {
 		if l := g.leases[w]; l.alive && l.expires <= now {
 			l.alive = false
@@ -75,10 +97,9 @@ func (g *Registry) Tick(now sm.Time) []sm.Envelope {
 	return out
 }
 
-// NextTick returns the earliest lease expiry.
+// NextTick returns the earliest lease expiry or heartbeat.
 func (g *Registry) NextTick() (sm.Time, bool) {
-	var next sm.Time
-	ok := false
+	next, ok := g.nextBeat, g.heartbeat > 0
 	for _, l := range g.leases {
 		if l.alive && (!ok || l.expires < next) {
 			next, ok = l.expires, true
