@@ -1,0 +1,381 @@
+// Package index implements an index replica: the state machine that holds,
+// for the block keys of one shard, which workers have each block resident.
+//
+// A replica receives mutation batches from agents, one stream per worker
+// incarnation, and applies them under two rules:
+//
+//   - Per-stream order: a mutation is applied only after every lower
+//     sequence number of its stream. Batches that arrive early wait in a
+//     small window while the replica asks the agent to resend the missing
+//     ones; duplicates are recognised by sequence number and ignored.
+//   - Last writer wins per (key, worker): an entry changes only if the
+//     incoming version (worker epoch, op version) is newer. A delete leaves a
+//     tombstone so that a delayed, older put cannot bring the entry back;
+//     tombstones are collected after a grace period.
+//
+// Because each entry has a single writer and the merge is order-independent,
+// replicas converge on the same state whatever order batches arrive in. The
+// replica answers LongestPrefix lookups from this state. It is a sans-I/O
+// state machine: it never reads a clock, starts goroutines or does I/O.
+package index
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+// Config configures a replica.
+type Config struct {
+	Shard    uint32
+	MapEpoch uint64
+	// ReorderWindow is how many early batches per stream are held while a
+	// gap is being filled; batches beyond it are dropped and resent later.
+	ReorderWindow int
+	// ReplayRetry is the minimum time between two replay requests for the
+	// same gap.
+	ReplayRetry time.Duration
+	// TombstoneGrace is how long a delete's tombstone is kept after it is
+	// applied.
+	TombstoneGrace time.Duration
+}
+
+// Validate reports invalid settings.
+func (c Config) Validate() error {
+	if c.ReorderWindow < 1 || c.ReplayRetry <= 0 || c.TombstoneGrace <= 0 {
+		return fmt.Errorf("index: reorder window, replay retry and tombstone grace must be positive, got %d, %v, %v",
+			c.ReorderWindow, c.ReplayRetry, c.TombstoneGrace)
+	}
+	return nil
+}
+
+// entry is one (key, worker) fact. Version order is (epoch, opVersion).
+type entry struct {
+	worker    sm.WorkerID
+	epoch     uint32
+	opVersion uint64
+	tier      uint8
+	live      bool
+}
+
+func (e *entry) olderThan(epoch uint32, opVersion uint64) bool {
+	return epoch > e.epoch || epoch == e.epoch && opVersion > e.opVersion
+}
+
+type stream struct {
+	agent     sm.NodeID // where acknowledgements go
+	watermark uint64    // every seq <= watermark has been applied
+	applied   uint64    // mutations applied; equals watermark unless order was broken
+	early     map[uint64]*sm.MutationBatch
+	askedAt   sm.Time // last replay request
+	asked     bool
+}
+
+type tombstone struct {
+	expires   sm.Time
+	key       keys.BlockKey
+	worker    sm.WorkerID
+	epoch     uint32
+	opVersion uint64
+}
+
+// Stats counts what a replica has done. OutOfOrder must always be zero; it
+// would mean a mutation was applied before a lower sequence number of its
+// stream.
+type Stats struct {
+	Batches, Duplicates, Applied, EarlyHeld, EarlyDropped uint64
+	ReplayRequests, StaleEpochBatches, WrongShardOrEpoch  uint64
+	InvalidMutations, Tombstones, TombstonesCollected     uint64
+	Lookups, OutOfOrder                                   uint64
+}
+
+// Replica is an index replica for one shard.
+type Replica struct {
+	cfg         Config
+	entries     map[keys.BlockKey][]entry
+	workerEpoch map[sm.WorkerID]uint32
+	streams     map[sm.StreamID]*stream
+	tombstones  []tombstone // in order of expiry
+	stats       Stats
+}
+
+// NewReplica returns an empty replica. It panics on an invalid config, which
+// callers validate first.
+func NewReplica(cfg Config) *Replica {
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
+	return &Replica{
+		cfg:         cfg,
+		entries:     map[keys.BlockKey][]entry{},
+		workerEpoch: map[sm.WorkerID]uint32{},
+		streams:     map[sm.StreamID]*stream{},
+	}
+}
+
+// Stats returns the replica's counters.
+func (r *Replica) Stats() Stats { return r.stats }
+
+// Handle processes one message and returns the messages to send.
+func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+	switch m := m.(type) {
+	case *sm.MutationBatch:
+		return r.ingest(now, from, m)
+	case *sm.LookupRequest:
+		r.stats.Lookups++
+		return []sm.Envelope{{To: from, Msg: &sm.LookupResponse{
+			ID: m.ID, Matches: r.LongestPrefix(m.Keys), ServedMapEpoch: r.cfg.MapEpoch,
+		}}}
+	default:
+		panic(fmt.Sprintf("index: replica cannot handle %T", m))
+	}
+}
+
+func (r *Replica) ingest(now sm.Time, from sm.NodeID, b *sm.MutationBatch) []sm.Envelope {
+	r.stats.Batches++
+	id := b.Stream
+	if id.Shard != r.cfg.Shard || id.MapEpoch != r.cfg.MapEpoch {
+		r.stats.WrongShardOrEpoch++
+		return nil
+	}
+	if id.WorkerEpoch < r.workerEpoch[id.Worker] {
+		r.stats.StaleEpochBatches++ // from an incarnation that has been replaced
+		return nil
+	}
+	if id.WorkerEpoch > r.workerEpoch[id.Worker] {
+		// The worker restarted or cleared its cache: entries of older epochs
+		// are now dead. They are ignored by lookups and removed lazily.
+		r.workerEpoch[id.Worker] = id.WorkerEpoch
+	}
+	st := r.streams[id]
+	if st == nil {
+		st = &stream{early: map[uint64]*sm.MutationBatch{}}
+		r.streams[id] = st
+	}
+	st.agent = from
+
+	end := b.FirstSeq + uint64(len(b.Mutations)) - 1
+	switch {
+	case len(b.Mutations) == 0 || end <= st.watermark:
+		r.stats.Duplicates++
+	case b.FirstSeq > st.watermark+1:
+		if _, held := st.early[b.FirstSeq]; !held {
+			if len(st.early) < r.cfg.ReorderWindow {
+				st.early[b.FirstSeq] = b
+				r.stats.EarlyHeld++
+			} else {
+				r.stats.EarlyDropped++
+			}
+		}
+	default:
+		r.applyBatch(now, st, b)
+		r.drainEarly(now, st)
+	}
+	return []sm.Envelope{{To: from, Msg: r.ack(now, id, st)}}
+}
+
+// applyBatch applies the part of b above the watermark, in order.
+func (r *Replica) applyBatch(now sm.Time, st *stream, b *sm.MutationBatch) {
+	for i := range b.Mutations {
+		seq := b.FirstSeq + uint64(i)
+		if seq <= st.watermark {
+			continue
+		}
+		if seq != st.watermark+1 {
+			r.stats.OutOfOrder++
+			return
+		}
+		r.apply(now, b.Stream.Worker, b.Stream.WorkerEpoch, &b.Mutations[i])
+		st.watermark = seq
+		st.applied++
+	}
+}
+
+// drainEarly applies held batches that the watermark has reached, lowest
+// first sequence number first.
+func (r *Replica) drainEarly(now sm.Time, st *stream) {
+	for len(st.early) > 0 {
+		firsts := slices.Sorted(maps.Keys(st.early))
+		first := firsts[0]
+		if first > st.watermark+1 {
+			break
+		}
+		b := st.early[first]
+		delete(st.early, first)
+		r.applyBatch(now, st, b) // skips whatever the watermark already covers
+	}
+	if len(st.early) == 0 {
+		st.asked = false
+	}
+}
+
+// ack acknowledges the stream's watermark and, while a gap is open, asks
+// for the missing batches (at most once per ReplayRetry).
+func (r *Replica) ack(now sm.Time, id sm.StreamID, st *stream) *sm.Ack {
+	a := &sm.Ack{Stream: id, Watermark: st.watermark}
+	if len(st.early) > 0 && (!st.asked || now.Sub(st.askedAt) >= r.cfg.ReplayRetry) {
+		a.NeedsReplay, a.ReplayFrom = true, st.watermark+1
+		st.asked, st.askedAt = true, now
+		r.stats.ReplayRequests++
+	}
+	return a
+}
+
+// apply is the last-writer-wins rule for one mutation.
+func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mutation) {
+	if m.Op != sm.OpPut && m.Op != sm.OpDel {
+		r.stats.InvalidMutations++
+		return
+	}
+	live := m.Op == sm.OpPut
+	es := r.dropDead(m.Key, r.entries[m.Key])
+	for i := range es {
+		if es[i].worker != worker {
+			continue
+		}
+		if !es[i].olderThan(epoch, m.OpVersion) {
+			return
+		}
+		es[i] = entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live}
+		r.stats.Applied++
+		if !live {
+			r.addTombstone(now, m.Key, &es[i])
+		}
+		return
+	}
+	es = append(es, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
+	r.entries[m.Key] = es
+	r.stats.Applied++
+	if !live {
+		r.addTombstone(now, m.Key, &es[len(es)-1])
+	}
+}
+
+// dropDead removes entries of replaced worker incarnations from es, which
+// is k's entry slice, and returns what is left.
+func (r *Replica) dropDead(k keys.BlockKey, es []entry) []entry {
+	kept := es[:0]
+	for _, e := range es {
+		if e.epoch >= r.workerEpoch[e.worker] {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) != len(es) {
+		clear(es[len(kept):])
+		if len(kept) == 0 {
+			delete(r.entries, k)
+		} else {
+			r.entries[k] = kept
+		}
+	}
+	return kept
+}
+
+func (r *Replica) addTombstone(now sm.Time, k keys.BlockKey, e *entry) {
+	r.stats.Tombstones++
+	r.tombstones = append(r.tombstones, tombstone{
+		expires: now.Add(r.cfg.TombstoneGrace), key: k, worker: e.worker, epoch: e.epoch, opVersion: e.opVersion,
+	})
+}
+
+// Tick collects expired tombstones and repeats replay requests for gaps that
+// are still open.
+func (r *Replica) Tick(now sm.Time) []sm.Envelope {
+	n := 0
+	for ; n < len(r.tombstones) && r.tombstones[n].expires <= now; n++ {
+		r.collect(&r.tombstones[n])
+	}
+	r.tombstones = r.tombstones[n:]
+
+	var out []sm.Envelope
+	for _, id := range slices.SortedFunc(maps.Keys(r.streams), compareStreams) {
+		if st := r.streams[id]; len(st.early) > 0 && now.Sub(st.askedAt) >= r.cfg.ReplayRetry {
+			out = append(out, sm.Envelope{To: st.agent, Msg: r.ack(now, id, st)})
+		}
+	}
+	return out
+}
+
+// collect removes a tombstone's entry if it is still that tombstone.
+func (r *Replica) collect(t *tombstone) {
+	es := r.entries[t.key]
+	for i := range es {
+		e := &es[i]
+		if e.worker == t.worker && !e.live && e.epoch == t.epoch && e.opVersion == t.opVersion {
+			es[i] = es[len(es)-1]
+			es = es[:len(es)-1]
+			if len(es) == 0 {
+				delete(r.entries, t.key)
+			} else {
+				r.entries[t.key] = es
+			}
+			r.stats.TombstonesCollected++
+			return
+		}
+	}
+}
+
+// NextTick returns when Tick next has work to do.
+func (r *Replica) NextTick() (sm.Time, bool) {
+	var next sm.Time
+	ok := false
+	if len(r.tombstones) > 0 {
+		next, ok = r.tombstones[0].expires, true
+	}
+	for _, st := range r.streams {
+		if len(st.early) > 0 {
+			if t := st.askedAt.Add(r.cfg.ReplayRetry); !ok || t < next {
+				next, ok = t, true
+			}
+		}
+	}
+	return next, ok
+}
+
+// LongestPrefix returns, for each worker holding chain[0], how many leading
+// keys of chain it holds. Only live entries of the worker's current epoch
+// count.
+func (r *Replica) LongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
+	if len(chain) == 0 {
+		return nil
+	}
+	var out []sm.WorkerMatch
+	for _, e := range r.entries[chain[0]] {
+		if r.current(&e) {
+			out = append(out, sm.WorkerMatch{Worker: e.worker, WorkerEpoch: e.epoch, Matched: 1})
+		}
+	}
+	active := len(out) // out[:active] are still extending
+	for i := 1; i < len(chain) && active > 0; i++ {
+		es := r.entries[chain[i]]
+		next := 0
+		for j := range active {
+			if r.holds(es, out[j].Worker) {
+				out[j].Matched++
+				out[next], out[j] = out[j], out[next]
+				next++
+			}
+		}
+		active = next
+	}
+	slices.SortFunc(out, func(a, b sm.WorkerMatch) int { return cmp.Compare(a.Worker, b.Worker) })
+	return out
+}
+
+func (r *Replica) current(e *entry) bool {
+	return e.live && e.epoch == r.workerEpoch[e.worker]
+}
+
+func (r *Replica) holds(es []entry, w sm.WorkerID) bool {
+	for i := range es {
+		if es[i].worker == w {
+			return r.current(&es[i])
+		}
+	}
+	return false
+}
