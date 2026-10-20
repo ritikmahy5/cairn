@@ -51,6 +51,14 @@ type Config struct {
 	// TombstoneGrace is how long a delete's tombstone is kept after it is
 	// applied.
 	TombstoneGrace time.Duration
+	// Cold marks a replica that starts empty while workers already hold
+	// blocks (a new shard-map epoch, a restart). It stays cold until
+	// WarmFrom and until it has caught up, through a matching digest offer
+	// or a snapshot, with every worker it has heard from; then it tells
+	// Notify (the routers) that lookups may rely on it.
+	Cold     bool
+	WarmFrom sm.Time
+	Notify   []sm.NodeID
 }
 
 // Validate reports invalid settings.
@@ -129,6 +137,13 @@ type Replica struct {
 	streams     map[sm.StreamID]*stream
 	tombstones  []tombstone // in order of expiry
 	stats       Stats
+	// synced[w] is whether the replica has caught up with worker w's
+	// current incarnation since it last saw a mismatch; cold until warm.
+	synced map[sm.WorkerID]bool
+	cold   bool
+	// warmFromPassed is set once a tick has run at or after WarmFrom; from
+	// then on offers and snapshots alone can make the replica warm.
+	warmFromPassed bool
 }
 
 // NewReplica returns an empty replica. It panics on an invalid config, which
@@ -143,7 +158,31 @@ func NewReplica(cfg Config) *Replica {
 		workerEpoch: map[sm.WorkerID]uint32{},
 		digests:     map[sm.WorkerID]*digest.Digest{},
 		streams:     map[sm.StreamID]*stream{},
+		synced:      map[sm.WorkerID]bool{},
+		cold:        cfg.Cold,
 	}
+}
+
+// Warm reports whether lookups may rely on the replica.
+func (r *Replica) Warm() bool { return !r.cold }
+
+// warmUp marks the replica warm once it has caught up with every worker it
+// has heard from, and tells the routers.
+func (r *Replica) warmUp(now sm.Time) []sm.Envelope {
+	if !r.cold || now < r.cfg.WarmFrom {
+		return nil
+	}
+	for _, ok := range r.synced {
+		if !ok {
+			return nil
+		}
+	}
+	r.cold = false
+	out := make([]sm.Envelope, 0, len(r.cfg.Notify))
+	for _, n := range r.cfg.Notify {
+		out = append(out, sm.Envelope{To: n, Msg: &sm.ReplicaWarm{Shard: r.cfg.Shard, MapEpoch: r.cfg.MapEpoch}})
+	}
+	return out
 }
 
 // Stats returns the replica's counters.
@@ -336,12 +375,14 @@ func (r *Replica) offered(now sm.Time, from sm.NodeID, o *sm.DigestOffer) []sm.E
 	}
 	mismatched := r.digests[o.Stream.Worker].Mismatched(o.Buckets)
 	if len(mismatched) > 0 {
+		r.synced[o.Stream.Worker] = false
 		r.stats.SnapshotRequests++
 		return []sm.Envelope{{To: from, Msg: &sm.SnapshotRequest{Stream: o.Stream, HighSeq: o.HighSeq, Buckets: mismatched}}}
 	}
 	r.stats.DigestMatches++
+	r.synced[o.Stream.Worker] = true
 	r.catchUp(now, st, o.HighSeq)
-	return []sm.Envelope{{To: from, Msg: r.ack(now, o.Stream, st)}}
+	return append([]sm.Envelope{{To: from, Msg: r.ack(now, o.Stream, st)}}, r.warmUp(now)...)
 }
 
 // snapshot applies an agent's snapshot of some buckets: every key in it is
@@ -384,8 +425,9 @@ func (r *Replica) snapshot(now sm.Time, from sm.NodeID, s *sm.Snapshot) []sm.Env
 	for i := range stale {
 		r.apply(now, w, epoch, &stale[i])
 	}
+	r.synced[w] = true
 	r.catchUp(now, st, s.HighSeq)
-	return []sm.Envelope{{To: from, Msg: r.ack(now, s.Stream, st)}}
+	return append([]sm.Envelope{{To: from, Msg: r.ack(now, s.Stream, st)}}, r.warmUp(now)...)
 }
 
 // catchUp moves a stream's watermark to high, whose mutations the replica
@@ -433,9 +475,13 @@ func (r *Replica) addTombstone(now sm.Time, k keys.BlockKey, e *entry) {
 	})
 }
 
-// Tick collects expired tombstones and repeats replay requests for gaps that
-// are still open.
+// Tick collects expired tombstones, repeats replay requests for gaps that
+// are still open, and declares a cold replica warm when it may.
 func (r *Replica) Tick(now sm.Time) []sm.Envelope {
+	if now >= r.cfg.WarmFrom {
+		r.warmFromPassed = true
+	}
+	warm := r.warmUp(now)
 	n := 0
 	for ; n < len(r.tombstones) && r.tombstones[n].expires <= now; n++ {
 		r.collect(&r.tombstones[n])
@@ -448,7 +494,7 @@ func (r *Replica) Tick(now sm.Time) []sm.Envelope {
 			out = append(out, sm.Envelope{To: st.agent, Msg: r.ack(now, id, st)})
 		}
 	}
-	return out
+	return append(warm, out...)
 }
 
 // collect removes a tombstone's entry if it is still that tombstone.
@@ -474,7 +520,10 @@ func (r *Replica) collect(t *tombstone) {
 func (r *Replica) NextTick() (sm.Time, bool) {
 	var next sm.Time
 	ok := false
-	if len(r.tombstones) > 0 {
+	if r.cold && !r.warmFromPassed {
+		next, ok = r.cfg.WarmFrom, true
+	}
+	if len(r.tombstones) > 0 && (!ok || r.tombstones[0].expires < next) {
 		next, ok = r.tombstones[0].expires, true
 	}
 	for _, st := range r.streams {
