@@ -24,8 +24,13 @@ const clientRetry = 100 * time.Millisecond
 // FaultStats counts what the injected faults did.
 type FaultStats struct {
 	MessagesDropped, MessagesDelayed, EngineEventsLost uint64
-	WorkerRestarts, AgentRestarts, ReplicaRestarts     int
-	CacheClears, Reshards                              int
+	// EngineEventGaps counts losses an agent could notice: events lost
+	// between two that reached the same agent. Events lost before an
+	// agent's first one leave no gap; they can only be stores it never
+	// learns of, which costs reuse but never claims a block.
+	EngineEventGaps                                uint64
+	WorkerRestarts, AgentRestarts, ReplicaRestarts int
+	CacheClears, Reshards                          int
 }
 
 // injector applies a run's configured faults. A nil injector injects
@@ -38,6 +43,9 @@ type injector struct {
 	// lossy maps a worker to the probability that its engine events are
 	// lost, while engine_event_loss is active for it.
 	lossy map[int]float64
+	// heard marks workers whose current agent has received an event, and
+	// gap those that have lost one since.
+	heard, gap map[int]bool
 	// down marks workers whose agents are stopped.
 	down map[int]bool
 	// cold marks workers whose agents may know less than the workers hold
@@ -59,7 +67,8 @@ func newInjector(r *runner, streams *detrand.Streams) (*injector, error) {
 	if len(r.cfg.Faults) == 0 {
 		return nil, nil
 	}
-	in := &injector{r: r, rng: streams.Stream(detrand.StreamFaults), lossy: map[int]float64{}, down: map[int]bool{}, cold: map[int]bool{}}
+	in := &injector{r: r, rng: streams.Stream(detrand.StreamFaults), lossy: map[int]float64{}, down: map[int]bool{}, cold: map[int]bool{},
+		heard: map[int]bool{}, gap: map[int]bool{}}
 	for i, f := range r.cfg.Faults {
 		if f.Kind == "replica_restart" && in.replicaIndex(f.Node) == nil {
 			return nil, fmt.Errorf("des: faults[%d]: no index replica named %q in this run", i, f.Node)
@@ -248,7 +257,19 @@ func (in *injector) loseEvent(w int) bool {
 	}
 	in.stats.EngineEventsLost++
 	in.cold[w] = true
+	in.gap[w] = in.heard[w]
 	return true
+}
+
+// delivered records that one of worker w's engine events reached its agent.
+func (in *injector) delivered(w int) {
+	if in == nil {
+		return
+	}
+	if in.gap[w] {
+		in.stats.EngineEventGaps++
+	}
+	in.heard[w], in.gap[w] = true, false
 }
 
 func (in *injector) isCold(w int) bool { return in != nil && in.cold[w] }
@@ -286,6 +307,7 @@ func (in *injector) newAgent(w int) {
 	cfg.WorkerEpoch = r.agents[w-1].WorkerEpoch() + 1
 	r.agentCfgs[w-1] = cfg
 	r.agents[w-1] = agent.New(cfg)
+	in.heard[w], in.gap[w] = false, false
 	n := r.nodes[agentNode(w)]
 	n.dead = false
 	r.wake(n)

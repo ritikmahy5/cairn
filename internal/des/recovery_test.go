@@ -52,14 +52,15 @@ func TestSimRecovery_LostBatchesAreRepaired(t *testing.T) {
 
 // Engine events lost on the way to the agent are noticed from the gap in
 // their numbers; the agent starts a cold incarnation, so the index never
-// claims blocks the worker evicted unseen.
+// claims blocks the worker evicted unseen. Every gap the loss left is seen.
 func TestSimRecovery_LostEngineEventsStartAColdIncarnation(t *testing.T) {
 	for _, seed := range simSeeds(t) {
 		out, _ := runFaulty(t, faultConfig(t, seed,
 			config.Fault{Kind: "engine_event_loss", AtS: 5, UntilS: 15, Workers: []int{1, 2}, Probability: 0.3}))
-		if out.Faults.EngineEventsLost == 0 || out.AgentStats.EventGaps == 0 || out.AgentStats.EpochBumps == 0 {
-			t.Fatalf("seed %d: %d events lost, %d gaps seen, %d new incarnations", seed,
-				out.Faults.EngineEventsLost, out.AgentStats.EventGaps, out.AgentStats.EpochBumps)
+		f, a := out.Faults, out.AgentStats
+		if f.EngineEventsLost == 0 || a.EventGaps != f.EngineEventGaps || a.EpochBumps != a.EventGaps {
+			t.Fatalf("seed %d: %d events lost leaving %d gaps; agents saw %d gaps and started %d new incarnations",
+				seed, f.EngineEventsLost, f.EngineEventGaps, a.EventGaps, a.EpochBumps)
 		}
 	}
 }

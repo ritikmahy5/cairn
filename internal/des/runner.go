@@ -726,6 +726,7 @@ func (r *runner) workerOutput(w int, out sim.Output) {
 			if r.faults.loseEvent(w) {
 				continue // lost on the way from the engine to the agent
 			}
+			r.faults.delivered(w)
 			r.send(agentNode(w), a.OnEngineEvent(now, ev))
 		}
 	}
