@@ -39,3 +39,32 @@ reports every problem with the field's dotted path and line:
 make build
 bin/cairn-sim validate testdata/synthetic_config_full.yaml
 ```
+
+## Running a simulation
+
+Experiments run in a discrete-event simulation of the whole system: a fleet
+of simulated workers with paged prefix caches, their agents, the index and
+the routers, on virtual time. A seed reproduces a run exactly. Each run
+writes `results/<experiment>/<run-id>/` with its provenance, resolved
+configuration, per-request records and a summary computed from them.
+
+```sh
+make build
+bin/cairn-sim run bench/configs/smoke/smoke.yaml   # six routing policies, 256 workers
+bin/cairn-sim check results/smoke/*/                 # validate the run directories
+make venv                                            # pinned plotting dependencies
+.venv/bin/python analysis/plot.py smoke              # results/smoke/figures/
+```
+
+Times in simulation runs are virtual and the service-time model is a
+placeholder, so the figures compare policies with each other, not with real
+hardware.
+
+To replay the public Mooncake traces, download them first; they are fetched
+from the Mooncake project at a pinned commit and checked against recorded
+SHA-256 hashes, not stored in this repository:
+
+```sh
+scripts/fetch_traces.sh   # into traces/mooncake/
+```
+

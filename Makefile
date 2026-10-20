@@ -157,6 +157,11 @@ $(PROTOC_GEN_STAMP):
 	GOBIN=$(TOOLS) $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 	@touch $@
 
+.PHONY: venv
+venv: ## Create .venv with the pinned analysis dependencies
+	$(PYTHON) -m venv .venv
+	.venv/bin/pip install --quiet -r analysis/requirements.txt
+
 .PHONY: clean
 clean: ## Remove build output
 	rm -rf bin

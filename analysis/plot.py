@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Regenerate an experiment's figures from its run directories.
+
+Reads results/<experiment>/<run-id>/ (manifest.json, invariants.json,
+summary.json) and writes results/<experiment>/figures/. A figure uses only
+complete runs built from a clean source tree whose invariants all passed;
+every other run is listed as excluded. Each figure has a sidecar JSON file
+naming the runs it was drawn from.
+
+Usage:
+    python analysis/plot.py <experiment> [--results DIR] [--include-dirty]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
+
+POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cairn", "oracle"]
+
+
+def load_runs(experiment_dir: Path, include_dirty: bool):
+    runs, excluded = [], []
+    for d in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name != "figures"):
+        if not (d / "summary.json").exists():
+            excluded.append({"run_id": d.name, "reason": "incomplete: no summary.json"})
+            continue
+        manifest = json.loads((d / "manifest.json").read_text())
+        invariants = json.loads((d / "invariants.json").read_text())
+        failed = [i["name"] for i in invariants if not i["passed"]]
+        if failed:
+            excluded.append({"run_id": d.name, "reason": "failed invariants: " + ", ".join(failed)})
+            continue
+        if manifest["git_dirty"] and not include_dirty:
+            excluded.append({"run_id": d.name, "reason": "built from a modified source tree"})
+            continue
+        runs.append({"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text())})
+    return runs, excluded
+
+
+def by_policy(runs):
+    groups = {}
+    for r in runs:
+        groups.setdefault(r["summary"]["extra"]["policy"], []).append(r)
+    order = [p for p in POLICY_ORDER if p in groups] + sorted(set(groups) - set(POLICY_ORDER))
+    return order, groups
+
+
+def plot_policy_comparison(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    order, groups = by_policy(runs)
+    modes = {r["manifest"]["mode"] for r in runs}
+    synthetic = any(r["manifest"]["cost_model_provenance"] == "synthetic" for r in runs)
+    dirty = any(r["manifest"]["git_dirty"] for r in runs)
+    time_label = "virtual time" if modes == {"des"} else "wall time"
+
+    fig, (ax_reuse, ax_ttft) = plt.subplots(1, 2, figsize=(11, 4.2))
+    for i, policy in enumerate(order):
+        rs = groups[policy]
+        reuse = [r["summary"]["reuse_ratio"] for r in rs if r["summary"]["reuse_ratio"] is not None]
+        p50 = [r["summary"]["ttft_ns"]["p50"] / 1e6 for r in rs if r["summary"]["ttft_ns"]["p50"] is not None]
+        p99 = [r["summary"]["ttft_ns"]["p99"] / 1e6 for r in rs if r["summary"]["ttft_ns"]["p99"] is not None]
+        # Individual runs as points, the median across runs as a bar.
+        ax_reuse.scatter([i] * len(reuse), reuse, color="tab:blue", zorder=3, s=18)
+        if reuse:
+            ax_reuse.hlines(statistics.median(reuse), i - 0.3, i + 0.3, color="tab:blue")
+        ax_ttft.scatter([i - 0.1] * len(p50), p50, color="tab:green", zorder=3, s=18,
+                        label="p50" if i == 0 else None)
+        ax_ttft.scatter([i + 0.1] * len(p99), p99, color="tab:red", zorder=3, s=18,
+                        label="p99" if i == 0 else None)
+    for ax in (ax_reuse, ax_ttft):
+        ax.set_xticks(range(len(order)), order, rotation=20)
+        ax.grid(axis="y", alpha=0.3)
+    ax_reuse.set_ylabel("reuse ratio (prefill tokens served from cache)")
+    ax_reuse.set_ylim(0, 1)
+    ax_ttft.set_ylabel(f"simulated time to first token (ms, {time_label})")
+    ax_ttft.set_yscale("log")
+    ax_ttft.legend()
+
+    notes = [f"{len(runs)} runs"]
+    if modes == {"des"}:
+        notes.append("simulation: virtual time")
+    if synthetic:
+        notes.append("synthetic cost model")
+    if dirty:
+        notes.append("INCLUDES DIRTY RUNS - NOT CITABLE")
+    fig.suptitle(f"{experiment}: routing policies ({'; '.join(notes)})", fontsize=11)
+    fig.tight_layout()
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png = out_dir / f"{experiment}_by_policy.png"
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    sidecar = {
+        "figure": png.name,
+        "script": "analysis/plot.py",
+        "experiment": experiment,
+        "runs": [r["manifest"]["run_id"] for r in runs],
+        "excluded": excluded,
+        "labels": notes,
+    }
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    return png
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("experiment")
+    parser.add_argument("--results", default="results", help="directory holding <experiment>/<run-id>/")
+    parser.add_argument("--include-dirty", action="store_true",
+                        help="also plot runs built from a modified tree (the figure is marked not citable)")
+    args = parser.parse_args()
+
+    experiment_dir = Path(args.results) / args.experiment
+    if not experiment_dir.is_dir():
+        print(f"plot: no results for {args.experiment!r} under {args.results}", file=sys.stderr)
+        return 1
+    runs, excluded = load_runs(experiment_dir, args.include_dirty)
+    for e in excluded:
+        print(f"plot: excluded {e['run_id']}: {e['reason']}", file=sys.stderr)
+    if not runs:
+        print("plot: no usable runs", file=sys.stderr)
+        return 1
+    png = plot_policy_comparison(args.experiment, runs, excluded, experiment_dir / "figures")
+    print(f"wrote {png} and {png.with_suffix('.json').name} from {len(runs)} runs")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
