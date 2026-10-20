@@ -44,6 +44,9 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		return nil, err
 	}
 	clock := NewClock()
+	// Seconds are fine-grained enough: a run against the same replicas
+	// cannot start in the same second the previous one did, since every
+	// run lasts its whole duration.
 	incarnation := uint32(time.Now().Unix())
 	type genWorker struct {
 		id    sm.WorkerID
@@ -68,6 +71,19 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	stopScraping := make(chan struct{})
 	scrapeDone := make(chan error, 1)
 	go func() { scrapeDone <- scrapeLoop(ctx, rc, stopScraping) }()
+	// However the run ends, the scraper and the agent hosts stop before
+	// LoadGen returns and the connection pool closes.
+	var stopOnce sync.Once
+	finishScraping := func() error {
+		var err error
+		stopOnce.Do(func() { close(stopScraping); err = <-scrapeDone })
+		return err
+	}
+	defer func() {
+		cancel()
+		_ = finishScraping()
+		hosts.Wait()
+	}()
 
 	// Offer load until the duration ends.
 	offerCtx, stopOffering := context.WithDeadline(ctx, time.Now().Add(c.Duration()))
@@ -132,8 +148,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		}
 	}
 	stopOffering()
-	close(stopScraping)
-	scrapeErr := <-scrapeDone
+	scrapeErr := finishScraping()
 	for _, w := range workers {
 		out.Transport.AgentDropped += w.host.Dropped.Load()
 		out.Transport.AgentStreamErrors += w.host.StreamErrors.Load()
@@ -152,8 +167,6 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		inv.Detail = fmt.Sprintf("%d generated events could not be followed", invalid)
 	}
 	out.Invariants = []results.Invariant{inv}
-	cancel()
-	hosts.Wait()
 	if scrapeErr != nil {
 		return nil, scrapeErr
 	}
