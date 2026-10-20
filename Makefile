@@ -39,8 +39,9 @@ build: ## Build all binaries into bin/
 	$(if $(wildcard cmd/*/main.go),$(GO) build -o bin/ ./cmd/...)
 
 .PHONY: test
-test: ## Unit and property tests with the race detector
+test: ## Unit and property tests with the race detector, plus fixture cross-checks
 	$(GO) test -race -skip '^TestSim' ./...
+	$(PYTHON) scripts/keys_reference.py --check testdata/synthetic_key_vectors.json
 
 .PHONY: simtest
 simtest: ## Deterministic simulation tests over SEEDS seeds (default 200)
