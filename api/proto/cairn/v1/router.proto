@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package cairn.v1;
+
+// RouterService is served by every router.
+service RouterService {
+  // Route chooses the worker that should serve one request. It fails with
+  // INVALID_ARGUMENT if the namespace is not the router's, and with
+  // UNAVAILABLE if no worker holds a live lease.
+  rpc Route(RouteRequest) returns (RouteResponse);
+  // ReportLoad receives one agent's load samples for as long as the agent
+  // keeps the stream open.
+  rpc ReportLoad(stream ReportLoadRequest) returns (ReportLoadResponse);
+}
+
+message RouteRequest {
+  uint64 namespace_id = 1;
+  // The prompt's token IDs. The router derives the block keys itself, so
+  // callers need not know the block size or key layout.
+  repeated uint32 tokens = 2;
+}
+
+message RouteResponse {
+  uint32 worker_id = 1;
+  // Leading blocks of the prompt the router believes the worker holds.
+  uint32 claimed_blocks = 2;
+  // Prompt tokens the router expects the worker to compute.
+  uint32 new_prefill_tokens = 3;
+  // Load the decision was based on: outstanding requests and queued tokens.
+  int64 outstanding = 4;
+  int64 queued_tokens = 5;
+  double cost = 6;
+  uint32 segments_queried = 7;
+  // Segments that timed out or came back from a replica under another
+  // shard map; they count as unmatched.
+  uint32 segments_failed = 8;
+  uint32 hedged_lookups = 9;
+  // Time from the router receiving the request to its decision.
+  int64 lookup_ns = 10;
+}
+
+message ReportLoadRequest {
+  LoadSample sample = 1;
+}
+
+message ReportLoadResponse {}
+
+// LoadSample is a worker's load at one moment.
+message LoadSample {
+  uint32 worker_id = 1;
+  uint32 worker_epoch = 2;
+  // When the sample was taken, in nanoseconds since the Unix epoch. Routers
+  // compare it with their own clock to tell which of their decisions the
+  // sample already includes, so hosts should keep their clocks in sync.
+  int64 at_unix_ns = 3;
+  // Prefill work waiting: prompt tokens of queued requests plus uncached
+  // prompt tokens of running ones.
+  int64 queued_tokens = 4;
+  int32 running = 5;
+  int32 queued = 6;
+  int32 kv_used_blocks = 7;
+}
