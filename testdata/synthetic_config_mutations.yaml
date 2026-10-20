@@ -1,0 +1,13 @@
+# Load-generator configuration used by the config tests: every agent is fed
+# cache events at a fixed rate against deployed replicas.
+experiment: index-scaling
+mode: live
+seed: 3
+duration_s: 60
+warmup_s: 20
+fleet: { workers: 64 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 2500, blocks_per_worker: 4096, chain_blocks: 32 }
+index: { shards: 4, replicas: 1 }
+membership: { lease_ttl_ms: 3000 }

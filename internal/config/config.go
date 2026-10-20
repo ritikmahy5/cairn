@@ -100,7 +100,8 @@ type Namespace struct {
 
 // Workload says where requests come from.
 type Workload struct {
-	// Kind is "mooncake" (replay a recorded trace) or "synthetic".
+	// Kind is "mooncake" (replay a recorded trace), "synthetic", or
+	// "mutations" (the index load generator; live mode only).
 	Kind string `yaml:"kind"`
 	// Path is the trace file for kind "mooncake".
 	Path string `yaml:"path"`
@@ -108,6 +109,23 @@ type Workload struct {
 	TimeScale float64 `yaml:"time_scale"`
 	// Synthetic configures the generator for kind "synthetic".
 	Synthetic Synthetic `yaml:"synthetic"`
+	// Mutations configures the load generator for kind "mutations".
+	Mutations Mutations `yaml:"mutations"`
+}
+
+// Mutations configures the index load generator: every worker's agent is
+// fed cache events at a fixed rate, with no requests and no routing, to
+// measure how much the index can ingest. Each event stores a new chain of
+// ChainBlocks blocks; once a worker holds BlocksPerWorker blocks, each
+// store also evicts its oldest chain, so the mutation rate stays the same
+// before and after the cache fills.
+type Mutations struct {
+	// RatePerWorker is the mutations per second each agent receives.
+	RatePerWorker float64 `yaml:"rate_per_worker"`
+	// BlocksPerWorker is each worker's resident set once full.
+	BlocksPerWorker int `yaml:"blocks_per_worker"`
+	// ChainBlocks is the number of blocks in each stored chain.
+	ChainBlocks int `yaml:"chain_blocks"`
 }
 
 // Synthetic configures the synthetic workload: conversations arrive by an
@@ -286,7 +304,7 @@ func Default() Config {
 				MeanTurns: 3, UserTokensMin: 64, UserTokensMax: 512, OutputTokensMin: 64, OutputTokensMax: 512,
 				ThinkTimeS: 10,
 			},
-		}},
+		}, Mutations: Mutations{RatePerWorker: 500, BlocksPerWorker: 30000, ChainBlocks: 64}},
 		Index: Index{
 			Shards: 8, Replicas: 2, SegmentLen: 16, VnodesPerNode: 64,
 			Batch:               Batch{MaxMutations: 256, MaxDelayMs: 5},
@@ -319,9 +337,12 @@ func (c *Config) Marshal() ([]byte, error) {
 	if c.Mode != ModeDES {
 		dropKey(&doc, "network")
 	}
-	if c.Workload.Kind != "synthetic" {
-		if w := mappingValue(&doc, "workload"); w != nil {
+	if w := mappingValue(&doc, "workload"); w != nil {
+		if c.Workload.Kind != "synthetic" {
 			dropKey(w, "synthetic")
+		}
+		if c.Workload.Kind != "mutations" {
+			dropKey(w, "mutations")
 		}
 	}
 	return yaml.Marshal(&doc)
