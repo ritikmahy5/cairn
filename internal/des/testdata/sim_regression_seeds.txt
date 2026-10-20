@@ -2,3 +2,4 @@
 # here runs in every simulation test, however many seeds are requested, so a
 # fixed failure stays fixed. Add the seed a failing run printed, with a
 # comment naming the test and the failure.
+1354  # TestSimRecovery_LostEngineEventsStartAColdIncarnation: every lost event came before the agent's first, so no gap could be seen
