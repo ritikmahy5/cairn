@@ -199,7 +199,8 @@ func labels(cfg *config.Config) map[string]any {
 
 // pointsCmd lists a configuration's sweep points with the deployment each
 // needs, one per line: point, shards, replicas per shard, routers, routing
-// policy. A script that brings up a cluster per point reads it.
+// policy, workload kind. A script that brings up a cluster per point reads
+// it.
 func pointsCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim points <config.yaml>")
@@ -216,7 +217,7 @@ func pointsCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for i, p := range points {
-		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\t%s\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas, p.Router.Policy)
+		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\t%s\t%s\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas, p.Router.Policy, p.Workload.Kind)
 	}
 	return 0
 }

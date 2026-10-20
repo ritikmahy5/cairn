@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -52,5 +53,26 @@ func TestPublishNeedsAPointOfASweep(t *testing.T) {
 	}
 	if _, err := sweepPoint(cfg, 26); err == nil {
 		t.Fatal("point beyond the sweep accepted")
+	}
+}
+
+func TestExplicitAddressesFollowShardThenReplicaOrder(t *testing.T) {
+	cfg, err := config.Load("../../testdata/synthetic_config_full.yaml") // 4 shards x 3 replicas
+	if err != nil {
+		t.Fatal(err)
+	}
+	var addrs []string
+	for i := range 12 {
+		addrs = append(addrs, fmt.Sprintf("node%02d:7000", i))
+	}
+	smap, err := shardMapAt(cfg, 1, addrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := smap.Addrs["replica-2-1"]; a != "node07:7000" {
+		t.Fatalf("replica-2-1 at %q, want node07:7000", a)
+	}
+	if _, err := shardMapAt(cfg, 1, addrs[:11]); err == nil {
+		t.Fatal("11 addresses for 12 replicas accepted")
 	}
 }

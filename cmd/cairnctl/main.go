@@ -217,6 +217,7 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", "", "run configuration whose index section gives shards, replicas and virtual nodes (required)")
 	epoch := fs.Uint64("epoch", 1, "epoch of the new map; must exceed the published one")
 	addr := fs.String("addr", "replica-{shard}-{replica}:7000", "address of each replica, with {shard} and {replica} substituted")
+	addrList := fs.String("addrs", "", "comma-separated replica addresses in shard-then-replica order (overrides -addr)")
 	point := fs.Int("point", 0, "for a configuration with a sweep, the point (1-based) whose shard layout to publish")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *cfgPath == "" {
 		_, _ = fmt.Fprintln(stderr, "cairnctl shardmap publish: -config is required and no arguments are taken")
@@ -231,7 +232,12 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
 		return 2
 	}
-	smap, err := shardMapFor(cfg, *epoch, *addr)
+	var smap membership.ShardMap
+	if *addrList != "" {
+		smap, err = shardMapAt(cfg, *epoch, strings.Split(*addrList, ","))
+	} else {
+		smap, err = shardMapFor(cfg, *epoch, *addr)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
 		return 1
@@ -300,4 +306,29 @@ func sweepPoint(cfg *config.Config, n int) (*config.Config, error) {
 		return nil, fmt.Errorf("-point %d, the configuration has %d points", n, len(points))
 	}
 	return &points[n-1], nil
+}
+
+// shardMapAt is shardMapFor with explicit addresses: addrs[s*replicas+r]
+// is replica r of shard s. Batch schedulers hand out hosts by name, which
+// no template can produce.
+func shardMapAt(cfg *config.Config, epoch uint64, addrs []string) (membership.ShardMap, error) {
+	want := cfg.Index.Shards * cfg.Index.Replicas
+	if len(addrs) != want {
+		return membership.ShardMap{}, fmt.Errorf("-addrs has %d addresses, the configuration has %d shards x %d replicas = %d",
+			len(addrs), cfg.Index.Shards, cfg.Index.Replicas, want)
+	}
+	smap, err := shardMapFor(cfg, epoch, "{shard}-{replica}")
+	if err != nil {
+		return membership.ShardMap{}, err
+	}
+	for s := range cfg.Index.Shards {
+		for r := range cfg.Index.Replicas {
+			a := strings.TrimSpace(addrs[s*cfg.Index.Replicas+r])
+			if a == "" {
+				return membership.ShardMap{}, fmt.Errorf("-addrs: address %d is empty", s*cfg.Index.Replicas+r)
+			}
+			smap.Addrs[setup.ReplicaNode(s, r)] = a
+		}
+	}
+	return smap, nil
 }
