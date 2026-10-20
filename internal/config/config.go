@@ -259,6 +259,11 @@ type Membership struct {
 	LeaseTTLMs float64 `yaml:"lease_ttl_ms"`
 	RenewMs    float64 `yaml:"renew_ms"`
 	GraceMs    float64 `yaml:"grace_ms"`
+	// MaxFreezeMs is how long a router keeps its last view of which
+	// workers are alive while the membership store is unreachable, before
+	// it stops trusting cache knowledge and routes by load alone; 0 keeps
+	// the view for ever.
+	MaxFreezeMs float64 `yaml:"max_freeze_ms"`
 }
 
 // Network is the simulated network model used in DES mode.
@@ -323,7 +328,7 @@ func Default() Config {
 			LoadSampleMs: 100,
 			Cells:        4,
 		},
-		Membership: Membership{LeaseTTLMs: 3000, RenewMs: 1000, GraceMs: 500},
+		Membership: Membership{LeaseTTLMs: 3000, RenewMs: 1000, GraceMs: 500, MaxFreezeMs: 30000},
 		Network:    Network{Latency: Latency{Dist: "lognormal", MedianUs: 200, P99Us: 2000}},
 	}
 }

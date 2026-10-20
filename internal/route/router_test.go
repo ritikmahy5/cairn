@@ -484,3 +484,53 @@ func TestMatchesOfAReplacedIncarnationAreIgnored(t *testing.T) {
 		t.Fatalf("decision %+v stats %+v", d, g.router.Stats())
 	}
 }
+
+// A replica whose answers always lose to the hedge is still measured by
+// its late answers, so the router stops asking it first.
+func TestAReplicaThatAlwaysLosesToTheHedgeStopsBeingAskedFirst(t *testing.T) {
+	r, prompt := hedgeRig(t)
+	ms := sm.Time(time.Millisecond)
+	firsts := map[sm.NodeID]int{}
+	for i := range uint64(30) {
+		at := sm.Time(i) * 100 * ms
+		_, out := r.Submit(at, Request{ID: i + 1, Tokens: prompt})
+		first := out[0]
+		firsts[first.To]++
+		if first.To == "fast" {
+			respond(r, at+ms, first)
+			continue
+		}
+		// "slow" never answers in time: the hedge to "fast" decides, and
+		// slow's answer arrives late.
+		next, _ := r.NextTick()
+		_, hedge := r.Tick(next)
+		respond(r, next+ms, hedge[0])
+		respond(r, at+30*ms, first)
+	}
+	if firsts["slow"] > 3 {
+		t.Fatalf("slow replica asked first %d times of 30", firsts["slow"])
+	}
+}
+
+// Without membership heartbeats for longer than the maximum freeze, the
+// router stops trusting what it knows and routes by load alone.
+func TestRoutingFallsBackToLoadAfterTheMaximumFreeze(t *testing.T) {
+	g := newLookupRig(t, 4, map[sm.WorkerID]int{1: 8})
+	g.router.cfg.MaxFreeze = time.Second
+	g.router.Handle(0, "registry", &sm.MembershipHeartbeat{})
+	// Within the freeze: the lookup finds worker 1's prefix.
+	_, out := g.router.Submit(sm.Time(500*time.Millisecond), Request{ID: 1, Tokens: g.prompt})
+	if len(out) == 0 {
+		t.Fatal("no lookups within the freeze")
+	}
+	// Past it: decided at once, by load, claiming nothing.
+	d, out := g.router.Submit(sm.Time(2*time.Second), Request{ID: 2, Tokens: g.prompt})
+	if len(out) != 0 || len(d) != 1 || d[0].Claimed != 0 || g.router.Stats().FrozenDecisions != 1 {
+		t.Fatalf("past the freeze: %d lookups, decision %+v, stats %+v", len(out), d, g.router.Stats())
+	}
+	// A heartbeat ends the freeze.
+	g.router.Handle(sm.Time(2*time.Second), "registry", &sm.MembershipHeartbeat{})
+	if _, out := g.router.Submit(sm.Time(2*time.Second), Request{ID: 3, Tokens: g.prompt}); len(out) == 0 {
+		t.Fatal("still frozen after a heartbeat")
+	}
+}

@@ -149,6 +149,8 @@ func (c *Config) validateFields() []error {
 		v.add("membership.renew_ms", "must be less than lease_ttl_ms (%g) or leases expire between renewals; got %g", mb.LeaseTTLMs, mb.RenewMs)
 	}
 	v.nonNegative("membership.grace_ms", mb.GraceMs)
+	v.nonNegative("membership.max_freeze_ms", mb.MaxFreezeMs)
+	v.fitsNanos("membership.max_freeze_ms", mb.MaxFreezeMs, 1e6)
 	v.fitsNanos("membership.grace_ms", mb.GraceMs, 1e6)
 
 	if c.Mode == ModeDES {
