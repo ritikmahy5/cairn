@@ -110,7 +110,7 @@ func (r *Replica) CheckDigests() error {
 			return fmt.Errorf("index: shard %d: worker %d's digest differs from its entries in buckets %v", r.cfg.Shard, w, got.Mismatched(exp))
 		}
 	}
-	for w := range want {
+	for _, w := range slices.Sorted(maps.Keys(want)) {
 		if r.digests[w] == nil {
 			return fmt.Errorf("index: shard %d: worker %d has live entries but no digest", r.cfg.Shard, w)
 		}

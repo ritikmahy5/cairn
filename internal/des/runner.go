@@ -815,7 +815,7 @@ func (r *runner) audit() []results.Invariant {
 			if a.EngineSeq() != r.workers[i].LastSeq() {
 				continue
 			}
-			for k := range got {
+			for _, k := range slices.SortedFunc(maps.Keys(got), keys.Compare) {
 				if !cached[k] && tracks == nil {
 					tracks = fmt.Errorf("worker %d: agent tracks key %s the worker does not hold", i+1, k)
 				}
@@ -891,7 +891,7 @@ func (r *runner) audit() []results.Invariant {
 		for s, reps := range r.replicas {
 			for _, rep := range reps {
 				for _, w := range setup.Workers(r.cfg) {
-					for k := range rep.LiveKeys(w) {
+					for _, k := range slices.SortedFunc(maps.Keys(rep.LiveKeys(w)), keys.Compare) {
 						if h, known := heads[k]; known && r.mapNow.Owner(h).ID != uint32(s) && owned == nil {
 							owned = fmt.Errorf("shard %d (map epoch %d) holds key %s, which shard %d owns",
 								s, r.mapNow.Epoch(), k, r.mapNow.Owner(h).ID)

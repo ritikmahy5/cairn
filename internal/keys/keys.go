@@ -12,6 +12,7 @@
 package keys
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -48,6 +49,9 @@ type BlockKey [KeySize]byte
 
 // String returns the key in lowercase hex.
 func (k BlockKey) String() string { return hex.EncodeToString(k[:]) }
+
+// Compare orders keys bytewise, for iterating sets of keys reproducibly.
+func Compare(a, b BlockKey) int { return bytes.Compare(a[:], b[:]) }
 
 // Validate reports whether n can identify a real model. It names the
 // offending field.
