@@ -594,3 +594,64 @@ func TestRouterSwitchesWhenAReplicaAnswersUnderTheNewMap(t *testing.T) {
 		t.Fatalf("still at map epoch %d after an answer under epoch 2", g.router.MapEpoch())
 	}
 }
+
+// Replicas of a new map may warm up before the router hears of the map;
+// their notices are kept, so the router switches as soon as it does.
+func TestWarmNoticesThatArriveBeforeTheMapAreKept(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: 4, Timeout: 10 * time.Millisecond,
+		Map: shardmap.Single(1, "old")})
+	r.Handle(0, "a", &sm.ReplicaWarm{Shard: 0, MapEpoch: 2})
+	r.Handle(0, "d", &sm.ReplicaWarm{Shard: 1, MapEpoch: 2})
+	if err := r.Prepare(nextMap(t)); err != nil {
+		t.Fatal(err)
+	}
+	if r.MapEpoch() != 2 {
+		t.Fatalf("map epoch %d although every shard of epoch 2 had said it was warm", r.MapEpoch())
+	}
+}
+
+// A replica still being rebuilt flags its answers as cold. While a warm
+// peer exists the router asks the peer instead, and asks it first from then
+// on; an unflagged answer makes the replica warm again.
+func TestColdAnswersGiveWayToAWarmPeer(t *testing.T) {
+	r, prompt := hedgeRig(t)
+	_, out := r.Submit(0, Request{ID: 1, Tokens: prompt})
+	cold := out[0].To
+	d, retry := r.Handle(1, cold, &sm.LookupResponse{ID: out[0].Msg.(*sm.LookupRequest).ID, ServedMapEpoch: 1, Cold: true,
+		Matches: []sm.WorkerMatch{{Worker: 1, WorkerEpoch: 1, Matched: 1}}})
+	if len(d) != 0 || len(retry) != 1 || retry[0].To == cold || r.Stats().ColdRetries != 1 {
+		t.Fatalf("decisions %+v, retry %+v, stats %+v", d, retry, r.Stats())
+	}
+	if d := respond(r, 2, retry[0]); len(d) != 1 || d[0].Claimed != 0 {
+		t.Fatalf("decision %+v; want the warm peer's answer (no match)", d)
+	}
+	_, out = r.Submit(3, Request{ID: 2, Tokens: prompt})
+	if out[0].To == cold {
+		t.Fatal("the cold replica was asked first while its peer is warm")
+	}
+	respond(r, 4, out[0])
+	// A warm notice, or an unflagged answer, makes the replica warm again.
+	r.Handle(5, cold, &sm.ReplicaWarm{Shard: 0, MapEpoch: 1})
+	if r.cold[epochNode{1, cold}] {
+		t.Fatal("still cold after its warm notice")
+	}
+	r.cold[epochNode{1, "fast"}], r.cold[epochNode{1, "slow"}] = true, true
+	_, out = r.Submit(6, Request{ID: 3, Tokens: prompt})
+	if d := respond(r, 7, out[0]); len(d) != 1 || r.cold[epochNode{1, out[0].To}] {
+		t.Fatalf("decision %+v; %s still cold after an unflagged answer", d, out[0].To)
+	}
+}
+
+// With no warm replica to ask, a cold answer is used: its matches are true,
+// only possibly incomplete.
+func TestColdAnswerIsUsedWithoutAWarmPeer(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 64, Parallelism: 1, Timeout: 40 * time.Millisecond,
+		Map: shardmap.Single(1, "only")})
+	prompt := toks(0, 4*bs+1)
+	_, out := r.Submit(0, Request{ID: 1, Tokens: prompt})
+	d, retry := r.Handle(1, "only", &sm.LookupResponse{ID: out[0].Msg.(*sm.LookupRequest).ID, ServedMapEpoch: 1, Cold: true,
+		Matches: []sm.WorkerMatch{{Worker: 2, WorkerEpoch: 1, Matched: 3}}})
+	if len(retry) != 0 || len(d) != 1 || d[0].Worker != 2 || d[0].Claimed != 3 || r.Stats().ColdAnswers != 1 {
+		t.Fatalf("decisions %+v, retry %+v, stats %+v", d, retry, r.Stats())
+	}
+}

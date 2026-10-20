@@ -83,6 +83,9 @@ type LookupResponse struct {
 	ID             uint64
 	Matches        []WorkerMatch
 	ServedMapEpoch uint64
+	// Cold says the replica is still being rebuilt: its matches are true
+	// but may be missing blocks, so a warm peer's answer is better.
+	Cold bool
 }
 
 // LoadSample is a worker's load as reported by its agent to the routers.

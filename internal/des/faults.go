@@ -152,7 +152,7 @@ func (in *injector) schedule() {
 			})
 		case "replica_restart":
 			r.sched.At(at, label, func(sm.Time) { r.nodes[sm.NodeID(f.Node)].dead = true })
-			r.sched.At(until, label+" restarts", func(sm.Time) { in.restartReplica(f.Node) })
+			r.sched.At(until, label+" restarts", func(now sm.Time) { in.restartReplica(now, f.Node) })
 		case "reshard":
 			r.sched.At(at, label, func(now sm.Time) { in.reshard(now, f) })
 		case "registry_down":
@@ -327,14 +327,18 @@ func (in *injector) replicaIndex(node string) *[2]int {
 }
 
 // restartReplica replaces a stopped replica with an empty one, which the
-// agents' digest offers then rebuild. A node that re-sharding has retired
-// comes back serving nothing.
-func (in *injector) restartReplica(node string) {
+// agents' digest offers then rebuild. It is cold until one digest period
+// has passed and it has caught up with every worker it has heard from, so
+// routers prefer its warm peers meanwhile. A node that re-sharding has
+// retired comes back serving nothing.
+func (in *injector) restartReplica(now sm.Time, node string) {
 	r := in.r
 	in.stats.ReplicaRestarts++
 	h := r.hosts[sm.NodeID(node)]
 	if at := in.replicaIndex(node); at != nil {
-		rep := index.NewReplica(setup.Replica(r.cfg, uint32(at[0]), r.mapNow.Epoch()))
+		rc := setup.Replica(r.cfg, uint32(at[0]), r.mapNow.Epoch())
+		rc.Cold, rc.WarmFrom, rc.Notify = true, now.Add(setup.S(r.cfg.Index.AntiEntropyIntervalS)), r.routerIDs
+		rep := index.NewReplica(rc)
 		r.replicas[at[0]][at[1]] = rep
 		h = index.NewHost(rep) // a restart loses every epoch it served
 		r.hosts[sm.NodeID(node)] = h

@@ -213,7 +213,7 @@ func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelop
 		return r.snapshot(now, from, m)
 	case *sm.LookupRequest:
 		r.stats.Lookups++
-		resp := &sm.LookupResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch}
+		resp := &sm.LookupResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch, Cold: r.cold}
 		if m.MapEpoch == r.cfg.MapEpoch {
 			resp.Matches = r.LongestPrefix(m.Keys)
 		} else {
@@ -321,6 +321,11 @@ func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
 		// the worker's digest starts again from nothing.
 		r.workerEpoch[id.Worker] = id.WorkerEpoch
 		r.digests[id.Worker] = &digest.Digest{}
+		if r.cold {
+			// A cold replica has not caught up with this incarnation until
+			// an offer or snapshot says so, whatever batches it has seen.
+			r.synced[id.Worker] = false
+		}
 	}
 	st := r.streams[id]
 	if st == nil {

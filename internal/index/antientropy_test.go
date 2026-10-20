@@ -179,6 +179,30 @@ func TestColdReplicaWaitsForAWorkerStillOutOfSync(t *testing.T) {
 	}
 }
 
+// A worker heard from only through batches (its offer lost or late) is not
+// yet caught up: the replica stays cold, and says so in its answers.
+func TestColdReplicaWaitsForAWorkerItHeardOnlyFromBatches(t *testing.T) {
+	cfg := testConfig()
+	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 0, []sm.NodeID{"router"}
+	r := NewReplica(cfg)
+	k := keyIn(1, 1)
+	// Batch 2 of worker 1 arrives; batch 1 and the offer never do.
+	r.Handle(1, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 2, Mutations: []sm.Mutation{put(k, 2)}})
+	if r.Tick(2); r.Warm() {
+		t.Fatal("warm with a gap in worker 1's stream and no offer from it")
+	}
+	resp := r.Handle(3, "router", &sm.LookupRequest{ID: 1, Keys: []keys.BlockKey{k}, MapEpoch: 1})[0].Msg.(*sm.LookupResponse)
+	if !resp.Cold {
+		t.Fatal("a cold replica's answer is not flagged cold")
+	}
+	r.Handle(4, "agent-1", &sm.Snapshot{Stream: streamOf(1, 1), OpVersion: 2, HighSeq: 2, Buckets: []uint32{uint32(digest.Bucket(k))},
+		Mutations: []sm.Mutation{put(k, 2)}})
+	resp = r.Handle(5, "router", &sm.LookupRequest{ID: 2, Keys: []keys.BlockKey{k}, MapEpoch: 1})[0].Msg.(*sm.LookupResponse)
+	if !r.Warm() || resp.Cold {
+		t.Fatalf("after the snapshot: warm %v, answer flagged cold %v", r.Warm(), resp.Cold)
+	}
+}
+
 // A snapshot delayed past a newer delete whose tombstone has since been
 // collected must not bring the deleted key back.
 func TestDelayedSnapshotDoesNotResurrectAForgottenDelete(t *testing.T) {

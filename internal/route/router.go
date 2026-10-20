@@ -149,8 +149,13 @@ type Stats struct {
 	// FrozenDecisions were made by load alone because membership heartbeats
 	// had stopped for longer than MaxFreeze.
 	FrozenDecisions uint64
-	// MapSwitches counts moves to a new shard map.
-	MapSwitches uint64
+	// MapSwitches counts moves to a new shard map; ForcedSwitches those
+	// made because a replica answered under the new map before the router
+	// knew every new shard was warm.
+	MapSwitches, ForcedSwitches uint64
+	// ColdAnswers counts answers from replicas still being rebuilt, and
+	// ColdRetries those passed over for a warm peer's answer.
+	ColdAnswers, ColdRetries uint64
 }
 
 type load struct {
@@ -257,9 +262,12 @@ type Router struct {
 	outstanding map[uint64]sent
 	stats       Stats
 	// next is the shard map the fleet is moving to, if any; cold holds the
-	// replicas of a map that have not yet said they are warm.
+	// replicas of a map that have not yet said they are warm, and replicas
+	// that answered as cold. warm holds warm notices for epochs newer than
+	// any map the router knows, which can arrive before the map does.
 	next *shardmap.Map
 	cold map[epochNode]bool
+	warm map[epochNode]bool
 	// lastBeat is the last membership heartbeat; beating is set once one
 	// has arrived (before that, nothing says membership is expected).
 	lastBeat sm.Time
@@ -276,7 +284,7 @@ func New(cfg Config) *Router {
 		cfg: cfg, ns: cfg.Namespace.ID(), bs: int(cfg.Namespace.BlockSize),
 		loads: map[sm.WorkerID]*load{}, pending: map[uint64]*pendingRequest{}, lookups: map[uint64]*lookup{},
 		live: map[sm.WorkerID]*liveness{}, latency: map[sm.NodeID]*latencyWindow{}, outstanding: map[uint64]sent{},
-		cold: map[epochNode]bool{},
+		cold: map[epochNode]bool{}, warm: map[epochNode]bool{},
 	}
 	// Configured workers count as alive until membership says otherwise.
 	for _, w := range cfg.Workers {
@@ -441,7 +449,14 @@ func (r *Router) Prepare(m *shardmap.Map) error {
 	r.next = m
 	for _, s := range m.Shards() {
 		for _, rep := range s.Replicas {
-			r.cold[epochNode{m.Epoch(), rep}] = true
+			if k := (epochNode{m.Epoch(), rep}); !r.warm[k] {
+				r.cold[k] = true
+			}
+		}
+	}
+	for k := range r.warm {
+		if k.epoch <= m.Epoch() {
+			delete(r.warm, k)
 		}
 	}
 	if r.nextIsWarm() {
@@ -500,6 +515,35 @@ func (r *Router) current(ms []sm.WorkerMatch) []sm.WorkerMatch {
 	return out
 }
 
+// coldAnswer keeps the router's view of which replicas are cold current
+// from an answer under the request's map. A cold replica's matches are
+// true but may miss blocks, so while a warm peer exists the router waits
+// for (or asks) that peer instead; it reports whether it did, with the
+// lookup to send.
+func (r *Router) coldAnswer(now sm.Time, p *pendingRequest, l *lookup, from sm.NodeID, m *sm.LookupResponse) ([]sm.Envelope, bool) {
+	k := epochNode{p.m.Epoch(), from}
+	if !m.Cold {
+		delete(r.cold, k)
+		return nil, false
+	}
+	r.stats.ColdAnswers++
+	r.cold[k] = true
+	others := len(p.lookups[l.segment]) > 1
+	replicas := p.m.Owner(p.segs[l.segment].Keys[0]).Replicas
+	peer := r.fastest(p.m.Epoch(), replicas, from)
+	if !others && (peer == "" || r.cold[epochNode{p.m.Epoch(), peer}]) {
+		return nil, false // no warm replica to ask: the cold answer is the best there is
+	}
+	r.stats.ColdRetries++
+	delete(r.lookups, m.ID)
+	p.lookups[l.segment] = slices.DeleteFunc(p.lookups[l.segment], func(id uint64) bool { return id == m.ID })
+	if others {
+		return nil, true // another replica was already asked
+	}
+	retry := &lookup{request: l.request, segment: l.segment, deadline: l.deadline}
+	return []sm.Envelope{r.send(now, p, retry, peer)}, true
+}
+
 func (r *Router) finishSegment(p *pendingRequest, segment int, res segment) {
 	for _, id := range p.lookups[segment] {
 		delete(r.lookups, id)
@@ -530,10 +574,16 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		}
 		r.stats.LookupResponses++
 		p := r.pending[l.request]
+		if m.ServedMapEpoch == p.m.Epoch() {
+			if retry, ok := r.coldAnswer(now, p, l, from, m); ok {
+				return nil, retry
+			}
+		}
 		res := segment{done: true, matches: r.current(m.Matches)}
 		if r.next != nil && m.ServedMapEpoch == r.next.Epoch() {
 			// The replica has moved on to the next map: so must the router,
 			// for requests from now on.
+			r.stats.ForcedSwitches++
 			r.adopt()
 		}
 		if m.ServedMapEpoch != p.m.Epoch() {
@@ -548,7 +598,11 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		r.lastBeat, r.beating = now, true
 		return nil, nil
 	case *sm.ReplicaWarm:
-		delete(r.cold, epochNode{m.MapEpoch, from})
+		k := epochNode{m.MapEpoch, from}
+		delete(r.cold, k)
+		if m.MapEpoch > r.cfg.Map.Epoch() && (r.next == nil || m.MapEpoch > r.next.Epoch()) {
+			r.warm[k] = true // for a map not yet known: remember it for Prepare
+		}
 		if r.next != nil && m.MapEpoch == r.next.Epoch() && r.nextIsWarm() {
 			r.adopt()
 		}
