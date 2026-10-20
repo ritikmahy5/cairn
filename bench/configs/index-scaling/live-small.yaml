@@ -1,0 +1,18 @@
+# A small live index-scaling sweep for a laptop: 256 agents fed cache events
+# at 500 mutations/s each (128,000/s offered in total) against 1, 2 and 4
+# shards with one replica each, so only partitioning varies. Each point
+# needs its own cluster; scripts/index_scaling_local.sh brings one up per
+# point. Workers hold only 4,096 blocks each so the cache fills within the
+# warm-up; larger fleets and caches need more than one machine.
+experiment: index-scaling
+mode: live
+seed: 1
+duration_s: 60
+warmup_s: 20
+fleet: { workers: 256 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 4096, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+sweep:
+  index.shards: [1, 2, 4]
