@@ -10,9 +10,12 @@ package results
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -81,7 +84,9 @@ func ReadBuild() (Build, error) {
 	return b, nil
 }
 
-// RunID returns "<UTC yyyymmddThhmmssZ>-<short commit>-<seed>".
+// RunID returns "<UTC yyyymmddThhmmssZ>-<short commit>-<seed>". Points of
+// one sweep add "-<n>", their 1-based position, because they can share a
+// seed and a start second.
 func RunID(started time.Time, commit string, seed uint64) string {
 	short := commit
 	if len(short) > 7 {
@@ -171,4 +176,32 @@ func marshal(v any) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// FileSHA256 returns the hex SHA-256 of a file, for recording which input a
+// run read.
+func FileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("results: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("results: read %s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Tee is a Sink that writes every record to all of its sinks.
+type Tee []Sink
+
+// Write implements Sink.
+func (t Tee) Write(r RequestRecord) error {
+	for _, s := range t {
+		if err := s.Write(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
