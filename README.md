@@ -29,3 +29,13 @@ make ci       # lint + test + deterministic simulation tests (200 seeds)
 ```
 
 `make help` lists every target.
+
+## Checking a run configuration
+
+Runs are described by one YAML file. `cairn-sim validate` checks it and
+reports every problem with the field's dotted path and line:
+
+```sh
+make build
+bin/cairn-sim validate testdata/synthetic_config_full.yaml
+```
