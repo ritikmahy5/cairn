@@ -1,0 +1,240 @@
+package live
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
+	"github.com/ritikmahy5/cairn/internal/agent"
+	"github.com/ritikmahy5/cairn/internal/membership"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+// RouterClients returns the client for a router node.
+type RouterClients func(node sm.NodeID) (cairnv1.RouterServiceClient, error)
+
+// AgentHost drives one agent: it sends the agent's mutation batches to
+// replicas over Ingest streams, its load samples to routers over
+// ReportLoad streams, and its lease renewals to membership.
+//
+// Each destination has one stream and a bounded queue. A message that
+// finds the queue full, or the stream down, is dropped and counted: the
+// agent retransmits unacknowledged batches and sends fresh load samples,
+// so a drop costs what a lost packet costs in simulation.
+type AgentHost struct {
+	agent    *agent.Agent
+	loop     *Loop
+	clock    *Clock
+	replicas IndexClients
+	routers  RouterClients
+	members  membership.Membership
+	registry sm.NodeID
+	log      *slog.Logger
+
+	ctx     context.Context
+	out     map[sm.NodeID]chan sm.Message // used only on the loop goroutine
+	renewal chan sm.LeaseRenew
+
+	Dropped       atomic.Uint64 // messages dropped before reaching a stream
+	StreamErrors  atomic.Uint64 // streams that broke and were reopened
+	RenewalErrors atomic.Uint64
+}
+
+// streamQueue bounds the messages waiting for one destination.
+const streamQueue = 4096
+
+// NewAgentHost returns a host for a, whose lease renewals are addressed to
+// registry. members may be nil when no membership is kept.
+func NewAgentHost(a *agent.Agent, clock *Clock, replicas IndexClients, routers RouterClients,
+	members membership.Membership, registry sm.NodeID, log *slog.Logger) *AgentHost {
+	h := &AgentHost{agent: a, clock: clock, replicas: replicas, routers: routers, members: members, registry: registry,
+		log: log, out: map[sm.NodeID]chan sm.Message{}, renewal: make(chan sm.LeaseRenew, 1), ctx: context.Background()}
+	h.loop = NewLoop(clock, a.Tick, a.NextTick, h.send, 4096)
+	return h
+}
+
+// Loop returns the loop driving the agent; engine events and load reports
+// enter through it.
+func (h *AgentHost) Loop() *Loop { return h.loop }
+
+// Run drives the agent until ctx ends.
+func (h *AgentHost) Run(ctx context.Context) {
+	h.ctx = ctx
+	if h.members != nil {
+		go h.renewals(ctx)
+	}
+	h.loop.Run(ctx)
+}
+
+// OnEngineEvent passes one engine cache event to the agent.
+func (h *AgentHost) OnEngineEvent(ctx context.Context, ev agent.EngineEvent) error {
+	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope { return h.agent.OnEngineEvent(now, ev) })
+}
+
+// ReportLoad sends the worker's load to every router.
+func (h *AgentHost) ReportLoad(ctx context.Context, l agent.Load) error {
+	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope { return h.agent.ReportLoad(now, l) })
+}
+
+func (h *AgentHost) send(envs []sm.Envelope) {
+	for _, e := range envs {
+		if r, ok := e.Msg.(*sm.LeaseRenew); ok && e.To == h.registry {
+			select {
+			case h.renewal <- *r:
+			default: // a renewal is still in flight; the next tick sends another
+			}
+			continue
+		}
+		ch := h.out[e.To]
+		if ch == nil {
+			ch = make(chan sm.Message, streamQueue)
+			h.out[e.To] = ch
+			switch e.Msg.(type) {
+			case *sm.MutationBatch:
+				go h.ingest(e.To, ch)
+			case *sm.LoadSample:
+				go h.reportLoad(e.To, ch)
+			default:
+				h.log.Error("agent sent a message no stream carries", "to", e.To, "type", fmt.Sprintf("%T", e.Msg))
+				continue
+			}
+		}
+		select {
+		case ch <- e.Msg:
+		default:
+			h.Dropped.Add(1)
+		}
+	}
+}
+
+func (h *AgentHost) renewals(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-h.renewal:
+			if err := h.members.Renew(ctx, r); err != nil && ctx.Err() == nil {
+				h.RenewalErrors.Add(1)
+				h.log.Warn("lease renewal failed", "worker", r.Worker, "err", err)
+			}
+		}
+	}
+}
+
+// reconnectDelay is how long a broken stream waits before reopening.
+const reconnectDelay = 200 * time.Millisecond
+
+// ingest carries batches to one replica and its acknowledgements back.
+func (h *AgentHost) ingest(node sm.NodeID, ch chan sm.Message) {
+	ctx := h.ctx
+	for ctx.Err() == nil {
+		err := h.ingestOnce(ctx, node, ch)
+		if ctx.Err() != nil {
+			return
+		}
+		h.StreamErrors.Add(1)
+		h.log.Debug("ingest stream broke; reopening", "replica", node, "err", err)
+		h.drain(ctx, ch, reconnectDelay)
+	}
+}
+
+func (h *AgentHost) ingestOnce(ctx context.Context, node sm.NodeID, ch chan sm.Message) error {
+	cli, err := h.replicas(node)
+	if err != nil {
+		return err
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := cli.Ingest(sctx)
+	if err != nil {
+		return err
+	}
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			resp, err := stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			a, err := ackFromWire(resp.Ack)
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			if err := h.loop.Deliver(ctx, h.agent.Handle, node, a); err != nil {
+				recvErr <- err
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-recvErr:
+			return err
+		case m := <-ch:
+			if err := stream.Send(&cairnv1.IngestRequest{Batch: batchToWire(m.(*sm.MutationBatch))}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// reportLoad carries load samples to one router.
+func (h *AgentHost) reportLoad(node sm.NodeID, ch chan sm.Message) {
+	ctx := h.ctx
+	for ctx.Err() == nil {
+		err := h.reportLoadOnce(ctx, node, ch)
+		if ctx.Err() != nil {
+			return
+		}
+		h.StreamErrors.Add(1)
+		h.log.Debug("load stream broke; reopening", "router", node, "err", err)
+		h.drain(ctx, ch, reconnectDelay)
+	}
+}
+
+func (h *AgentHost) reportLoadOnce(ctx context.Context, node sm.NodeID, ch chan sm.Message) error {
+	cli, err := h.routers(node)
+	if err != nil {
+		return err
+	}
+	stream, err := cli.ReportLoad(ctx)
+	if err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case m := <-ch:
+			if err := stream.Send(&cairnv1.ReportLoadRequest{Sample: loadToWire(m.(*sm.LoadSample), h.clock)}); err != nil {
+				_, cerr := stream.CloseAndRecv() // the real error, rather than io.EOF
+				return errors.Join(err, cerr)
+			}
+		}
+	}
+}
+
+// drain waits d while discarding what arrives for a broken stream: the
+// destination is unreachable, so queued messages would arrive stale.
+func (h *AgentHost) drain(ctx context.Context, ch chan sm.Message, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			return
+		case <-ch:
+			h.Dropped.Add(1)
+		}
+	}
+}
