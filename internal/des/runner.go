@@ -47,6 +47,39 @@ type RunOutput struct {
 	Retries int
 }
 
+// Imbalance returns, for each of applied mutations, entries and lookups,
+// the busiest shard's share relative to the mean shard (max/mean; 1 is
+// perfectly even), using each shard's first replica. It is nil without an
+// index.
+func Imbalance(stats []ShardStats) map[string]float64 {
+	type acc struct{ max, sum float64 }
+	var applied, entries, lookups acc
+	n := 0
+	for _, s := range stats {
+		if s.Replica != 0 {
+			continue
+		}
+		n++
+		for _, x := range []struct {
+			a *acc
+			v float64
+		}{{&applied, float64(s.Applied)}, {&entries, float64(s.Entries)}, {&lookups, float64(s.Lookups)}} {
+			x.a.sum += x.v
+			x.a.max = max(x.a.max, x.v)
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	ratio := func(a acc) float64 {
+		if a.sum == 0 {
+			return 1
+		}
+		return a.max / (a.sum / float64(n))
+	}
+	return map[string]float64{"applied": ratio(applied), "entries": ratio(entries), "lookups": ratio(lookups)}
+}
+
 // ShardStats is one index replica's share of the work.
 type ShardStats struct {
 	Shard, Replica   int

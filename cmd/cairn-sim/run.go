@@ -136,6 +136,17 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 	}
 	summary := summarizer.Summary("virtual")
 	summary.Extra["policy"] = cfg.Router.Policy
+	// Settings that analysis groups and plots runs by.
+	summary.Extra["labels"] = map[string]any{
+		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
+		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
+		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
+	}
+	if len(out.Shards) > 0 {
+		summary.Extra["shards"] = out.Shards
+		summary.Extra["imbalance"] = des.Imbalance(out.Shards)
+	}
+	summary.Extra["retries"] = out.Retries
 	summary.Extra["event_log_sha256"] = out.EventLogSHA256
 	summary.Extra["events"] = out.Events
 	summary.Extra["network"] = out.Network

@@ -152,6 +152,13 @@ func ValidateDir(dir string) error {
 	if p, _ := stored.Extra["policy"].(string); p != cfg.Router.Policy {
 		fail("summary.json: extra.policy %q, configuration says %q", p, cfg.Router.Policy)
 	}
+	if labels, ok := stored.Extra["labels"].(map[string]any); ok {
+		g, _ := labels["segment_len"].(float64)
+		shards, _ := labels["shards"].(float64)
+		if int(g) != cfg.Index.SegmentLen || int(shards) != cfg.Index.Shards {
+			fail("summary.json: labels %v disagree with the configuration (segment_len %d, shards %d)", labels, cfg.Index.SegmentLen, cfg.Index.Shards)
+		}
+	}
 	want.Extra, stored.Extra = nil, nil
 	a, _ := json.Marshal(stored)
 	b, _ := json.Marshal(want)

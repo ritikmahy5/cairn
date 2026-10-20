@@ -243,3 +243,17 @@ func TestRequestTooLargeForAnyCacheFailsTheRunAndNamesIt(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestImbalanceIsMaxOverMeanOfFirstReplicas(t *testing.T) {
+	got := Imbalance([]ShardStats{
+		{Shard: 0, Replica: 0, Applied: 10, Entries: 4, Lookups: 0},
+		{Shard: 0, Replica: 1, Applied: 99, Entries: 99, Lookups: 99}, // second replicas are ignored
+		{Shard: 1, Replica: 0, Applied: 30, Entries: 4, Lookups: 0},
+	})
+	if got["applied"] != 1.5 || got["entries"] != 1 || got["lookups"] != 1 {
+		t.Fatalf("imbalance %v, want applied 1.5 (30 over a mean of 20), entries 1, lookups 1", got)
+	}
+	if Imbalance(nil) != nil {
+		t.Fatal("imbalance without an index")
+	}
+}

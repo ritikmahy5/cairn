@@ -116,6 +116,60 @@ def plot_policy_comparison(experiment: str, runs, excluded, out_dir: Path) -> Pa
     return png
 
 
+def plot_segment_length(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Fan-out, imbalance, reuse and lookup time against segment length g."""
+    by_g = {}
+    for r in runs:
+        by_g.setdefault(r["summary"]["extra"]["labels"]["segment_len"], []).append(r)
+    gs = sorted(by_g)
+    modes = {r["manifest"]["mode"] for r in runs}
+    synthetic = any(r["manifest"]["cost_model_provenance"] == "synthetic" for r in runs)
+    dirty = any(r["manifest"]["git_dirty"] for r in runs)
+    time_label = "virtual time" if modes == {"des"} else "wall time"
+
+    def series(metric):
+        return [[metric(r["summary"]) for r in by_g[g]] for g in gs]
+
+    panels = [
+        ("segments queried per request", lambda s: s["segments_per_request"], False),
+        ("shard imbalance (max/mean applied mutations)", lambda s: s["extra"]["imbalance"]["applied"], False),
+        ("reuse ratio", lambda s: s["reuse_ratio"], False),
+        (f"lookup time p99 (ms, {time_label})", lambda s: s["lookup_ns"]["p99"] / 1e6, True),
+    ]
+    fig, axes = plt.subplots(1, len(panels), figsize=(16, 4))
+    for ax, (label, metric, logy) in zip(axes, panels):
+        values = series(metric)
+        for g, vs in zip(gs, values):
+            ax.scatter([g] * len(vs), vs, color="tab:blue", s=16, zorder=3)
+        ax.plot(gs, [statistics.median(vs) for vs in values], color="tab:blue")
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(gs, [str(g) for g in gs])
+        ax.set_xlabel("segment length g (blocks per segment)")
+        ax.set_ylabel(label)
+        if logy:
+            ax.set_yscale("log")
+        ax.grid(alpha=0.3)
+
+    seeds = sorted({r["manifest"]["seed"] for r in runs})
+    notes = [f"{len(runs)} runs", f"seeds {seeds[0]}-{seeds[-1]}", "points: runs; line: median"]
+    if modes == {"des"}:
+        notes.append("simulation: virtual time, replicas answer instantly")
+    if synthetic:
+        notes.append("synthetic cost model")
+    if dirty:
+        notes.append("INCLUDES DIRTY RUNS - NOT CITABLE")
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
+    fig.tight_layout()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png = out_dir / f"{experiment}_by_segment_len.png"
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    sidecar = {"figure": png.name, "script": "analysis/plot.py", "experiment": experiment,
+               "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes}
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    return png
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("experiment")
@@ -138,7 +192,11 @@ def main() -> int:
     if not runs:
         print("plot: no usable runs", file=sys.stderr)
         return 1
-    png = plot_policy_comparison(args.experiment, runs, excluded, experiment_dir / "figures")
+    segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
+    if len(segment_lens) > 1:
+        png = plot_segment_length(args.experiment, runs, excluded, experiment_dir / "figures")
+    else:
+        png = plot_policy_comparison(args.experiment, runs, excluded, experiment_dir / "figures")
     print(f"wrote {png} and {png.with_suffix('.json').name} from {len(runs)} runs")
     return 0
 
