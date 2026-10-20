@@ -37,3 +37,20 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishNeedsAPointOfASweep(t *testing.T) {
+	cfg, err := config.Load("../../testdata/synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sweepPoint(cfg, 0); err == nil {
+		t.Fatal("a sweep without -point was accepted")
+	}
+	p, err := sweepPoint(cfg, 2)
+	if err != nil || p.Index.SegmentLen != 1 || p.Seed != 2 {
+		t.Fatalf("point 2: segment_len %d, seed %d, %v", p.Index.SegmentLen, p.Seed, err)
+	}
+	if _, err := sweepPoint(cfg, 26); err == nil {
+		t.Fatal("point beyond the sweep accepted")
+	}
+}

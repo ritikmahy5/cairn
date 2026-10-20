@@ -236,7 +236,9 @@ func (e *Etcd) WatchWorkers(ctx context.Context, fn func(sm.MembershipUpdate)) e
 			clientv3.WithPrefix(), clientv3.WithPrevKV(), clientv3.WithRev(rev+1))
 		for resp := range wch {
 			if err := resp.Err(); err != nil {
-				e.log.Warn("worker watch ended; listing again", "err", err)
+				if ctx.Err() == nil {
+					e.log.Warn("worker watch ended; listing again", "err", err)
+				}
 				break
 			}
 			for _, ev := range resp.Events {
@@ -406,7 +408,9 @@ func (e *Etcd) WatchShardMap(ctx context.Context, fn func(ShardMap)) error {
 		wch := e.cli.Watch(clientv3.WithRequireLeader(ctx), key, clientv3.WithRev(resp.Header.Revision+1))
 		for wr := range wch {
 			if err := wr.Err(); err != nil {
-				e.log.Warn("shard map watch ended; reading again", "err", err)
+				if ctx.Err() == nil {
+					e.log.Warn("shard map watch ended; reading again", "err", err)
+				}
 				break
 			}
 			for _, ev := range wr.Events {
