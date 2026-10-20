@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -101,7 +103,7 @@ func (c *Config) expand() ([]Config, []string, error) {
 	labels := make([]string, 0, total)
 	idx := make([]int, len(c.Sweep))
 	for {
-		point := *c
+		point := c.detached()
 		point.Sweep = nil
 		coords := make([]string, len(c.Sweep))
 		for i, axis := range c.Sweep {
@@ -148,7 +150,7 @@ func (c *Config) validateSweepAxes() []error {
 			continue
 		}
 		for i := range axis.Values {
-			probe := *c
+			probe := c.detached()
 			if err := probe.set(axis.Field, &axis.Values[i], fmt.Sprintf("%s[%d]", field, i)); err != nil {
 				errs = append(errs, flatten(err)...)
 			}
@@ -219,7 +221,16 @@ func (c *Config) set(path string, n *yaml.Node, errField string) error {
 
 // scalarField returns the settable scalar field of v at a dotted path.
 func scalarField(v reflect.Value, path string) (reflect.Value, error) {
-	for _, name := range strings.Split(path, ".") {
+	for _, part := range strings.Split(path, ".") {
+		// A part may index a list: faults[0].
+		name, elem := part, -1
+		if open := strings.IndexByte(part, '['); open > 0 && strings.HasSuffix(part, "]") {
+			n, err := strconv.Atoi(part[open+1 : len(part)-1])
+			if err != nil || n < 0 {
+				return reflect.Value{}, fmt.Errorf("%q has a bad list index", path)
+			}
+			name, elem = part[:open], n
+		}
 		if v.Kind() != reflect.Struct {
 			return reflect.Value{}, fmt.Errorf("%q is not a field path", path)
 		}
@@ -228,10 +239,28 @@ func scalarField(v reflect.Value, path string) (reflect.Value, error) {
 			return reflect.Value{}, fmt.Errorf("%q does not name a field", path)
 		}
 		v = v.Field(idx)
+		if elem >= 0 {
+			if v.Kind() != reflect.Slice || elem >= v.Len() {
+				return reflect.Value{}, fmt.Errorf("%q indexes past the end of %s", path, name)
+			}
+			v = v.Index(elem)
+		}
 	}
 	switch v.Kind() {
 	case reflect.String, reflect.Bool, reflect.Int, reflect.Int64, reflect.Uint32, reflect.Uint64, reflect.Float64:
 		return v, nil
 	}
 	return reflect.Value{}, fmt.Errorf("%q is not a single-valued field", path)
+}
+
+// detached returns a copy of c that shares no list with it, so setting a
+// swept field (which may be inside the fault list) on the copy cannot
+// change c or another copy.
+func (c *Config) detached() Config {
+	d := *c
+	d.Faults = slices.Clone(c.Faults)
+	for i := range d.Faults {
+		d.Faults[i].Workers = slices.Clone(c.Faults[i].Workers)
+	}
+	return d
 }

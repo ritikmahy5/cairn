@@ -558,12 +558,33 @@ func TestFaultValidation(t *testing.T) {
 		"never heals":      {"des", "{kind: partition, at_s: 5, from: agents, to: replicas}", "faults[0].until_s"},
 		"heal on instant":  {"des", "{kind: cache_clear, at_s: 5, until_s: 6}", "faults[0].until_s"},
 		"no link":          {"des", "{kind: link_loss, at_s: 5, until_s: 6, probability: 0.5}", "faults[0].from"},
-		"no probability":   {"des", "{kind: link_loss, at_s: 5, until_s: 6, from: agents, to: replicas}", "faults[0].probability"},
+		"bad probability":  {"des", "{kind: link_loss, at_s: 5, until_s: 6, from: agents, to: replicas, probability: 1.5}", "faults[0].probability"},
 		"worker not there": {"des", "{kind: worker_crash, at_s: 5, workers: [9]}", "faults[0].workers"},
 		"no node":          {"des", "{kind: replica_restart, at_s: 5, until_s: 6}", "faults[0].node"},
-		"no delay":         {"des", "{kind: link_delay, at_s: 5, until_s: 6, from: agents, to: replicas}", "faults[0].delay_ms"},
+		"negative delay":   {"des", "{kind: link_delay, at_s: 5, until_s: 6, from: agents, to: replicas, delay_ms: -1}", "faults[0].delay_ms"},
 		"no shards":        {"des", "{kind: reshard, at_s: 5}", "faults[0].shards"},
 	} {
 		t.Run(name, func(t *testing.T) { _ = fieldError(t, fmt.Sprintf(base, c.mode, c.fault), c.field) })
+	}
+}
+
+func TestSweepCanVaryAFaultField(t *testing.T) {
+	doc := "experiment: x\nseed: 1\nmode: des\nduration_s: 100\nwarmup_s: 10\nworkload: {kind: synthetic}\n" +
+		"faults:\n  - {kind: link_delay, at_s: 0, until_s: 100, from: agents, to: replicas, delay_ms: 1}\n" +
+		"sweep:\n  faults[0].delay_ms: [10, 100, 1000]\n"
+	cfg := mustParse(t, doc)
+	points, err := cfg.Expand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []float64
+	for _, p := range points {
+		got = append(got, p.Faults[0].DelayMs)
+	}
+	if !slices.Equal(got, []float64{10, 100, 1000}) || cfg.Faults[0].DelayMs != 1 {
+		t.Fatalf("delays %v, base %v: points must not share their faults", got, cfg.Faults[0].DelayMs)
+	}
+	if _, err := Parse([]byte(strings.Replace(doc, "faults[0]", "faults[3]", 1))); err == nil {
+		t.Fatal("a sweep past the end of the fault list was accepted")
 	}
 }

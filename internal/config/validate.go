@@ -330,13 +330,10 @@ func (v *validator) fault(c *Config, p string, f *Fault) {
 	}
 	switch f.Kind {
 	case "link_loss", "engine_event_loss":
-		if !(f.Probability > 0 && f.Probability <= 1) {
-			v.add(p+"probability", "must be in (0, 1]; got %g", f.Probability)
-		}
+		// 0 is allowed so a sweep can include the fault-free point.
+		v.probability(p+"probability", f.Probability)
 	case "link_delay":
-		if !(f.DelayMs > 0) {
-			v.add(p+"delay_ms", "must be positive; got %g", f.DelayMs)
-		}
+		v.nonNegative(p+"delay_ms", f.DelayMs)
 	case "reshard":
 		if f.DelayMs < 0 {
 			v.add(p+"delay_ms", "must not be negative; got %g", f.DelayMs)
