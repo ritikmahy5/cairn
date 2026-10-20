@@ -19,11 +19,17 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	root := fs.String("results", "results", "directory that holds results/<experiment>/<run-id>/")
 	notes := fs.String("notes", "", "free-text note stored in each manifest")
+	var lo liveOptions
+	fs.StringVar(&lo.endpoints, "etcd", "localhost:2379", "live mode: comma-separated etcd endpoints")
+	fs.StringVar(&lo.prefix, "prefix", "/cairn", "live mode: etcd key prefix")
+	fs.DurationVar(&lo.wait, "wait", time.Minute, "live mode: how long to wait for the shard map and routers")
+	fs.DurationVar(&lo.drain, "drain", time.Minute, "live mode: how long to wait for requests in flight after the last one is issued")
+	fs.DurationVar(&lo.scrapeEvery, "scrape-every", 5*time.Second, "live mode: interval between metrics scrapes")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim run [-results dir] [-notes text] <config.yaml>")
+		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim run [-results dir] [-notes text] [live flags] <config.yaml>")
 		return 2
 	}
 	path := fs.Arg(0)
@@ -33,10 +39,6 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		for _, e := range split(err) {
 			_, _ = fmt.Fprintf(stderr, "  %v\n", e)
 		}
-		return 1
-	}
-	if cfg.Mode != config.ModeDES {
-		_, _ = fmt.Fprintln(stderr, "run: only simulation (mode: des) runs exist so far")
 		return 1
 	}
 	build, err := results.ReadBuild()
@@ -58,7 +60,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		if len(points) > 1 {
 			suffix = fmt.Sprintf("-%d", i+1)
 		}
-		dir, line, err := runPoint(&points[i], suffix, *root, *notes, build)
+		dir, line, err := runPoint(&points[i], suffix, *root, *notes, build, lo, stderr)
 		if err != nil {
 			failed++
 			_, _ = fmt.Fprintf(stderr, "run %d/%d: %v\n", i+1, len(points), err)
@@ -75,7 +77,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 
 // runPoint executes one configuration and returns its run directory and a
 // one-line result.
-func runPoint(cfg *config.Config, suffix, root, notes string, build results.Build) (string, string, error) {
+func runPoint(cfg *config.Config, suffix, root, notes string, build results.Build, lo liveOptions, stderr io.Writer) (string, string, error) {
 	started := time.Now()
 	workload := results.WorkloadInfo{Kind: cfg.Workload.Kind, Path: cfg.Workload.Path}
 	var trace io.Reader
@@ -112,6 +114,9 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 		return "", "", err
 	}
 	summarizer := results.NewSummarizer(int(cfg.Namespace.BlockSize), cfg.Warmup(), cfg.Duration())
+	if cfg.Mode == config.ModeLive {
+		return runLive(cfg, run, trace, records, summarizer, lo, stderr)
+	}
 	out, runErr := des.Run(cfg, trace, results.Tee{records, summarizer})
 	if err := records.Close(); err != nil && runErr == nil {
 		runErr = err
@@ -136,12 +141,7 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 	}
 	summary := summarizer.Summary("virtual")
 	summary.Extra["policy"] = cfg.Router.Policy
-	// Settings that analysis groups and plots runs by.
-	summary.Extra["labels"] = map[string]any{
-		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
-		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
-		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
-	}
+	summary.Extra["labels"] = labels(cfg)
 	if len(out.Shards) > 0 {
 		summary.Extra["shards"] = out.Shards
 		summary.Extra["imbalance"] = des.Imbalance(out.Shards)
@@ -173,4 +173,13 @@ func fmtRatio(f *float64) string {
 		return "n/a"
 	}
 	return fmt.Sprintf("%.4f", *f)
+}
+
+// labels are the settings that analysis groups and plots runs by.
+func labels(cfg *config.Config) map[string]any {
+	return map[string]any{
+		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
+		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
+		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
+	}
 }
