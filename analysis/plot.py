@@ -170,6 +170,68 @@ def plot_segment_length(experiment: str, runs, excluded, out_dir: Path) -> Path:
     return png
 
 
+def plot_index_scaling(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Load-generator runs: ingest rate, per-replica load and memory against shards."""
+    by_s = {}
+    for r in runs:
+        by_s.setdefault(r["summary"]["extra"]["labels"]["shards"], []).append(r)
+    ss = sorted(by_s)
+    dirty = any(r["manifest"]["git_dirty"] for r in runs)
+    fig, axes = plt.subplots(1, 4, figsize=(17, 4))
+
+    ax = axes[0]
+    for key, label, color in [("offered_per_s", "offered", "tab:gray"), ("applied_per_s", "applied by the replicas", "tab:blue")]:
+        vals = [[r["summary"][key] / 1e3 for r in by_s[s]] for s in ss]
+        for s, vs in zip(ss, vals):
+            ax.scatter([s] * len(vs), vs, color=color, s=16, zorder=3)
+        ax.plot(ss, [statistics.median(vs) for vs in vals], color=color, label=label)
+    configured = {r["summary"]["extra"]["configured_per_s"] for r in runs}
+    for c in configured:
+        ax.axhline(c / 1e3, color="tab:gray", linestyle=":", linewidth=1)
+    ax.set_ylabel("mutations per second (thousands)")
+    top = max(max(r["summary"]["offered_per_s"], r["summary"]["applied_per_s"]) for r in runs)
+    ax.set_ylim(0, 1.15 * max(top, *configured) / 1e3)
+    ax.legend(fontsize=8)
+
+    def per_replica(ax, key, scale, ylabel):
+        for s in ss:
+            vs = [rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"] if rep[key] is not None]
+            ax.scatter([s] * len(vs), vs, color="tab:blue", s=16, zorder=3)
+        ax.plot(ss, [statistics.median([rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"]]) for s in ss],
+                color="tab:blue")
+        ax.set_ylabel(ylabel)
+        ax.set_ylim(bottom=0)
+
+    per_replica(axes[1], "applied_per_s", 1e3, "applied per replica (thousands/s)")
+    per_replica(axes[2], "max_rss_bytes", 1e6, "peak resident memory per replica (MB)")
+    per_replica(axes[3], "entries_end", 1e6, "entries per replica at the end (millions)")
+    for ax in axes:
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(ss, [str(s) for s in ss])
+        ax.set_xlabel("shards (one replica each)")
+        ax.grid(alpha=0.3)
+
+    labels = runs[0]["summary"]["extra"]["labels"]
+    host = runs[0]["manifest"]["host"]
+    seeds = sorted({r["manifest"]["seed"] for r in runs})
+    notes = [f"{len(runs)} runs", f"seed{'s' if len(seeds) > 1 else ''} {', '.join(map(str, seeds))}",
+             f"{labels['workers']} agents fed synthetic cache events",
+             f"live: every process on one machine ({host['cores']} cores, {host['memory_gb']:.0f} GB)",
+             "points: replicas or runs; line: median; dotted: configured rate"]
+    if dirty:
+        notes.append("INCLUDES DIRTY RUNS - NOT CITABLE")
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
+    fig.tight_layout()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png = out_dir / f"{experiment}_by_shards.png"
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    sidecar = {"figure": png.name, "script": "analysis/plot.py", "experiment": experiment,
+               "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes}
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    return png
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("experiment")
@@ -193,7 +255,9 @@ def main() -> int:
         print("plot: no usable runs", file=sys.stderr)
         return 1
     segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
-    if len(segment_lens) > 1:
+    if all("offered_per_s" in r["summary"] for r in runs):
+        png = plot_index_scaling(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif len(segment_lens) > 1:
         png = plot_segment_length(args.experiment, runs, excluded, experiment_dir / "figures")
     else:
         png = plot_policy_comparison(args.experiment, runs, excluded, experiment_dir / "figures")
