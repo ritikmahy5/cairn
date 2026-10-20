@@ -1,0 +1,25 @@
+# Fault recovery: an index replica down, back empty
+# Steady state, the fault at 60 s, healed at 90 s (where the fault heals),
+# run to 180 s, three seeds. Simulation: times are virtual and the cost
+# model is synthetic. reference.yaml is the same fleet without faults, and
+# with least-loaded routing, for comparison.
+experiment: fault-recovery
+mode: des
+seed: 1
+duration_s: 180
+warmup_s: 30
+fleet: { workers: 1024, capacity_blocks: 4000, max_concurrency: 8 }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: { process: poisson, rate_per_s: 120 }
+    system_prompts: { count: 200, zipf_s: 1.0, tokens: 1024 }
+    documents: { count: 2000, zipf_s: 0.8, tokens: 2048, probability: 0.3 }
+    conversations: { mean_turns: 3, user_tokens_min: 64, user_tokens_max: 512, output_tokens_min: 64, output_tokens_max: 512, think_time_s: 10 }
+index: { shards: 8, replicas: 2, segment_len: 16, anti_entropy_interval_s: 5, reshard_grace_s: 10 }
+router: { replicas: 2, policy: cairn }
+faults:
+  - { kind: replica_restart, at_s: 60, until_s: 90, node: replica-0-0 }
+sweep:
+  seed: [1, 2, 3]
