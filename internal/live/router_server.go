@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -59,21 +60,26 @@ func NewRouterServer(router *route.Router, ns keys.NamespaceID, clock *Clock, cl
 func (s *RouterServer) Loop() *Loop { return s.loop }
 
 // Run drives the router until ctx ends. If m is not nil it also follows
-// worker membership from m.
+// worker membership from m, and stops early with an error if following
+// fails (an unreadable membership record must not go unnoticed).
 func (s *RouterServer) Run(ctx context.Context, m membership.Membership) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s.ctx = ctx
 	errc := make(chan error, 1)
 	if m != nil {
 		go func() {
-			errc <- m.WatchWorkers(ctx, func(u sm.MembershipUpdate) {
+			err := m.WatchWorkers(ctx, func(u sm.MembershipUpdate) {
 				_ = s.loop.Deliver(ctx, s.handle, "membership", &u)
 			})
+			cancel()
+			errc <- err
 		}()
 	}
 	s.loop.Run(ctx)
 	if m != nil {
 		if err := <-errc; err != nil && !errors.Is(err, context.Canceled) {
-			return err
+			return fmt.Errorf("live: following worker membership: %w", err)
 		}
 	}
 	return nil

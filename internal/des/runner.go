@@ -149,12 +149,10 @@ type runner struct {
 	choices  []decisionAt
 }
 
-func agentNode(w int) sm.NodeID  { return sm.NodeID("agent-" + strconv.Itoa(w)) }
-func workerNode(w int) sm.NodeID { return sm.NodeID("worker-" + strconv.Itoa(w)) }
-func routerNode(i int) sm.NodeID { return sm.NodeID("router-" + strconv.Itoa(i)) }
-func replicaNode(s, r int) sm.NodeID {
-	return sm.NodeID("replica-" + strconv.Itoa(s) + "-" + strconv.Itoa(r))
-}
+func agentNode(w int) sm.NodeID      { return setup.AgentNode(sm.WorkerID(w)) }
+func workerNode(w int) sm.NodeID     { return sm.NodeID("worker-" + strconv.Itoa(w)) }
+func routerNode(i int) sm.NodeID     { return setup.RouterNode(i) }
+func replicaNode(s, r int) sm.NodeID { return setup.ReplicaNode(s, r) }
 
 // Run executes one simulation run of cfg, which must be valid, in DES mode
 // and without a sweep. Requests come from the synthetic generator, or from

@@ -7,6 +7,7 @@ package setup
 import (
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/agent"
@@ -100,3 +101,19 @@ func S(s float64) time.Duration { return time.Duration(s * float64(time.Second))
 
 // Us converts configured microseconds to a duration.
 func Us(us float64) time.Duration { return time.Duration(us * float64(time.Microsecond)) }
+
+// Node names, shared by the simulator and the deployment so that shard
+// maps, logs and results name components the same way in both.
+
+// ReplicaNode names replica r of shard s.
+func ReplicaNode(s, r int) sm.NodeID {
+	return sm.NodeID("replica-" + strconv.Itoa(s) + "-" + strconv.Itoa(r))
+}
+
+// RouterNode names router i, counted from 1.
+func RouterNode(i int) sm.NodeID { return sm.NodeID("router-" + strconv.Itoa(i)) }
+
+// AgentNode names worker w's agent.
+func AgentNode(w sm.WorkerID) sm.NodeID {
+	return sm.NodeID("agent-" + strconv.FormatUint(uint64(w), 10))
+}
