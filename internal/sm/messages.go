@@ -95,8 +95,25 @@ type LoadSample struct {
 	KVUsedBlocks int32
 }
 
-func (*MutationBatch) isMessage()  {}
-func (*Ack) isMessage()            {}
-func (*LookupRequest) isMessage()  {}
-func (*LookupResponse) isMessage() {}
-func (*LoadSample) isMessage()     {}
+// LeaseRenew keeps a worker's liveness lease alive. Incarnation identifies
+// the worker's current run; a higher one replaces the previous run.
+type LeaseRenew struct {
+	Worker      WorkerID
+	Incarnation uint32
+}
+
+// MembershipUpdate tells a router that a worker became live or that its
+// lease expired.
+type MembershipUpdate struct {
+	Worker      WorkerID
+	Incarnation uint32
+	Alive       bool
+}
+
+func (*MutationBatch) isMessage()    {}
+func (*Ack) isMessage()              {}
+func (*LookupRequest) isMessage()    {}
+func (*LookupResponse) isMessage()   {}
+func (*LoadSample) isMessage()       {}
+func (*LeaseRenew) isMessage()       {}
+func (*MembershipUpdate) isMessage() {}
