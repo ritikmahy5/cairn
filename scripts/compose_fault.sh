@@ -26,30 +26,54 @@ export CAIRN_UID=$(id -u) CAIRN_GID=$(id -g)
 proxies_of_shard() { for r in 0 1 2; do echo "proxy-$1-$r"; done; }
 toxi() { "${COMPOSE[@]}" exec -T "$1" /toxiproxy-cli "${@:2}" >/dev/null; }
 
+case $scenario in
+replica-kill | replica-pause | replica-slow | shard-partition | etcd-pause) ;;
+*) echo "unknown scenario $scenario" >&2; exit 2 ;;
+esac
+
+# What inject changed, so that heal undoes exactly that even if inject
+# failed part-way (toggling a proxy is not idempotent).
+toggled=() toxics=() injected=0
+
 inject() {
+	injected=1
 	case $scenario in
 	replica-kill) "${COMPOSE[@]}" kill replica-0-1 >/dev/null 2>&1 ;;
 	replica-pause) "${COMPOSE[@]}" pause replica-0-1 >/dev/null 2>&1 ;;
 	replica-slow)
-		toxi proxy-0-0 toxic add -n slow-down -t latency -a latency=50 replica-0-0
-		toxi proxy-0-0 toxic add -n slow-up -t latency -a latency=50 -u replica-0-0 ;;
-	shard-partition) for p in $(proxies_of_shard 1); do toxi "$p" toggle "replica-1-${p##*-}"; done ;;
+		toxi proxy-0-0 toxic add -n slow-down -t latency -a latency=50 replica-0-0 || exit 1
+		toxics+=(slow-down)
+		toxi proxy-0-0 toxic add -n slow-up -t latency -a latency=50 -u replica-0-0 || exit 1
+		toxics+=(slow-up) ;;
+	shard-partition)
+		for p in $(proxies_of_shard 1); do
+			toxi "$p" toggle "replica-1-${p##*-}" || exit 1
+			toggled+=("$p")
+		done ;;
 	etcd-pause) "${COMPOSE[@]}" pause etcd >/dev/null 2>&1 ;;
-	*) echo "unknown scenario $scenario" >&2; exit 2 ;;
 	esac
 }
 
 heal() {
+	injected=0
 	case $scenario in
 	replica-kill) "${COMPOSE[@]}" start replica-0-1 >/dev/null 2>&1 ;;
 	replica-pause) "${COMPOSE[@]}" unpause replica-0-1 >/dev/null 2>&1 ;;
-	replica-slow)
-		toxi proxy-0-0 toxic remove -n slow-down replica-0-0
-		toxi proxy-0-0 toxic remove -n slow-up replica-0-0 ;;
-	shard-partition) for p in $(proxies_of_shard 1); do toxi "$p" toggle "replica-1-${p##*-}"; done ;;
+	replica-slow) for t in ${toxics[@]+"${toxics[@]}"}; do toxi proxy-0-0 toxic remove -n "$t" replica-0-0; done; toxics=() ;;
+	shard-partition) for p in ${toggled[@]+"${toggled[@]}"}; do toxi "$p" toggle "replica-1-${p##*-}"; done; toggled=() ;;
 	etcd-pause) "${COMPOSE[@]}" unpause etcd >/dev/null 2>&1 ;;
 	esac
 }
+
+# On any early exit (a failed step, Ctrl-C), leave the cluster as it was
+# and stop the run.
+sim=
+cleanup() {
+	if [ "$injected" = 1 ]; then heal || echo "compose_fault: could not undo $scenario; check the cluster" >&2; fi
+	if [ -n "$sim" ]; then kill "$sim" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 mkdir -p results/compose-fault
 log=$(mktemp)
@@ -75,6 +99,7 @@ say "healed at unix $heal_at"
 "${COMPOSE[@]}" run --rm ctl | tee -a "$log" || true
 status=0
 wait "$sim" || status=$?
+sim=
 cat "$log.run" >>"$log"
 tail -1 "$log.run"
 rm -f "$log.run"
