@@ -337,3 +337,19 @@ func TestIntegrationEtcdRefusesARaisedWorkerLease(t *testing.T) {
 		t.Fatalf("worker registered despite the refused lease: %v %v", resp, gerr)
 	}
 }
+
+// A worker record this build cannot read stops the watch at once, whether
+// it is found by the first listing or arrives later.
+func TestIntegrationEtcdUnreadableWorkerRecordStopsTheWatch(t *testing.T) {
+	e := startEtcd(t)
+	m := e.membership("/cairn")
+	if _, err := m.cli.Put(context.Background(), "/cairn/workers/9", "{not json"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := m.WatchWorkers(ctx, func(sm.MembershipUpdate) {})
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WatchWorkers returned %v, want an error naming the record", err)
+	}
+}

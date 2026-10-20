@@ -226,6 +226,9 @@ func (e *Etcd) WatchWorkers(ctx context.Context, fn func(sm.MembershipUpdate)) e
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if _, bad := errors.AsType[*recordError](err); bad {
+				return err // retrying cannot make a record readable
+			}
 			e.log.Warn("cannot list workers; keeping the last known view", "err", err)
 			if !sleep(ctx, time.Second) {
 				return ctx.Err()
@@ -312,11 +315,20 @@ func (e *Etcd) workerEvent(ev *clientv3.Event, known map[sm.WorkerID]uint32, fn 
 func (e *Etcd) decodeWorkerKV(kv *mvccpb.KeyValue) (sm.WorkerID, workerRecord, error) {
 	w, err := parseWorkerKey(e.prefix, string(kv.Key))
 	if err != nil {
-		return 0, workerRecord{}, err
+		return 0, workerRecord{}, &recordError{err}
 	}
 	rec, err := decodeWorker(string(kv.Key), kv.Value)
-	return w, rec, err
+	if err != nil {
+		return 0, workerRecord{}, &recordError{err}
+	}
+	return w, rec, nil
 }
+
+// recordError is a record in etcd this build cannot read.
+type recordError struct{ err error }
+
+func (e *recordError) Error() string { return e.err.Error() }
+func (e *recordError) Unwrap() error { return e.err }
 
 // StaleEpochError is returned when publishing a shard map whose epoch is
 // not higher than the one already stored.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -108,4 +109,26 @@ func MetricsAddr(advertised, listen string) (string, error) {
 		return "", fmt.Errorf("live: advertised address %q: %w", advertised, err)
 	}
 	return net.JoinHostPort(host, lport), nil
+}
+
+// StopOnError cancels when done delivers an error other than
+// cancellation, and returns a function reporting that error. Services
+// use it to stop when following the shard map fails: a record they cannot
+// read must not be ignored.
+func StopOnError(done <-chan error, cancel context.CancelFunc) func() error {
+	var mu sync.Mutex
+	var failed error
+	go func() {
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			mu.Lock()
+			failed = err
+			mu.Unlock()
+			cancel()
+		}
+	}()
+	return func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return failed
+	}
 }
