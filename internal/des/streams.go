@@ -24,6 +24,12 @@ const streamDomain = "cairn/des/stream/v1"
 // seed. A stream's sequence depends only on the seed and its name, not on
 // which other streams exist or the order in which they were requested.
 // Streams is not safe for concurrent use.
+//
+// Simulation code should draw only with the integer methods (Uint64, IntN,
+// Int64N, ...) and Float64, whose outputs are the same on every
+// architecture. NormFloat64 and ExpFloat64 produce different values on arm64
+// and amd64, so a run that uses them reproduces only on the architecture it
+// was recorded on.
 type Streams struct {
 	seed   uint64
 	byName map[string]*rand.Rand

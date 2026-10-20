@@ -1,8 +1,14 @@
 package des
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func draw(r *rand.Rand, n int) []uint64 {
@@ -67,19 +73,44 @@ func TestStreamsDifferBySeedAndByName(t *testing.T) {
 	}
 }
 
-// The standard library does not promise that math/rand/v2's derived methods
-// (IntN, Float64, ...) return the same values in every Go release. Recorded
-// runs are only reproducible if they do, so pin a few outputs: if a toolchain
-// upgrade changes them, this fails and old seeds must be treated as
-// non-reproducible under the new toolchain.
+// Recorded runs are only reproducible if a seeded stream yields the same
+// values on every toolchain and architecture we run on, and the standard
+// library promises neither. This pins a hash of a million draws from each
+// method the simulator may use. NormFloat64 and ExpFloat64 are deliberately
+// absent: their slow paths call math.Exp and math.Log, and their output
+// differs between arm64 and amd64. If this test fails after a toolchain
+// upgrade or on a new platform, seeds recorded elsewhere do not reproduce
+// there.
 func TestStreamOutputsArePinned(t *testing.T) {
-	r := NewStreams(1234).Stream(StreamNetwork)
-	got := []uint64{r.Uint64(), r.Uint64(), uint64(r.IntN(1_000_000)), uint64(r.Int64N(1 << 40)),
-		uint64(r.Float64() * (1 << 53)), uint64(int64(r.NormFloat64() * (1 << 40)))}
-	// Recorded with go1.27.3; identical on arm64 and amd64.
-	want := []uint64{8341210765203162127, 9032440951003515467, 167217, 333219093186, 7286653039842621, 796054612570}
-	if !equal(got, want) {
-		t.Fatalf("seeded stream outputs changed: got %v, want %v; the Go toolchain's math/rand/v2 "+
-			"behaviour differs from the one these seeds were recorded with", got, want)
+	// Recorded with go1.27.3; identical on darwin/arm64 and darwin/amd64.
+	for _, pin := range []struct{ method, wantHash string }{
+		{"Uint64", "a1abf00834c86420191a19957a88add8"},
+		{"IntN", "1693deb2af1b522a0657e1e0e73bdf86"},
+		{"Int64N", "29d377502bb0395ccd56bdfc7d04ceef"},
+		{"Float64", "2bf053292e381d543d9f4c9225ec434b"},
+	} {
+		method, wantHash := pin.method, pin.wantHash
+		r := NewStreams(1234).Stream(StreamNetwork)
+		h := sha256.New()
+		var b [8]byte
+		for range 1_000_000 {
+			var v uint64
+			switch method {
+			case "Uint64":
+				v = r.Uint64()
+			case "IntN":
+				v = uint64(r.IntN(1_000_003))
+			case "Int64N":
+				v = uint64(r.Int64N(int64(450 * time.Microsecond)))
+			case "Float64":
+				v = math.Float64bits(r.Float64())
+			}
+			binary.LittleEndian.PutUint64(b[:], v)
+			h.Write(b[:])
+		}
+		if got := hex.EncodeToString(h.Sum(nil)[:16]); got != wantHash {
+			t.Errorf("%s: hash of 10^6 seeded draws is %s, want %s; this toolchain or architecture "+
+				"(%s/%s) does not reproduce recorded seeds", method, got, wantHash, runtime.GOOS, runtime.GOARCH)
+		}
 	}
 }
