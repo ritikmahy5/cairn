@@ -71,3 +71,11 @@ func TestSegmentArgumentsArePanicChecked(t *testing.T) {
 		}()
 	}
 }
+
+func TestReusableBlocksAlwaysLeavesOneTokenToCompute(t *testing.T) {
+	for _, tc := range []struct{ tokens, want int }{{0, 0}, {1, 0}, {16, 0}, {17, 1}, {32, 1}, {33, 2}} {
+		if got := ReusableBlocks(tc.tokens, 16); got != tc.want {
+			t.Errorf("ReusableBlocks(%d, 16) = %d, want %d", tc.tokens, got, tc.want)
+		}
+	}
+}

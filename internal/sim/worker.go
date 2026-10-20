@@ -25,17 +25,6 @@ type Request struct {
 // FullBlocks returns the number of full blocks in the prompt.
 func (r *Request) FullBlocks(blockSize int) int { return len(r.Prompt) / blockSize }
 
-// ReusableBlocks returns how many leading blocks a worker may reuse from
-// its cache: every full block except that at least one prompt token is
-// always computed, so a fully cached prompt that ends on a block boundary
-// recomputes its last block (as vLLM does).
-func ReusableBlocks(promptTokens, blockSize int) int {
-	if promptTokens == 0 {
-		return 0
-	}
-	return (promptTokens - 1) / blockSize
-}
-
 // WorkerConfig configures one simulated worker.
 type WorkerConfig struct {
 	ID             sm.WorkerID
@@ -201,7 +190,7 @@ func (w *Worker) startQueued(now sm.Time) Output {
 	for len(w.queue) > 0 && len(w.running) < w.cfg.MaxConcurrency {
 		j := w.queue[0]
 		bs := w.cfg.BlockSize
-		hit := w.PrefixMatch(j.req.Keys, ReusableBlocks(len(j.req.Prompt), bs))
+		hit := w.PrefixMatch(j.req.Keys, keys.ReusableBlocks(len(j.req.Prompt), bs))
 		need := w.blocksNeeded(j.req) - hit
 		if !w.canAllocate(need, j.req.Keys[:hit]) {
 			break

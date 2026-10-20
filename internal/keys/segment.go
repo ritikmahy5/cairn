@@ -48,3 +48,14 @@ func checkSegmentArgs(depth, g int) {
 		panic(fmt.Sprintf("keys: depth must not be negative, got %d", depth))
 	}
 }
+
+// ReusableBlocks returns how many leading blocks of a prompt can be served
+// from a cache: every full block, except that at least one prompt token is
+// always computed, so a fully cached prompt that ends on a block boundary
+// recomputes its last block (vLLM behaves this way).
+func ReusableBlocks(promptTokens, blockSize int) int {
+	if promptTokens <= 0 {
+		return 0
+	}
+	return (promptTokens - 1) / blockSize
+}

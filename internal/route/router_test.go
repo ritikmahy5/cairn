@@ -1,0 +1,304 @@
+package route
+
+import (
+	"math/rand/v2"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/ritikmahy5/cairn/internal/index"
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+const bs = 4
+
+var ns = keys.Namespace{ModelID: "route-test", BlockSize: bs}
+
+func toks(start, n int) []uint32 {
+	t := make([]uint32, n)
+	for i := range t {
+		t[i] = uint32(start + i)
+	}
+	return t
+}
+
+func workers(n int) []sm.WorkerID {
+	ws := make([]sm.WorkerID, n)
+	for i := range ws {
+		ws[i] = sm.WorkerID(i + 1)
+	}
+	return ws
+}
+
+// replicaHolding returns a replica in which worker w holds the first n
+// blocks of chain, for each (w, n) in held.
+func replicaHolding(chain []keys.BlockKey, held map[sm.WorkerID]int) *index.Replica {
+	r := index.NewReplica(index.Config{ReorderWindow: 4, ReplayRetry: time.Millisecond, TombstoneGrace: time.Second, MapEpoch: 1})
+	for w, n := range held {
+		var ms []sm.Mutation
+		for i, k := range chain[:n] {
+			ms = append(ms, sm.Mutation{Key: k, OpVersion: uint64(i + 1), Op: sm.OpPut})
+		}
+		r.Handle(0, "agent", &sm.MutationBatch{Stream: sm.StreamID{Worker: w, WorkerEpoch: 1, MapEpoch: 1}, FirstSeq: 1, Mutations: ms})
+	}
+	return r
+}
+
+func TestScorePrefersReuseWithinTheLoadCap(t *testing.T) {
+	cands := []Candidate{
+		{Worker: 1, Matched: 10, Load: 900}, // most reuse but overloaded
+		{Worker: 2, Matched: 6, Load: 100},
+		{Worker: 3, Matched: 0, Load: 0},
+	}
+	// Mean load 333, cap (1+0.25)·333 = 417: worker 1 is not eligible.
+	c := Score{Alpha: 1, Beta: 0, Epsilon: 0.25}.Choose(64, bs, cands, 7)
+	if c.Worker != 2 {
+		t.Fatalf("chose %d, want 2 (most reuse among eligible)", c.Worker)
+	}
+	// With a generous cap, reuse wins outright.
+	if c := (Score{Alpha: 1, Beta: 0, Epsilon: 10}).Choose(64, bs, cands, 7); c.Worker != 1 {
+		t.Fatalf("chose %d, want 1", c.Worker)
+	}
+	// With load weighted heavily, the idle worker wins.
+	if c := (Score{Alpha: 1, Beta: 10, Epsilon: 10}).Choose(64, bs, cands, 7); c.Worker != 3 {
+		t.Fatalf("chose %d, want 3", c.Worker)
+	}
+}
+
+func TestTiesAreBrokenConsistentlyByPrefix(t *testing.T) {
+	cands := []Candidate{{Worker: 1}, {Worker: 2}, {Worker: 3}, {Worker: 4}}
+	seen := map[sm.WorkerID]bool{}
+	for tie := uint64(0); tie < 64; tie++ {
+		a := Score{Alpha: 1, Beta: 1}.Choose(16, bs, cands, tie)
+		b := Score{Alpha: 1, Beta: 1}.Choose(16, bs, slices.Clone(cands), tie)
+		if a.Worker != b.Worker {
+			t.Fatal("same tie key chose different workers")
+		}
+		if l := (LeastLoaded{}).Choose(16, bs, cands, tie); l.Worker != a.Worker {
+			t.Fatal("least-loaded and score break the same tie differently")
+		}
+		seen[a.Worker] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("ties always go to the same few workers: %v", seen)
+	}
+}
+
+func TestRandomAndLeastLoaded(t *testing.T) {
+	cands := []Candidate{{Worker: 1, Load: 5}, {Worker: 2, Load: 1}, {Worker: 3, Load: 9}}
+	if c := (LeastLoaded{}).Choose(16, bs, cands, 0); c.Worker != 2 {
+		t.Fatalf("least loaded chose %d", c.Worker)
+	}
+	a, b := Random{R: rand.New(rand.NewPCG(1, 1))}, Random{R: rand.New(rand.NewPCG(1, 1))}
+	counts := map[sm.WorkerID]int{}
+	for range 300 {
+		x, y := a.Choose(16, bs, cands, 0), b.Choose(16, bs, cands, 0)
+		if x != y {
+			t.Fatal("random is not reproducible from its seed")
+		}
+		counts[x.Worker]++
+	}
+	if len(counts) != 3 {
+		t.Fatalf("random never chose some worker: %v", counts)
+	}
+}
+
+func newRouter(t *testing.T, cfg Config) *Router {
+	t.Helper()
+	cfg.Namespace = ns
+	if cfg.Workers == nil {
+		cfg.Workers = workers(3)
+	}
+	if cfg.Policy == nil {
+		cfg.Policy = Score{Alpha: 1, Beta: 0, Epsilon: 100}
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return New(cfg)
+}
+
+func TestApproximateRouterRemembersItsOwnDecisions(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceApproximate, ApproxCapacity: 100})
+	prompt := toks(0, 5*bs+1)
+	first, _ := r.Submit(0, Request{ID: 1, Tokens: prompt})
+	second, _ := r.Submit(1, Request{ID: 2, Tokens: prompt})
+	if first[0].Claimed != 0 || second[0].Worker != first[0].Worker || second[0].Claimed != 5 {
+		t.Fatalf("first %+v, second %+v", first[0], second[0])
+	}
+	// A small assumed capacity forgets old prefixes.
+	small := newRouter(t, Config{Source: SourceApproximate, ApproxCapacity: 3})
+	small.Submit(0, Request{ID: 1, Tokens: prompt})
+	if d, _ := small.Submit(1, Request{ID: 2, Tokens: prompt}); d[0].Claimed != 0 {
+		t.Fatalf("claimed %d blocks although only the last 3 are remembered", d[0].Claimed)
+	}
+}
+
+func TestFullReplicaRouterIsFedByMutationBatches(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceFullReplica,
+		Replica: index.Config{ReorderWindow: 4, ReplayRetry: time.Millisecond, TombstoneGrace: time.Second, MapEpoch: 1}})
+	prompt := toks(0, 4*bs+2)
+	chain := keys.DeriveChain(ns.ID(), bs, prompt)
+	batch := &sm.MutationBatch{Stream: sm.StreamID{Worker: 3, WorkerEpoch: 1, MapEpoch: 1}, FirstSeq: 1}
+	for i, k := range chain[:3] {
+		batch.Mutations = append(batch.Mutations, sm.Mutation{Key: k, OpVersion: uint64(i + 1), Op: sm.OpPut})
+	}
+	_, acks := r.Handle(0, "agent-3", batch)
+	if len(acks) != 1 || acks[0].To != "agent-3" {
+		t.Fatalf("acks %+v", acks)
+	}
+	d, _ := r.Submit(1, Request{ID: 1, Tokens: prompt})
+	if d[0].Worker != 3 || d[0].Claimed != 3 {
+		t.Fatalf("decision %+v", d[0])
+	}
+}
+
+func TestOracleUsesTrueCachesAndLoads(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceOracle,
+		TrueMatch: func(w sm.WorkerID, chain []keys.BlockKey) int {
+			if w == 2 {
+				return len(chain)
+			}
+			return 0
+		},
+		TrueLoad: func(sm.WorkerID) int64 { return 0 },
+	})
+	if d, _ := r.Submit(0, Request{ID: 1, Tokens: toks(0, 3*bs)}); d[0].Worker != 2 || d[0].Claimed != 2 {
+		t.Fatalf("decision %+v (an aligned prompt can reuse all but its last block)", d[0])
+	}
+}
+
+// lookupRig routes through a real replica with segment length 2.
+type lookupRig struct {
+	t       *testing.T
+	router  *Router
+	replica *index.Replica
+	prompt  []uint32
+	chain   []keys.BlockKey
+}
+
+func newLookupRig(t *testing.T, parallelism int, held map[sm.WorkerID]int) *lookupRig {
+	prompt := toks(0, 8*bs+1) // 8 reusable blocks: 4 segments of 2
+	chain := keys.DeriveChain(ns.ID(), bs, prompt)
+	return &lookupRig{
+		t: t, prompt: prompt, chain: chain, replica: replicaHolding(chain, held),
+		router: newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: parallelism,
+			Timeout: 10 * time.Millisecond, Shards: [][]sm.NodeID{{"replica"}}, MapEpoch: 1}),
+	}
+}
+
+func (g *lookupRig) answer(now sm.Time, req sm.Envelope) ([]Decision, []sm.Envelope) {
+	resp := g.replica.Handle(now, "router", req.Msg)
+	return g.router.Handle(now, "replica", resp[0].Msg)
+}
+
+func TestIndexLookupsMergeSegmentsInOrder(t *testing.T) {
+	g := newLookupRig(t, 4, map[sm.WorkerID]int{1: 8, 2: 5, 3: 2})
+	d, out := g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	if d != nil || len(out) != 4 {
+		t.Fatalf("submit: %d decisions, %d lookups; want 0 and 4", len(d), len(out))
+	}
+	// Answers arrive in reverse order; the decision waits for all of them.
+	var final []Decision
+	for i := len(out) - 1; i >= 0; i-- {
+		ds, _ := g.answer(1, out[i])
+		final = append(final, ds...)
+	}
+	if len(final) != 1 || final[0].Worker != 1 || final[0].Claimed != 8 || final[0].SegmentsQueried != 4 {
+		t.Fatalf("decision %+v", final)
+	}
+}
+
+func TestIndexLookupsStopWhenNoWorkerCanStillMatch(t *testing.T) {
+	g := newLookupRig(t, 1, map[sm.WorkerID]int{1: 3}) // worker 1 misses block 3, in segment 1
+	_, out := g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	_, out = g.answer(1, out[0]) // segment 0: fully matched by worker 1
+	if len(out) != 1 {
+		t.Fatalf("segment 1 not requested after a full match of segment 0")
+	}
+	d, out := g.answer(2, out[0]) // segment 1: worker 1 matches only one key
+	if len(d) != 1 || len(out) != 0 || d[0].Claimed != 3 || d[0].SegmentsQueried != 2 {
+		t.Fatalf("decision %+v, %d more lookups; want claimed 3 after 2 segments", d, len(out))
+	}
+	if g.router.Stats().EarlyTerminations != 1 {
+		t.Fatalf("stats %+v", g.router.Stats())
+	}
+}
+
+// An unanswered segment counts as unmatched for every worker, so a timeout
+// can only lower a match, never raise it.
+func TestTimedOutSegmentsNeverIncreaseAMatch(t *testing.T) {
+	held := map[sm.WorkerID]int{1: 8, 2: 6}
+	full := newLookupRig(t, 4, held)
+	_, out := full.router.Submit(0, Request{ID: 1, Tokens: full.prompt})
+	var all []Decision
+	for _, e := range out {
+		ds, _ := full.answer(1, e)
+		all = append(all, ds...)
+	}
+
+	g := newLookupRig(t, 4, held)
+	_, out = g.router.Submit(0, Request{ID: 1, Tokens: g.prompt})
+	g.answer(1, out[0])
+	g.answer(1, out[1])
+	g.answer(1, out[3]) // segment 2 never answers
+	if next, ok := g.router.NextTick(); !ok || next != sm.Time(10*time.Millisecond) {
+		t.Fatalf("NextTick %v %v", next, ok)
+	}
+	d, _ := g.router.Tick(sm.Time(10 * time.Millisecond))
+	if len(d) != 1 || d[0].SegmentsFailed != 1 || d[0].Claimed != 4 || d[0].Claimed > all[0].Claimed {
+		t.Fatalf("after timeout %+v; with every answer %+v", d, all)
+	}
+	// A late answer for the timed-out segment is ignored.
+	if ds, _ := g.answer(20, out[2]); ds != nil || g.router.Stats().LateResponses != 1 {
+		t.Fatal("late answer was used")
+	}
+}
+
+func TestShortPromptsAreRoutedWithoutLookups(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 2, Parallelism: 2, Timeout: time.Millisecond,
+		Shards: [][]sm.NodeID{{"replica"}}})
+	d, out := r.Submit(0, Request{ID: 1, Tokens: toks(0, bs)}) // one block: nothing reusable
+	if len(d) != 1 || out != nil {
+		t.Fatalf("%d decisions, %d lookups", len(d), len(out))
+	}
+}
+
+func TestLoadSamplesAndRoutedWorkShapeTheEstimate(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceNone, Policy: LeastLoaded{}, Workers: workers(2)})
+	r.Handle(0, "agent-1", &sm.LoadSample{Worker: 1, At: 10, QueuedTokens: 100})
+	r.Handle(0, "agent-2", &sm.LoadSample{Worker: 2, At: 10, QueuedTokens: 50})
+	d, _ := r.Submit(11, Request{ID: 1, Tokens: toks(0, 80)})
+	if d[0].Worker != 2 {
+		t.Fatalf("chose %d, want the less loaded worker 2", d[0].Worker)
+	}
+	// Worker 2 now has 50 sampled + 80 routed: the next request goes to 1.
+	if d, _ := r.Submit(12, Request{ID: 2, Tokens: toks(0, 80)}); d[0].Worker != 1 {
+		t.Fatalf("chose %d, want 1 after accounting for routed work", d[0].Worker)
+	}
+	// A sample older than the last one is ignored; a newer one resets.
+	r.Handle(13, "agent-1", &sm.LoadSample{Worker: 1, At: 5, QueuedTokens: 0})
+	if r.Stats().StaleLoadSamples != 1 || r.loadOf(1) != 180 {
+		t.Fatalf("stale sample: load %d stats %+v", r.loadOf(1), r.Stats())
+	}
+	r.Handle(14, "agent-1", &sm.LoadSample{Worker: 1, At: 14, QueuedTokens: 7})
+	if r.loadOf(1) != 7 {
+		t.Fatalf("load after a fresh sample %d", r.loadOf(1))
+	}
+}
+
+func TestConfigValidation(t *testing.T) {
+	for name, cfg := range map[string]Config{
+		"no workers": {Namespace: ns, Source: SourceNone, Policy: LeastLoaded{}},
+		"no policy":  {Namespace: ns, Source: SourceNone, Workers: workers(1)},
+		"index":      {Namespace: ns, Source: SourceIndex, Workers: workers(1), Policy: LeastLoaded{}},
+		"approx":     {Namespace: ns, Source: SourceApproximate, Workers: workers(1), Policy: LeastLoaded{}},
+		"oracle":     {Namespace: ns, Source: SourceOracle, Workers: workers(1), Policy: LeastLoaded{}},
+		"unknown":    {Namespace: ns, Source: "psychic", Workers: workers(1), Policy: LeastLoaded{}},
+	} {
+		if cfg.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
