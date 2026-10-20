@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import statistics
 import subprocess
@@ -29,7 +30,7 @@ import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
 
-def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str):
+def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_failed: bool = False):
     runs, excluded = [], []
     for d in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name != "figures"):
         if not (d / "summary.json").exists():
@@ -42,13 +43,14 @@ def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str):
         manifest = json.loads((d / "manifest.json").read_text())
         invariants = json.loads((d / "invariants.json").read_text())
         failed = [i["name"] for i in invariants if not i["passed"]]
-        if failed:
+        if failed and not keep_failed:
             excluded.append({"run_id": d.name, "reason": "failed invariants: " + ", ".join(failed)})
             continue
         if manifest["git_dirty"] and not include_dirty:
             excluded.append({"run_id": d.name, "reason": "built from a modified source tree"})
             continue
-        runs.append({"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text())})
+        runs.append({"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text()),
+                     "failed": failed})
     return runs, excluded
 
 
@@ -232,6 +234,163 @@ def plot_index_scaling(experiment: str, runs, excluded, out_dir: Path) -> Path:
     return png
 
 
+def fault_of(run):
+    """The run's injected fault (the first), or None."""
+    faults = run["summary"]["extra"]["labels"].get("faults") or []
+    return faults[0] if faults else None
+
+
+def save(fig, experiment, name, runs, excluded, notes, out_dir: Path) -> Path:
+    fig.tight_layout()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png = out_dir / f"{experiment}_{name}.png"
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    sidecar = {"figure": png.name, "script": "analysis/plot.py", "experiment": experiment,
+               "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes}
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    return png
+
+
+def common_notes(runs):
+    notes = [f"{len(runs)} runs", f"seeds {', '.join(map(str, sorted({r['manifest']['seed'] for r in runs})))}"]
+    if {r["manifest"]["mode"] for r in runs} == {"des"}:
+        notes.append("simulation: virtual time")
+    if any(r["manifest"]["cost_model_provenance"] == "synthetic" for r in runs):
+        notes.append("synthetic cost model")
+    if any(r["manifest"]["git_dirty"] for r in runs):
+        notes.append("INCLUDES DIRTY RUNS - NOT CITABLE")
+    return notes
+
+
+def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Reuse and false matches against injected lag; reuse against loss with and without anti-entropy."""
+    lag = [r for r in runs if (fault_of(r) or {}).get("kind") == "link_delay"]
+    loss = [r for r in runs if (fault_of(r) or {}).get("kind") == "link_loss"]
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.4))
+
+    def xpos(v, zero):
+        return v if v > 0 else zero
+
+    if lag:
+        delays = sorted({fault_of(r)["delay_ms"] for r in lag})
+        zero = min([d for d in delays if d > 0] or [1]) / 10
+        for ax, key, label in [(axes[0], "reuse_ratio", "reuse ratio"),
+                               (axes[1], "false_positive_reuse", "false-positive reuse"),
+                               (axes[1], "index_false_negative", "index false negatives")]:
+            pts = {d: [r["summary"][key] for r in lag if fault_of(r)["delay_ms"] == d and r["summary"][key] is not None] for d in delays}
+            xs = [xpos(d, zero) for d in delays if pts[d]]
+            ax.plot(xs, [statistics.median(pts[d]) for d in delays if pts[d]], marker="o", label=label)
+            for d in delays:
+                ax.scatter([xpos(d, zero)] * len(pts[d]), pts[d], s=10, alpha=0.5, zorder=3)
+        for ax in axes[:2]:
+            ax.set_xscale("log")
+            ax.set_xlabel(f"injected ingest lag (ms, log; 0 drawn at {zero:g})")
+            ax.grid(alpha=0.3)
+            ax.legend(fontsize=8)
+        axes[0].set_ylabel("reuse ratio")
+        axes[1].set_ylabel("fraction")
+    if loss:
+        ax = axes[2]
+        probs = sorted({fault_of(r)["probability"] for r in loss})
+        zero = min([p for p in probs if p > 0] or [1e-3]) / 10
+        for ae in sorted({r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] for r in loss}):
+            sub = [r for r in loss if r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] == ae]
+            label = "anti-entropy off" if ae == 0 else f"anti-entropy every {ae:g} s"
+            med = []
+            for p in probs:
+                rs = [r for r in sub if fault_of(r)["probability"] == p and r["summary"]["reuse_ratio"] is not None]
+                for r in rs:
+                    ax.scatter([xpos(p, zero)], [r["summary"]["reuse_ratio"]], s=22, zorder=3,
+                               facecolors="none" if r["failed"] else None,
+                               edgecolors="tab:red" if r["failed"] else None)
+                if rs:
+                    med.append((xpos(p, zero), statistics.median(r["summary"]["reuse_ratio"] for r in rs)))
+            ax.plot([m[0] for m in med], [m[1] for m in med], marker="o", label=label)
+        ax.set_xscale("log")
+        ax.set_xlabel(f"fraction of batches lost (log; 0 drawn at {zero:g})")
+        ax.set_ylabel("reuse ratio")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8)
+    notes = common_notes(runs) + ["line: median", "hollow red: the index never converged (run's invariants failed)"]
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=9)
+    return save(fig, experiment, "lag_and_loss", runs, excluded, notes, out_dir)
+
+
+def per_second(run, block_size):
+    """Per-second reuse ratio, failed-segment fraction and lookup p99 from a run's request records."""
+    buckets = {}
+    with gzip.open(run["dir"] / "requests.jsonl.gz", "rt") as f:
+        for line in f:
+            r = json.loads(line)
+            b = buckets.setdefault(r["decide_ns"] // 10**9, {"true": 0, "input": 0, "q": 0, "failed": 0, "lookup": []})
+            b["true"] += r["true_blocks"] * block_size
+            b["input"] += r["input_tokens"]
+            b["q"] += r["segments_queried"]
+            b["failed"] += r["segments_failed"]
+            b["lookup"].append(r["lookup_ns"])
+    out = {}
+    for s, b in buckets.items():
+        lk = sorted(b["lookup"])
+        out[s] = (b["true"] / b["input"] if b["input"] else None, b["failed"] / b["q"] if b["q"] else 0.0,
+                  lk[max(0, -(-99 * len(lk) // 100) - 1)] / 1e6)
+    return out
+
+
+def smooth(series, window=5):
+    xs = sorted(series)
+    out = []
+    for i, x in enumerate(xs):
+        vals = [series[y] for y in xs[max(0, i - window + 1):i + 1] if series[y] is not None]
+        out.append((x, statistics.fmean(vals) if vals else None))
+    return out
+
+
+def plot_fault_recovery(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """One column per fault: reuse ratio, failed segments and lookup p99 over time, with fault and heal marked."""
+    bs = runs[0]["summary"]["block_size"]
+    faulty = [r for r in runs if fault_of(r)]
+    reference = [r for r in runs if not fault_of(r)]
+    kinds = []
+    for r in faulty:
+        key = (fault_of(r)["kind"], fault_of(r)["at_s"], fault_of(r)["until_s"])
+        if key not in kinds:
+            kinds.append(key)
+    fig, axes = plt.subplots(3, max(1, len(kinds)), figsize=(3.4 * max(1, len(kinds)), 8.5), squeeze=False)
+
+    def median_series(rs, idx):
+        series = [dict((s, v[idx]) for s, v in per_second(r, bs).items()) for r in rs]
+        seconds = sorted(set().union(*series)) if series else []
+        med = {s: statistics.median([x[s] for x in series if x.get(s) is not None]) if any(x.get(s) is not None for x in series) else None for s in seconds}
+        return smooth(med)
+
+    ref_lines = {}
+    for policy in sorted({r["summary"]["extra"]["policy"] for r in reference}):
+        ref_lines[policy] = median_series([r for r in reference if r["summary"]["extra"]["policy"] == policy], 0)
+    for col, (kind, at, until) in enumerate(kinds):
+        rs = [r for r in faulty if (fault_of(r)["kind"], fault_of(r)["at_s"], fault_of(r)["until_s"]) == (kind, at, until)]
+        for row, (idx, label) in enumerate([(0, "reuse ratio (5 s mean)"), (1, "failed segments (fraction)"), (2, "lookup p99 (ms)")]):
+            ax = axes[row][col]
+            line = median_series(rs, idx)
+            ax.plot([p[0] for p in line], [p[1] for p in line], color="tab:blue", label="with the fault")
+            if row == 0:
+                for policy, ref in ref_lines.items():
+                    ax.plot([p[0] for p in ref], [p[1] for p in ref], linestyle=":", label=f"{policy}, no fault")
+            ax.axvline(at, color="tab:red", linewidth=1)
+            if until:
+                ax.axvline(until, color="tab:green", linewidth=1)
+            ax.set_ylabel(label, fontsize=8)
+            ax.grid(alpha=0.3)
+            if row == 0:
+                ax.set_title(f"{kind} ({len(rs)} runs)", fontsize=9)
+                ax.legend(fontsize=6)
+            if row == 2:
+                ax.set_xlabel("time (s); red: fault, green: heal")
+    notes = common_notes(runs) + ["lines: median over seeds"]
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=9)
+    return save(fig, experiment, "over_time", runs, excluded, notes, out_dir)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("experiment")
@@ -248,14 +407,20 @@ def main() -> int:
     if not Path(args.cairn_sim).is_file():
         print(f"plot: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
-    runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim)
+    # Staleness runs whose index never converged are results, not mistakes:
+    # they are kept and drawn marked.
+    runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim, keep_failed=args.experiment == "staleness")
     for e in excluded:
         print(f"plot: excluded {e['run_id']}: {e['reason']}", file=sys.stderr)
     if not runs:
         print("plot: no usable runs", file=sys.stderr)
         return 1
     segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
-    if all("offered_per_s" in r["summary"] for r in runs):
+    if args.experiment == "staleness":
+        png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif args.experiment == "fault-recovery":
+        png = plot_fault_recovery(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif all("offered_per_s" in r["summary"] for r in runs):
         png = plot_index_scaling(args.experiment, runs, excluded, experiment_dir / "figures")
     elif len(segment_lens) > 1:
         png = plot_segment_length(args.experiment, runs, excluded, experiment_dir / "figures")

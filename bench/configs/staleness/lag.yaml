@@ -1,0 +1,25 @@
+# How stale may the index be? Every agent's batches reach the index
+# replicas this much later than the network alone would deliver them, for
+# the whole run. Simulation: times are virtual and the cost model is
+# synthetic.
+experiment: staleness
+mode: des
+seed: 1
+duration_s: 120
+warmup_s: 20
+fleet: { workers: 256, capacity_blocks: 4000, max_concurrency: 8 }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: { process: poisson, rate_per_s: 30 }
+    system_prompts: { count: 50, zipf_s: 1.0, tokens: 1024 }
+    documents: { count: 500, zipf_s: 0.8, tokens: 2048, probability: 0.3 }
+    conversations: { mean_turns: 3, user_tokens_min: 64, user_tokens_max: 512, output_tokens_min: 64, output_tokens_max: 512, think_time_s: 10 }
+router: { replicas: 2, policy: cairn }
+index: { shards: 8, replicas: 2, segment_len: 16 }
+faults:
+  - { kind: link_delay, at_s: 0, until_s: 120, from: agents, to: replicas, delay_ms: 0 }
+sweep:
+  faults[0].delay_ms: [0, 10, 100, 1000, 5000, 30000]
+  seed: [1, 2, 3]

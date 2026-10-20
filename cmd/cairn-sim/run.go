@@ -205,10 +205,16 @@ func fmtRatio(f *float64) string {
 
 // labels are the settings that analysis groups and plots runs by.
 func labels(cfg *config.Config) map[string]any {
+	faults := make([]map[string]any, 0, len(cfg.Faults))
+	for _, f := range cfg.Faults {
+		faults = append(faults, map[string]any{"kind": f.Kind, "at_s": f.AtS, "until_s": f.UntilS,
+			"probability": f.Probability, "delay_ms": f.DelayMs})
+	}
 	return map[string]any{
 		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
 		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
 		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
+		"anti_entropy_interval_s": cfg.Index.AntiEntropyIntervalS, "faults": faults,
 	}
 }
 
