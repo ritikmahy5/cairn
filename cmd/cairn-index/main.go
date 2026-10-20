@@ -88,7 +88,7 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	first, _, err := live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
+	first, following, err := live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
 		// Moving shards between replicas is not implemented: keep serving
 		// the old epoch, whose requests remain answerable; routers and
 		// agents on the new epoch get epoch errors and stop using us.
@@ -98,6 +98,7 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	if err != nil {
 		return err
 	}
+	mapFailed := live.StopOnError(following, cancel)
 	var shard *uint32
 	for _, s := range first.Map.Shards() {
 		for _, r := range s.Replicas {
@@ -150,5 +151,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	hs.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	log.Info("serving", "shard", *shard, "map_epoch", first.Map.Epoch(), "listen", lis.Addr().String(), "addr", ann.Addr,
 		"metrics", ann.MetricsAddr)
-	return live.ServeAnnounced(ctx, gs, lis, m, ann, announceTTL)
+	err = live.ServeAnnounced(ctx, gs, lis, m, ann, announceTTL)
+	if merr := mapFailed(); merr != nil {
+		return fmt.Errorf("following the shard map: %w", merr)
+	}
+	return err
 }

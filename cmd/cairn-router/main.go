@@ -111,6 +111,7 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	defer pool.Close()
 	var first membership.ShardMap
 	var clients live.IndexClients
+	mapFailed := func() error { return nil }
 	if cfg.Router.Policy == "shared_store" {
 		// The shared-store baseline looks up every segment in one Redis.
 		if redisAddr == "" {
@@ -120,7 +121,8 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 		defer func() { _ = store.Close() }()
 		first, clients = membership.ShardMap{Map: live.StoreMap()}, store.Clients()
 	} else {
-		first, _, err = live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
+		var following <-chan error
+		first, following, err = live.FollowShardMap(ctx, m, mapWait, func(s membership.ShardMap) {
 			log.Warn("a newer shard map was published; this router keeps using the epoch it started with",
 				"new_epoch", s.Map.Epoch())
 		})
@@ -128,6 +130,7 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 			return err
 		}
 		clients = live.IndexClientsAt(pool, first.Addrs)
+		mapFailed = live.StopOnError(following, cancel)
 	}
 	rc := setup.Router(cfg, setup.Workers(cfg), source, policy, first.Map)
 	if err := rc.Validate(); err != nil {
@@ -179,6 +182,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	cancel()
 	if rerr := <-routed; rerr != nil && err == nil {
 		err = rerr
+	}
+	if merr := mapFailed(); merr != nil {
+		err = fmt.Errorf("following the shard map: %w", merr)
 	}
 	return err
 }
