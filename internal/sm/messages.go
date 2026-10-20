@@ -1,6 +1,9 @@
 package sm
 
-import "github.com/ritikmahy5/cairn/internal/keys"
+import (
+	"github.com/ritikmahy5/cairn/internal/digest"
+	"github.com/ritikmahy5/cairn/internal/keys"
+)
 
 // WorkerID identifies a serving worker (one engine instance).
 type WorkerID uint32
@@ -110,7 +113,45 @@ type MembershipUpdate struct {
 	Alive       bool
 }
 
+// DigestOffer is an agent's summary of the worker's resident keys owned
+// by one shard, sent to each replica of the shard. A replica compares it
+// with its own entries for the worker and asks for a snapshot of the
+// buckets that differ. A new incarnation's first offer also tells
+// replicas that the old incarnation's entries are dead.
+type DigestOffer struct {
+	Stream StreamID
+	// OpVersion is the agent's op version when the digest was taken.
+	OpVersion uint64
+	// HighSeq is the highest sequence number sent on Stream by then; every
+	// mutation up to it is reflected in the digest.
+	HighSeq uint64
+	Buckets *digest.Digest
+}
+
+// SnapshotRequest asks an agent for its resident keys in some buckets.
+// HighSeq echoes the offer that showed the mismatch.
+type SnapshotRequest struct {
+	Stream  StreamID
+	HighSeq uint64
+	Buckets []uint32
+}
+
+// Snapshot answers a SnapshotRequest: every resident key of the worker in
+// the requested buckets owned by the stream's shard, as PUTs at the
+// agent's op version when it was taken. Keys the replica holds in those
+// buckets and the snapshot lacks are deleted at that version too.
+type Snapshot struct {
+	Stream    StreamID
+	OpVersion uint64
+	HighSeq   uint64 // the request's
+	Buckets   []uint32
+	Mutations []Mutation
+}
+
 func (*MutationBatch) isMessage()    {}
+func (*DigestOffer) isMessage()      {}
+func (*SnapshotRequest) isMessage()  {}
+func (*Snapshot) isMessage()         {}
 func (*Ack) isMessage()              {}
 func (*LookupRequest) isMessage()    {}
 func (*LookupResponse) isMessage()   {}

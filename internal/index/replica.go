@@ -15,17 +15,25 @@
 //
 // Because each entry has a single writer and the merge is order-independent,
 // replicas converge on the same state whatever order batches arrive in. The
-// replica answers LongestPrefix lookups from this state. It is a sans-I/O
-// state machine: it never reads a clock, starts goroutines or does I/O.
+// replica answers LongestPrefix lookups from this state.
+//
+// What replay cannot repair (a gap older than the agent's replay buffer, a
+// replica that restarted empty) anti-entropy does: the replica keeps, per
+// worker, bucket digests of the worker's live entries, compares them with
+// the digests its agent offers, and asks for a snapshot of the buckets
+// that differ. It is a sans-I/O state machine: it never reads a clock,
+// starts goroutines or does I/O.
 package index
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/ritikmahy5/cairn/internal/digest"
 	"github.com/ritikmahy5/cairn/internal/keys"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -92,6 +100,24 @@ type Stats struct {
 	ReplayRequests, StaleEpochBatches, WrongShardOrEpoch  uint64
 	InvalidMutations, Tombstones, TombstonesCollected     uint64
 	Lookups, OutOfOrder                                   uint64
+	// Anti-entropy: offers received, offers that matched, snapshots
+	// requested and applied, and the mismatched buckets they covered.
+	DigestOffers, DigestMatches, SnapshotRequests, Snapshots, SnapshotBuckets uint64
+}
+
+// Plus returns the field-by-field sum of s and o.
+func (s Stats) Plus(o Stats) Stats {
+	return Stats{
+		Batches: s.Batches + o.Batches, Duplicates: s.Duplicates + o.Duplicates, Applied: s.Applied + o.Applied,
+		EarlyHeld: s.EarlyHeld + o.EarlyHeld, EarlyDropped: s.EarlyDropped + o.EarlyDropped,
+		ReplayRequests: s.ReplayRequests + o.ReplayRequests, StaleEpochBatches: s.StaleEpochBatches + o.StaleEpochBatches,
+		WrongShardOrEpoch: s.WrongShardOrEpoch + o.WrongShardOrEpoch, InvalidMutations: s.InvalidMutations + o.InvalidMutations,
+		Tombstones: s.Tombstones + o.Tombstones, TombstonesCollected: s.TombstonesCollected + o.TombstonesCollected,
+		Lookups: s.Lookups + o.Lookups, OutOfOrder: s.OutOfOrder + o.OutOfOrder,
+		DigestOffers: s.DigestOffers + o.DigestOffers, DigestMatches: s.DigestMatches + o.DigestMatches,
+		SnapshotRequests: s.SnapshotRequests + o.SnapshotRequests, Snapshots: s.Snapshots + o.Snapshots,
+		SnapshotBuckets: s.SnapshotBuckets + o.SnapshotBuckets,
+	}
 }
 
 // Replica is an index replica for one shard.
@@ -99,6 +125,7 @@ type Replica struct {
 	cfg         Config
 	entries     map[keys.BlockKey][]entry
 	workerEpoch map[sm.WorkerID]uint32
+	digests     map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
 	streams     map[sm.StreamID]*stream
 	tombstones  []tombstone // in order of expiry
 	stats       Stats
@@ -114,6 +141,7 @@ func NewReplica(cfg Config) *Replica {
 		cfg:         cfg,
 		entries:     map[keys.BlockKey][]entry{},
 		workerEpoch: map[sm.WorkerID]uint32{},
+		digests:     map[sm.WorkerID]*digest.Digest{},
 		streams:     map[sm.StreamID]*stream{},
 	}
 }
@@ -126,6 +154,10 @@ func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelop
 	switch m := m.(type) {
 	case *sm.MutationBatch:
 		return r.ingest(now, from, m)
+	case *sm.DigestOffer:
+		return r.offered(now, from, m)
+	case *sm.Snapshot:
+		return r.snapshot(now, from, m)
 	case *sm.LookupRequest:
 		r.stats.Lookups++
 		resp := &sm.LookupResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch}
@@ -145,25 +177,10 @@ func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelop
 func (r *Replica) ingest(now sm.Time, from sm.NodeID, b *sm.MutationBatch) []sm.Envelope {
 	r.stats.Batches++
 	id := b.Stream
-	if id.Shard != r.cfg.Shard || id.MapEpoch != r.cfg.MapEpoch {
-		r.stats.WrongShardOrEpoch++
-		return nil
-	}
-	if id.WorkerEpoch < r.workerEpoch[id.Worker] {
-		r.stats.StaleEpochBatches++ // from an incarnation that has been replaced
-		return nil
-	}
-	if id.WorkerEpoch > r.workerEpoch[id.Worker] {
-		// The worker restarted or cleared its cache: entries of older epochs
-		// are now dead. They are ignored by lookups and removed lazily.
-		r.workerEpoch[id.Worker] = id.WorkerEpoch
-	}
-	st := r.streams[id]
+	st := r.streamFor(from, id)
 	if st == nil {
-		st = &stream{early: map[uint64]*sm.MutationBatch{}}
-		r.streams[id] = st
+		return nil
 	}
-	st.agent = from
 
 	end := b.FirstSeq + uint64(len(b.Mutations)) - 1
 	switch {
@@ -232,6 +249,35 @@ func (r *Replica) ack(now sm.Time, id sm.StreamID, st *stream) *sm.Ack {
 	return a
 }
 
+// streamFor returns the state of stream id after checking that it belongs
+// to this replica and to a current incarnation, adopting a newer
+// incarnation of the worker on the way. It returns nil for a message that
+// must be ignored.
+func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
+	if id.Shard != r.cfg.Shard || id.MapEpoch != r.cfg.MapEpoch {
+		r.stats.WrongShardOrEpoch++
+		return nil
+	}
+	if id.WorkerEpoch < r.workerEpoch[id.Worker] {
+		r.stats.StaleEpochBatches++ // from an incarnation that has been replaced
+		return nil
+	}
+	if id.WorkerEpoch > r.workerEpoch[id.Worker] || r.digests[id.Worker] == nil {
+		// The worker restarted or cleared its cache: entries of older epochs
+		// are now dead. They are ignored by lookups and removed lazily, and
+		// the worker's digest starts again from nothing.
+		r.workerEpoch[id.Worker] = id.WorkerEpoch
+		r.digests[id.Worker] = &digest.Digest{}
+	}
+	st := r.streams[id]
+	if st == nil {
+		st = &stream{early: map[uint64]*sm.MutationBatch{}}
+		r.streams[id] = st
+	}
+	st.agent = from
+	return st
+}
+
 // apply is the last-writer-wins rule for one mutation.
 func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mutation) {
 	if m.Op != sm.OpPut && m.Op != sm.OpDel {
@@ -240,6 +286,12 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 	}
 	live := m.Op == sm.OpPut
 	es := r.dropDead(m.Key, r.entries[m.Key])
+	d := r.digests[worker]
+	if d == nil {
+		d = &digest.Digest{}
+		r.digests[worker] = d
+	}
+	counts := epoch == r.workerEpoch[worker] // only the current incarnation is in the digest
 	for i := range es {
 		if es[i].worker != worker {
 			continue
@@ -247,8 +299,14 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		if !es[i].olderThan(epoch, m.OpVersion) {
 			return
 		}
+		if r.current(&es[i]) {
+			d.Remove(m.Key, es[i].tier)
+		}
 		es[i] = entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live}
 		r.stats.Applied++
+		if live && counts {
+			d.Add(m.Key, m.Tier)
+		}
 		if !live {
 			r.addTombstone(now, m.Key, &es[i])
 		}
@@ -257,10 +315,96 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 	es = append(es, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
 	r.entries[m.Key] = es
 	r.stats.Applied++
+	if live && counts {
+		d.Add(m.Key, m.Tier)
+	}
 	if !live {
 		r.addTombstone(now, m.Key, &es[len(es)-1])
 	}
 }
+
+// offered compares an agent's digest with the worker's entries here. If
+// they agree, every mutation up to the offer's high sequence number is
+// reflected here, so a gap below it (one the agent can no longer replay)
+// is closed by moving the watermark past it. If they differ, the replica
+// asks for a snapshot of the buckets that differ.
+func (r *Replica) offered(now sm.Time, from sm.NodeID, o *sm.DigestOffer) []sm.Envelope {
+	r.stats.DigestOffers++
+	st := r.streamFor(from, o.Stream)
+	if st == nil {
+		return nil
+	}
+	mismatched := r.digests[o.Stream.Worker].Mismatched(o.Buckets)
+	if len(mismatched) > 0 {
+		r.stats.SnapshotRequests++
+		return []sm.Envelope{{To: from, Msg: &sm.SnapshotRequest{Stream: o.Stream, HighSeq: o.HighSeq, Buckets: mismatched}}}
+	}
+	r.stats.DigestMatches++
+	r.catchUp(now, st, o.HighSeq)
+	return []sm.Envelope{{To: from, Msg: r.ack(now, o.Stream, st)}}
+}
+
+// snapshot applies an agent's snapshot of some buckets: every key in it is
+// written as a PUT at the snapshot's version, and every live key of the
+// worker here in those buckets that the snapshot lacks is deleted at that
+// version. Mutations newer than the snapshot win over it as usual, and
+// older ones, which it already reflects, lose to it.
+func (r *Replica) snapshot(now sm.Time, from sm.NodeID, s *sm.Snapshot) []sm.Envelope {
+	st := r.streamFor(from, s.Stream)
+	if st == nil {
+		return nil
+	}
+	r.stats.Snapshots++
+	r.stats.SnapshotBuckets += uint64(len(s.Buckets))
+	w, epoch := s.Stream.Worker, s.Stream.WorkerEpoch
+	inSnapshot := make(map[keys.BlockKey]bool, len(s.Mutations))
+	for i := range s.Mutations {
+		m := s.Mutations[i]
+		m.OpVersion, m.Op = s.OpVersion, sm.OpPut
+		inSnapshot[m.Key] = true
+		r.apply(now, w, epoch, &m)
+	}
+	covered := make(map[int]bool, len(s.Buckets))
+	for _, b := range s.Buckets {
+		covered[int(b)] = true
+	}
+	var stale []sm.Mutation
+	for k, es := range r.entries {
+		if inSnapshot[k] || !covered[digest.Bucket(k)] {
+			continue
+		}
+		for i := range es {
+			if es[i].worker == w && r.current(&es[i]) {
+				stale = append(stale, sm.Mutation{Key: k, OpVersion: s.OpVersion, Op: sm.OpDel, Tier: es[i].tier})
+			}
+		}
+	}
+	// Map order must not decide anything: apply the deletes in key order.
+	slices.SortFunc(stale, func(a, b sm.Mutation) int { return bytes.Compare(a.Key[:], b.Key[:]) })
+	for i := range stale {
+		r.apply(now, w, epoch, &stale[i])
+	}
+	r.catchUp(now, st, s.HighSeq)
+	return []sm.Envelope{{To: from, Msg: r.ack(now, s.Stream, st)}}
+}
+
+// catchUp moves a stream's watermark to high, whose mutations the replica
+// is known to reflect, and applies any held batches it now reaches.
+func (r *Replica) catchUp(now sm.Time, st *stream, high uint64) {
+	if high > st.watermark {
+		st.watermark = high
+		for first, b := range st.early {
+			if first+uint64(len(b.Mutations))-1 <= high {
+				delete(st.early, first)
+			}
+		}
+	}
+	r.drainEarly(now, st)
+}
+
+// Digest returns the digest of worker w's live entries in its current
+// incarnation, or nil if the replica has heard nothing from w.
+func (r *Replica) Digest(w sm.WorkerID) *digest.Digest { return r.digests[w] }
 
 // dropDead removes entries of replaced worker incarnations from es, which
 // is k's entry slice, and returns what is left.

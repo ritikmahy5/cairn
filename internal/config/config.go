@@ -193,7 +193,9 @@ type Index struct {
 	Batch         Batch `yaml:"batch"`
 	// ReplayBufferBatches is how many batches per stream an agent keeps for
 	// replay.
-	ReplayBufferBatches  int     `yaml:"replay_buffer_batches"`
+	ReplayBufferBatches int `yaml:"replay_buffer_batches"`
+	// AntiEntropyIntervalS is how often agents offer digests to every
+	// replica; 0 turns anti-entropy off, leaving replay as the only repair.
 	AntiEntropyIntervalS float64 `yaml:"anti_entropy_interval_s"`
 	// RetransmitMs is how long an agent waits for an acknowledgement before
 	// resending a batch.

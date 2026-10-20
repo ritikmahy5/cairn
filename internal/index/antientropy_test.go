@@ -1,0 +1,131 @@
+package index
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/ritikmahy5/cairn/internal/digest"
+	"github.com/ritikmahy5/cairn/internal/keys"
+	"github.com/ritikmahy5/cairn/internal/sm"
+)
+
+// keyIn returns key i placed in digest bucket b.
+func keyIn(i, b byte) keys.BlockKey {
+	k := keys.BlockKey{i}
+	k[keys.KeySize-1] = b
+	return k
+}
+
+func digestOf(ks ...keys.BlockKey) *digest.Digest {
+	var d digest.Digest
+	for _, k := range ks {
+		d.Add(k, 0)
+	}
+	return &d
+}
+
+func liveKeys(r *Replica, w sm.WorkerID) []keys.BlockKey {
+	var out []keys.BlockKey
+	for k, es := range r.entries {
+		for i := range es {
+			if es[i].worker == w && r.current(&es[i]) {
+				out = append(out, k)
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b keys.BlockKey) int { return slices.Compare(a[:], b[:]) })
+	return out
+}
+
+func TestMatchingOfferClosesAGapReplayCannotFill(t *testing.T) {
+	r := NewReplica(testConfig())
+	id := streamOf(1, 1)
+	a, b := keyIn(1, 3), keyIn(2, 9)
+	// Batch 1 arrives; batch 2 (seqs 2-3) is lost for good; batch 3 is held.
+	r.Handle(0, "agent", batch(id, 1, put(a, 1)))
+	r.Handle(1, "agent", batch(id, 4, put(b, 4)))
+	if st := r.streams[id]; st.watermark != 1 || len(st.early) != 1 {
+		t.Fatalf("watermark %d, %d held", st.watermark, len(st.early))
+	}
+	// The lost batch put and deleted a key, so the agent's resident set at
+	// seq 3 is just {a}, which the replica also holds: the digests agree.
+	out := r.Handle(2, "agent", &sm.DigestOffer{Stream: id, OpVersion: 3, HighSeq: 3, Buckets: digestOf(a)})
+	if ack := ackOf(t, out); ack.Watermark != 4 || ack.NeedsReplay {
+		t.Fatalf("after a matching offer: %+v, want watermark 4 (gap closed, held batch applied)", ack)
+	}
+	if got := liveKeys(r, 1); !slices.Equal(got, []keys.BlockKey{a, b}) {
+		t.Fatalf("live keys %v", got)
+	}
+	if err := r.CheckDigests(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshotRepairsMismatchedBucketsOnly(t *testing.T) {
+	r := NewReplica(testConfig())
+	id := streamOf(1, 1)
+	keep, stale, missing, other := keyIn(1, 5), keyIn(2, 5), keyIn(3, 7), keyIn(4, 8)
+	r.Handle(0, "agent", batch(id, 1, put(keep, 1), put(stale, 2), put(other, 3)))
+	// The agent holds keep, missing and other; stale is gone there.
+	offer := &sm.DigestOffer{Stream: id, OpVersion: 9, HighSeq: 3, Buckets: digestOf(keep, missing, other)}
+	out := r.Handle(1, "agent", offer)
+	req, ok := out[0].Msg.(*sm.SnapshotRequest)
+	if !ok || !slices.Equal(req.Buckets, []uint32{5, 7}) || req.HighSeq != 3 {
+		t.Fatalf("offer answered with %+v, want a snapshot request for buckets 5 and 7", out[0].Msg)
+	}
+	snap := &sm.Snapshot{Stream: id, OpVersion: 9, HighSeq: 3, Buckets: req.Buckets,
+		Mutations: []sm.Mutation{put(keep, 0), put(missing, 0)}}
+	ack := ackOf(t, r.Handle(2, "agent", snap))
+	if ack.Watermark != 3 {
+		t.Fatalf("ack %+v", ack)
+	}
+	if got := liveKeys(r, 1); !slices.Equal(got, []keys.BlockKey{keep, missing, other}) {
+		t.Fatalf("live keys after the snapshot %v", got)
+	}
+	if *r.Digest(1) != *offer.Buckets {
+		t.Fatal("digests still differ after the snapshot")
+	}
+	if err := r.CheckDigests(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A snapshot is taken at one op version; mutations the agent made after it
+// must win whichever arrives first.
+func TestNewerMutationsWinOverASnapshot(t *testing.T) {
+	r := NewReplica(testConfig())
+	id := streamOf(1, 1)
+	k, gone := keyIn(1, 4), keyIn(2, 4)
+	// The delete of k (version 12) and the put of gone (version 11) were
+	// made after the snapshot at version 10, and arrive before it.
+	r.Handle(0, "agent", batch(id, 1, put(k, 1)))
+	r.Handle(1, "agent", batch(id, 2, put(gone, 11), del(k, 12)))
+	snap := &sm.Snapshot{Stream: id, OpVersion: 10, HighSeq: 1, Buckets: []uint32{4},
+		Mutations: []sm.Mutation{put(k, 0)}} // at version 10, k was resident and gone was not
+	r.Handle(2, "agent", snap)
+	if got := liveKeys(r, 1); !slices.Equal(got, []keys.BlockKey{gone}) {
+		t.Fatalf("live keys %v, want only the newer put to survive", got)
+	}
+	if err := r.CheckDigests(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOffersFromOldIncarnationsAreIgnoredAndNewOnesStartClean(t *testing.T) {
+	r := NewReplica(testConfig())
+	r.Handle(0, "agent", batch(streamOf(1, 2), 1, put(keyIn(1, 1), 1)))
+	if out := r.Handle(1, "agent", &sm.DigestOffer{Stream: streamOf(1, 1), Buckets: &digest.Digest{}}); out != nil {
+		t.Fatalf("offer of a replaced incarnation answered: %+v", out)
+	}
+	// A new incarnation's empty offer kills the old entries and matches.
+	out := r.Handle(2, "agent", &sm.DigestOffer{Stream: streamOf(1, 3), Buckets: &digest.Digest{}})
+	if ack := ackOf(t, out); ack.Stream != streamOf(1, 3) {
+		t.Fatalf("ack %+v", ack)
+	}
+	if got := liveKeys(r, 1); len(got) != 0 {
+		t.Fatalf("old incarnation's keys still live: %v", got)
+	}
+	if r.LongestPrefix([]keys.BlockKey{keyIn(1, 1)}) != nil {
+		t.Fatal("lookup still sees the old incarnation")
+	}
+}

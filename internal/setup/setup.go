@@ -55,8 +55,8 @@ func Agent(c *config.Config, w sm.WorkerID, epoch uint32, m *shardmap.Map, route
 		Worker: w, WorkerEpoch: epoch, Namespace: Namespace(c), SegmentLen: c.Index.SegmentLen,
 		Map: m, Routers: routers, MaxBatch: c.Index.Batch.MaxMutations,
 		BatchDelay: Ms(c.Index.Batch.MaxDelayMs), ReplayBuffer: c.Index.ReplayBufferBatches,
-		RetransmitAfter: Ms(c.Index.RetransmitMs),
-		Registry:        registry, RenewEvery: Ms(c.Membership.RenewMs),
+		RetransmitAfter: Ms(c.Index.RetransmitMs), AntiEntropyEvery: S(c.Index.AntiEntropyIntervalS),
+		Registry: registry, RenewEvery: Ms(c.Membership.RenewMs),
 	}
 }
 

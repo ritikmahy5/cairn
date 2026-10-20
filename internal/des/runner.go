@@ -49,6 +49,10 @@ type RunOutput struct {
 	Retries int
 	// Hedges counts second lookups the routers sent to slow segments.
 	Hedges uint64
+	// AgentStats and ReplicaStats are the counters of every agent and of
+	// every replica (routers' full replicas included), summed.
+	AgentStats   agent.Stats
+	ReplicaStats index.Stats
 }
 
 // Imbalance returns, for each of applied mutations, entries and lookups,
@@ -195,6 +199,16 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	r.out.Shards = r.shardStats()
 	for _, rt := range r.routers {
 		r.out.Hedges += rt.Stats().Hedges
+	}
+	for _, a := range r.agents {
+		r.out.AgentStats = r.out.AgentStats.Plus(a.Stats())
+	}
+	if r.feed {
+		for _, view := range r.replicaViews() {
+			for _, rep := range view {
+				r.out.ReplicaStats = r.out.ReplicaStats.Plus(rep.Stats())
+			}
+		}
 	}
 	if m, ok := r.src.(*sim.Mooncake); ok {
 		st := m.Stats()
@@ -359,7 +373,11 @@ func (r *runner) send(from sm.NodeID, envs []sm.Envelope) {
 			return
 		}
 		msg := e.Msg
-		r.net.Send(from, e.To, false, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
+		// Lease renewals and membership updates are the control plane: in a
+		// deployment they are etcd leases and watches over TCP, which a lost
+		// packet delays but does not drop. They get latency, not loss.
+		control := from == registryNode || e.To == registryNode
+		r.net.Send(from, e.To, control, "msg "+string(from)+">"+string(e.To), func(now sm.Time) {
 			if to.dead {
 				return // delivered to a crashed machine
 			}
@@ -743,6 +761,18 @@ func (r *runner) audit() []results.Invariant {
 	}
 	add("convergence", conv)
 	add("stream-order", order)
+
+	// Digest upkeep: every replica's incremental digests equal digests
+	// recomputed from its entries, or anti-entropy would compare garbage.
+	var digests error
+	for _, view := range views {
+		for _, rep := range view {
+			if err := rep.CheckDigests(); err != nil && digests == nil {
+				digests = err
+			}
+		}
+	}
+	add("digest-upkeep", digests)
 	return inv
 }
 
