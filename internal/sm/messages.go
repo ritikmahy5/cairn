@@ -148,13 +148,18 @@ type Snapshot struct {
 	Mutations []Mutation
 }
 
-func (*MutationBatch) isMessage()    {}
-func (*DigestOffer) isMessage()      {}
-func (*SnapshotRequest) isMessage()  {}
-func (*Snapshot) isMessage()         {}
-func (*Ack) isMessage()              {}
-func (*LookupRequest) isMessage()    {}
-func (*LookupResponse) isMessage()   {}
-func (*LoadSample) isMessage()       {}
-func (*LeaseRenew) isMessage()       {}
-func (*MembershipUpdate) isMessage() {}
+// MembershipHeartbeat tells a router that the membership store is
+// reachable, so silence about workers means nothing changed.
+type MembershipHeartbeat struct{}
+
+func (*MutationBatch) isMessage()       {}
+func (*MembershipHeartbeat) isMessage() {}
+func (*DigestOffer) isMessage()         {}
+func (*SnapshotRequest) isMessage()     {}
+func (*Snapshot) isMessage()            {}
+func (*Ack) isMessage()                 {}
+func (*LookupRequest) isMessage()       {}
+func (*LookupResponse) isMessage()      {}
+func (*LoadSample) isMessage()          {}
+func (*LeaseRenew) isMessage()          {}
+func (*MembershipUpdate) isMessage()    {}

@@ -64,6 +64,11 @@ type Config struct {
 	Parallelism int
 	Timeout     time.Duration
 	Map         *shardmap.Map
+	// MaxFreeze, if positive, is how long the router trusts its view of
+	// worker liveness after the last membership heartbeat. Past it the
+	// membership store has been unreachable too long, and the router routes
+	// by load alone, as if it had no cache knowledge.
+	MaxFreeze time.Duration
 	// HedgeQuantile, if positive, sends a second copy of a segment lookup
 	// to another replica of the shard once the first has been waiting
 	// longer than this quantile of the replica's recent latencies.
@@ -141,6 +146,9 @@ type Stats struct {
 	WrongEpochResponses                                    uint64
 	Hedges, DuplicateResponses, StaleMembership            uint64
 	StaleIncarnationMatches                                uint64
+	// FrozenDecisions were made by load alone because membership heartbeats
+	// had stopped for longer than MaxFreeze.
+	FrozenDecisions uint64
 }
 
 type load struct {
@@ -241,7 +249,14 @@ type Router struct {
 	lookupID uint64
 	live     map[sm.WorkerID]*liveness
 	latency  map[sm.NodeID]*latencyWindow
-	stats    Stats
+	// outstanding are lookups sent and not yet answered, kept until their
+	// deadline whether or not their segment is still open, for measuring.
+	outstanding map[uint64]sent
+	stats       Stats
+	// lastBeat is the last membership heartbeat; beating is set once one
+	// has arrived (before that, nothing says membership is expected).
+	lastBeat sm.Time
+	beating  bool
 }
 
 // New returns a router. It panics on an invalid config, which callers
@@ -253,7 +268,7 @@ func New(cfg Config) *Router {
 	r := &Router{
 		cfg: cfg, ns: cfg.Namespace.ID(), bs: int(cfg.Namespace.BlockSize),
 		loads: map[sm.WorkerID]*load{}, pending: map[uint64]*pendingRequest{}, lookups: map[uint64]*lookup{},
-		live: map[sm.WorkerID]*liveness{}, latency: map[sm.NodeID]*latencyWindow{},
+		live: map[sm.WorkerID]*liveness{}, latency: map[sm.NodeID]*latencyWindow{}, outstanding: map[uint64]sent{},
 	}
 	// Configured workers count as alive until membership says otherwise.
 	for _, w := range cfg.Workers {
@@ -277,6 +292,9 @@ func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 	full := keys.DeriveChain(r.ns, uint32(r.bs), req.Tokens)
 	chain := full[:min(len(full), keys.ReusableBlocks(len(req.Tokens), r.bs))]
 	a := ask(len(req.Tokens), r.bs, full, req.ID)
+	if r.frozen(now) {
+		return []Decision{r.decide(now, now, req, a, nil, 0, 0)}, nil
+	}
 	if r.cfg.Source != SourceIndex || len(chain) == 0 {
 		var matched map[sm.WorkerID]int
 		switch r.cfg.Source {
@@ -340,12 +358,29 @@ func (r *Router) send(now sm.Time, p *pendingRequest, l *lookup, replica sm.Node
 	r.lookupID++
 	l.replica, l.sentAt = replica, now
 	r.lookups[r.lookupID] = l
+	r.outstanding[r.lookupID] = sent{replica: replica, at: now, expires: l.deadline}
 	p.lookups[l.segment] = append(p.lookups[l.segment], r.lookupID)
 	r.stats.LookupsSent++
 	seg := p.segs[l.segment]
 	return sm.Envelope{To: replica, Msg: &sm.LookupRequest{
 		ID: r.lookupID, Namespace: r.ns, Keys: seg.Keys, FirstDepth: uint32(seg.First), MapEpoch: r.cfg.Map.Epoch(),
 	}}
+}
+
+// sent is one lookup awaiting its answer.
+type sent struct {
+	replica     sm.NodeID
+	at, expires sm.Time
+}
+
+// measure records one round trip to replica.
+func (r *Router) measure(replica sm.NodeID, d time.Duration) {
+	w := r.latency[replica]
+	if w == nil {
+		w = &latencyWindow{}
+		r.latency[replica] = w
+	}
+	w.add(d)
 }
 
 // fastest returns the replica with the lowest recent mean latency, other
@@ -377,6 +412,12 @@ func (r *Router) hedgeDelay(replica sm.NodeID) time.Duration {
 }
 
 // finishSegment records a segment's result and forgets its other lookups.
+// frozen reports whether membership heartbeats have been missing for
+// longer than MaxFreeze.
+func (r *Router) frozen(now sm.Time) bool {
+	return r.cfg.MaxFreeze > 0 && r.beating && now.Sub(r.lastBeat) > r.cfg.MaxFreeze
+}
+
 // current drops matches of a worker incarnation older than the one the
 // router knows from the worker's lease: a replica that has not yet heard
 // of a restart still reports the old incarnation's blocks, which are gone.
@@ -406,6 +447,13 @@ func (r *Router) finishSegment(p *pendingRequest, segment int, res segment) {
 func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, []sm.Envelope) {
 	switch m := m.(type) {
 	case *sm.LookupResponse:
+		// Every answer measures its replica, even one too late to use:
+		// otherwise a replica whose answers always lose to a hedge would
+		// never be measured, and would keep looking fastest.
+		if s, ok := r.outstanding[m.ID]; ok {
+			delete(r.outstanding, m.ID)
+			r.measure(s.replica, now.Sub(s.at))
+		}
 		l, ok := r.lookups[m.ID]
 		if !ok {
 			// Timed out, answered first by the other replica, or the
@@ -414,12 +462,6 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 			return nil, nil
 		}
 		r.stats.LookupResponses++
-		w := r.latency[l.replica]
-		if w == nil {
-			w = &latencyWindow{}
-			r.latency[l.replica] = w
-		}
-		w.add(now.Sub(l.sentAt))
 		p := r.pending[l.request]
 		res := segment{done: true, matches: r.current(m.Matches)}
 		if m.ServedMapEpoch != r.cfg.Map.Epoch() {
@@ -430,6 +472,9 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		}
 		r.finishSegment(p, l.segment, res)
 		return r.advance(now, p)
+	case *sm.MembershipHeartbeat:
+		r.lastBeat, r.beating = now, true
+		return nil, nil
 	case *sm.MembershipUpdate:
 		st := r.live[m.Worker]
 		if st == nil {
@@ -524,7 +569,12 @@ func (r *Router) decide(submitted, now sm.Time, req Request, a Ask, matched map[
 		return Decision{RequestID: req.ID, NoLiveWorker: true, SegmentsQueried: queried, SegmentsFailed: failed,
 			Submitted: submitted, Decided: now}
 	}
-	c := r.cfg.Policy.Choose(a, cands)
+	policy := r.cfg.Policy
+	if r.frozen(now) {
+		policy = LeastLoaded{}
+		r.stats.FrozenDecisions++
+	}
+	c := policy.Choose(a, cands)
 	chosen := cands[c.Index]
 	newTokens := len(req.Tokens) - chosen.Matched*r.bs
 	l := r.loads[c.Worker]
@@ -557,6 +607,14 @@ func (r *Router) loadOf(w sm.WorkerID) (outstanding, queuedTokens int64) {
 func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 	var decisions []Decision
 	var out []sm.Envelope
+	// A lookup never answered by its deadline counts as taking the whole
+	// timeout, so a replica that stops answering stops being chosen first.
+	for _, id := range slices.SortedFunc(maps.Keys(r.outstanding), cmp.Compare[uint64]) {
+		if s := r.outstanding[id]; s.expires <= now {
+			delete(r.outstanding, id)
+			r.measure(s.replica, r.cfg.Timeout)
+		}
+	}
 	ids := slices.SortedFunc(maps.Keys(r.lookups), cmp.Compare[uint64])
 	for _, id := range ids {
 		l, ok := r.lookups[id]
@@ -589,6 +647,11 @@ func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 func (r *Router) NextTick() (sm.Time, bool) {
 	var next sm.Time
 	ok := false
+	for _, s := range r.outstanding {
+		if !ok || s.expires < next {
+			next, ok = s.expires, true
+		}
+	}
 	for _, l := range r.lookups {
 		if !ok || l.deadline < next {
 			next, ok = l.deadline, true

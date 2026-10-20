@@ -91,7 +91,7 @@ func Router(c *config.Config, workers []sm.WorkerID, source route.Source, policy
 		Namespace: Namespace(c), Workers: workers, Source: source, Policy: policy,
 		SegmentLen: c.Index.SegmentLen, Parallelism: c.Router.Lookup.Parallelism,
 		Timeout: Ms(c.Router.Lookup.TimeoutMs), Map: m,
-		HedgeQuantile:  c.Router.Lookup.HedgeAfterQuantile,
+		HedgeQuantile: c.Router.Lookup.HedgeAfterQuantile, MaxFreeze: Ms(c.Membership.MaxFreezeMs),
 		ApproxCapacity: c.Fleet.CapacityBlocks, Replica: Replica(c, 0, 1),
 	}
 }
