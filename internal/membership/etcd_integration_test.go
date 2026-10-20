@@ -5,18 +5,14 @@ package membership
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
-	"net"
-	"net/url"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
-	"go.etcd.io/etcd/server/v3/embed"
 
+	"github.com/ritikmahy5/cairn/internal/etcdtest"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -26,72 +22,15 @@ import (
 const testTTL = 2 * time.Second
 
 type testEtcd struct {
-	t      *testing.T
-	dir    string
-	client string
-	peer   string
-	srv    *embed.Etcd
+	*etcdtest.Server
+	t *testing.T
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
-}
-
-func startEtcd(t *testing.T) *testEtcd {
-	t.Helper()
-	e := &testEtcd{t: t, dir: t.TempDir(), client: "http://" + freeAddr(t), peer: "http://" + freeAddr(t)}
-	e.start()
-	t.Cleanup(e.stop)
-	return e
-}
-
-func (e *testEtcd) start() {
-	e.t.Helper()
-	cfg := embed.NewConfig()
-	cfg.Dir = e.dir
-	cfg.LogLevel = "error"
-	cu, pu := mustURL(e.t, e.client), mustURL(e.t, e.peer)
-	cfg.ListenClientUrls, cfg.AdvertiseClientUrls = []url.URL{cu}, []url.URL{cu}
-	cfg.ListenPeerUrls, cfg.AdvertisePeerUrls = []url.URL{pu}, []url.URL{pu}
-	cfg.InitialCluster = cfg.InitialClusterFromName(cfg.Name)
-	srv, err := embed.StartEtcd(cfg)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	select {
-	case <-srv.Server.ReadyNotify():
-	case <-time.After(30 * time.Second):
-		srv.Close()
-		e.t.Fatal("embedded etcd did not become ready in 30 s")
-	}
-	e.srv = srv
-}
-
-func (e *testEtcd) stop() {
-	if e.srv != nil {
-		e.srv.Close()
-		e.srv = nil
-	}
-}
-
-func mustURL(t *testing.T, s string) url.URL {
-	t.Helper()
-	u, err := url.Parse(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return *u
-}
+func startEtcd(t *testing.T) *testEtcd { return &testEtcd{Server: etcdtest.Start(t), t: t} }
 
 func (e *testEtcd) membership(prefix string) *Etcd {
 	e.t.Helper()
-	return e.membershipAt(prefix, e.client)
+	return e.membershipAt(prefix, e.ClientURL())
 }
 
 // membershipAt connects through endpoint, which may be a proxy.
@@ -237,69 +176,10 @@ func TestIntegrationEtcdWatchStartsWithTheLiveWorkers(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("initial updates %+v, want exactly workers 1, 2 and 10", got)
 	}
-}
-
-// proxy forwards TCP connections to etcd and can cut them all at once, so
-// a test can make etcd unreachable abruptly. (Closing the embedded server
-// is no outage: it drains open streams for seconds while it keeps
-// expiring leases.)
-type proxy struct {
-	t      *testing.T
-	addr   string
-	target string
-	mu     sync.Mutex
-	l      net.Listener
-	conns  []net.Conn
-}
-
-func startProxy(t *testing.T, target string) *proxy {
-	t.Helper()
-	p := &proxy{t: t, addr: freeAddr(t), target: target}
-	p.heal()
-	t.Cleanup(p.cut)
-	return p
-}
-
-func (p *proxy) heal() {
-	p.t.Helper()
-	l, err := net.Listen("tcp", p.addr)
-	if err != nil {
-		p.t.Fatal(err)
+	ws, err := agents.Workers(context.Background())
+	if err != nil || len(ws) != 3 || ws[1] != 101 || ws[2] != 102 || ws[10] != 110 {
+		t.Fatalf("Workers() = %v, %v", ws, err)
 	}
-	p.mu.Lock()
-	p.l = l
-	p.mu.Unlock()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			u, err := net.Dial("tcp", p.target)
-			if err != nil {
-				_ = c.Close()
-				continue
-			}
-			p.mu.Lock()
-			p.conns = append(p.conns, c, u)
-			p.mu.Unlock()
-			go func() { _, _ = io.Copy(u, c); _ = u.Close() }()
-			go func() { _, _ = io.Copy(c, u); _ = c.Close() }()
-		}
-	}()
-}
-
-func (p *proxy) cut() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.l != nil {
-		_ = p.l.Close()
-		p.l = nil
-	}
-	for _, c := range p.conns {
-		_ = c.Close()
-	}
-	p.conns = nil
 }
 
 // While etcd is unreachable no lease can be renewed and leases run out
@@ -308,13 +188,13 @@ func (p *proxy) cut() {
 // and then it reports what etcd says.
 func TestIntegrationEtcdOutageKeepsTheLastView(t *testing.T) {
 	e := startEtcd(t)
-	p := startProxy(t, strings.TrimPrefix(e.client, "http://"))
-	agents, router := e.membershipAt("/cairn", "http://"+p.addr), e.membershipAt("/cairn", "http://"+p.addr)
+	p := etcdtest.StartProxy(t, e.ClientAddr())
+	agents, router := e.membershipAt("/cairn", "http://"+p.Addr()), e.membershipAt("/cairn", "http://"+p.Addr())
 	w := startWatch(t, router)
 	renew(t, agents, 1, 1)
 	w.waitFor(t, 1, 5*time.Second)
 
-	p.cut()
+	p.Cut()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	if err := agents.Renew(ctx, sm.LeaseRenew{Worker: 1, Incarnation: 1}); err == nil {
 		t.Fatal("renewal succeeded with etcd unreachable")
@@ -325,7 +205,7 @@ func TestIntegrationEtcdOutageKeepsTheLastView(t *testing.T) {
 		t.Fatalf("updates while etcd was unreachable %+v, want none after the first", got)
 	}
 	healed := time.Now()
-	p.heal()
+	p.Heal()
 
 	// The agent keeps renewing; its old lease is gone, so it takes a new one.
 	deadline := time.Now().Add(15 * time.Second)

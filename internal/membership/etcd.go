@@ -28,6 +28,7 @@ type Etcd struct {
 	ttl     time.Duration // worker lease time-to-live
 	timeout time.Duration // bound on each etcd call
 	log     *slog.Logger
+	owned   bool // the client was opened by Connect
 
 	mu      sync.Mutex
 	workers map[sm.WorkerID]*workerLease
@@ -77,6 +78,52 @@ func (e *LeaseTTLError) Error() string {
 	return fmt.Sprintf("membership: asked etcd for a %v lease and was granted %v; etcd's minimum lease "+
 		"time-to-live is 1.5 election timeouts, so raise the lease time-to-live or lower etcd's election timeout",
 		e.Requested, e.Granted)
+}
+
+// Connect returns membership kept in the etcd cluster at endpoints. Close
+// releases the connection.
+func Connect(endpoints []string, cfg EtcdConfig, log *slog.Logger) (*Etcd, error) {
+	if len(endpoints) == 0 {
+		return nil, fmt.Errorf("membership: no etcd endpoints")
+	}
+	cli, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: cfg.CallTimeout})
+	if err != nil {
+		return nil, fmt.Errorf("membership: connect to etcd at %v: %w", endpoints, err)
+	}
+	e, err := NewEtcd(cli, cfg, log)
+	if err != nil {
+		_ = cli.Close()
+		return nil, err
+	}
+	e.owned = true
+	return e, nil
+}
+
+// Close closes the etcd connection if Connect opened it.
+func (e *Etcd) Close() error {
+	if e.owned {
+		return e.cli.Close()
+	}
+	return nil
+}
+
+// Workers returns the live workers and their incarnations.
+func (e *Etcd) Workers(ctx context.Context) (map[sm.WorkerID]uint32, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	resp, err := e.cli.Get(ctx, e.prefix+workersDir, clientv3.WithPrefix())
+	if err != nil {
+		return nil, fmt.Errorf("membership: list workers: %w", err)
+	}
+	out := make(map[sm.WorkerID]uint32, len(resp.Kvs))
+	for _, kv := range resp.Kvs {
+		w, rec, err := e.decodeWorkerKV(kv)
+		if err != nil {
+			return nil, err
+		}
+		out[w] = rec.Incarnation
+	}
+	return out, nil
 }
 
 // etcd grants leases in whole seconds.
