@@ -449,6 +449,34 @@ func TestMarshalRoundTrips(t *testing.T) {
 	}
 }
 
+// A resolved config is stored with every run and loaded again to check the
+// run, so it must parse whatever the mode and workload.
+func TestMarshalOmitsSectionsTheRunDoesNotUse(t *testing.T) {
+	base, err := Load(fixtures + "synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := *base
+	live.Mode, live.Network, live.Sweep = ModeLive, Default().Network, nil
+	trace := *base
+	trace.Workload.Kind, trace.Workload.Path, trace.Workload.Synthetic, trace.Sweep = "mooncake", "trace.jsonl", Default().Workload.Synthetic, nil
+	for name, c := range map[string]Config{"live": live, "mooncake": trace} {
+		data, err := c.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := Parse(data)
+		if err != nil {
+			t.Fatalf("%s: resolved config does not parse: %v\n%s", name, err, data)
+		}
+		a, b := *back, c
+		a.Sweep, b.Sweep, a.Faults, b.Faults = nil, nil, nil, nil
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("%s: round trip changed the config:\n%+v\nvs\n%+v", name, a, b)
+		}
+	}
+}
+
 // sweepText renders a sweep without the positions its values were read
 // from.
 func sweepText(s Sweep) []string {

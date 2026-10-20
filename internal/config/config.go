@@ -308,7 +308,41 @@ func Default() Config {
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // Marshal returns the configuration as YAML that Parse accepts and that
-// reproduces it exactly.
+// reproduces it exactly. Sections that do not apply to the run (the
+// simulated network in live mode, the synthetic generator for a trace) are
+// left out: Parse refuses them, and they hold only defaults.
 func (c *Config) Marshal() ([]byte, error) {
-	return yaml.Marshal(c)
+	var doc yaml.Node
+	if err := doc.Encode(c); err != nil {
+		return nil, err
+	}
+	if c.Mode != ModeDES {
+		dropKey(&doc, "network")
+	}
+	if c.Workload.Kind != "synthetic" {
+		if w := mappingValue(&doc, "workload"); w != nil {
+			dropKey(w, "synthetic")
+		}
+	}
+	return yaml.Marshal(&doc)
+}
+
+// mappingValue returns the value under key in mapping node m, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// dropKey removes key and its value from mapping node m.
+func dropKey(m *yaml.Node, key string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = append(m.Content[:i], m.Content[i+2:]...)
+			return
+		}
+	}
 }
