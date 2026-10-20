@@ -147,6 +147,7 @@ func runPoint(cfg *config.Config, suffix, root, notes string, build results.Buil
 		summary.Extra["imbalance"] = des.Imbalance(out.Shards)
 	}
 	summary.Extra["retries"] = out.Retries
+	summary.Extra["hedges"] = out.Hedges
 	summary.Extra["event_log_sha256"] = out.EventLogSHA256
 	summary.Extra["events"] = out.Events
 	summary.Extra["network"] = out.Network
