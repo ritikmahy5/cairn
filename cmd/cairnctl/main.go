@@ -238,6 +238,15 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = m.Close() }()
 	if err := m.PublishShardMap(ctx, smap); err != nil {
+		// Publishing the map already stored is a no-op, so a deployment can
+		// run this on every start.
+		var stale *membership.StaleEpochError
+		if errors.As(err, &stale) && stale.Stored == *epoch {
+			if cur, cerr := currentShardMap(ctx, m, 5*time.Second); cerr == nil && sameShardMap(cur, smap) {
+				_, _ = fmt.Fprintf(stdout, "shard map epoch %d is already published\n", *epoch)
+				return 0
+			}
+		}
 		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
 		return 1
 	}
@@ -262,4 +271,10 @@ func shardMapFor(cfg *config.Config, epoch uint64, addrTemplate string) (members
 		}
 	}
 	return membership.ShardMap{Map: m, Addrs: addrs}, nil
+}
+
+func sameShardMap(a, b membership.ShardMap) bool {
+	x, err1 := membership.EncodeShardMap(a)
+	y, err2 := membership.EncodeShardMap(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
 }
