@@ -76,6 +76,9 @@ func (s *RouterServer) Run(ctx context.Context, m membership.Membership) error {
 			errc <- err
 		}()
 	}
+	if m != nil {
+		go s.heartbeats(ctx, m)
+	}
 	s.loop.Run(ctx)
 	if m != nil {
 		if err := <-errc; err != nil && !errors.Is(err, context.Canceled) {
@@ -206,6 +209,28 @@ func (s *RouterServer) ReportLoad(stream cairnv1.RouterService_ReportLoadServer)
 		}
 		if err := s.loop.Deliver(ctx, s.handle, "load", l); err != nil {
 			return status.FromContextError(err).Err()
+		}
+	}
+}
+
+// heartbeatEvery is how often the router checks that the membership store
+// answers.
+const heartbeatEvery = time.Second
+
+// heartbeats feeds the router a membership heartbeat whenever the store
+// answers a probe, so the router can tell an unchanged fleet from an
+// unreachable store and stop trusting its view after the maximum freeze.
+func (s *RouterServer) heartbeats(ctx context.Context, m membership.Membership) {
+	t := time.NewTicker(heartbeatEvery)
+	defer t.Stop()
+	for {
+		if m.Probe(ctx) == nil {
+			_ = s.loop.Deliver(ctx, s.handle, "membership", &sm.MembershipHeartbeat{})
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

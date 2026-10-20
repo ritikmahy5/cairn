@@ -107,6 +107,15 @@ func (e *Etcd) Close() error {
 	return nil
 }
 
+// Probe reads one key of the worker records, which succeeds only while
+// etcd has a leader and is reachable.
+func (e *Etcd) Probe(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), e.timeout)
+	defer cancel()
+	_, err := e.cli.Get(ctx, e.prefix+workersDir, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly())
+	return err
+}
+
 // Workers returns the live workers and their incarnations.
 func (e *Etcd) Workers(ctx context.Context) (map[sm.WorkerID]uint32, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)

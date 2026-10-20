@@ -22,6 +22,9 @@ type Membership interface {
 	// WatchWorkers calls fn with every live worker and then with every
 	// change, until ctx ends. fn runs on the watching goroutine.
 	WatchWorkers(ctx context.Context, fn func(sm.MembershipUpdate)) error
+	// Probe reports whether the store answers now, so that silence about
+	// workers can be told apart from an unreachable store.
+	Probe(ctx context.Context) error
 }
 
 // ShardMapSource supplies the current shard map and every later one.
