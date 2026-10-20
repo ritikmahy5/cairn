@@ -54,6 +54,22 @@ func (s *Sweep) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// MarshalYAML writes the sweep back as a mapping from field path to values,
+// the form UnmarshalYAML reads, so a resolved configuration can be loaded
+// again.
+func (s Sweep) MarshalYAML() (any, error) {
+	m := &yaml.Node{Kind: yaml.MappingNode}
+	for _, axis := range s {
+		values := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+		for i := range axis.Values {
+			v := axis.Values[i]
+			values.Content = append(values.Content, &v)
+		}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: axis.Field}, values)
+	}
+	return m, nil
+}
+
 func sweepField(path string) string { return "sweep[" + path + "]" }
 
 // maxSweepPoints bounds the number of runs one configuration may expand to.

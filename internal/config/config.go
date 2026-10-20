@@ -293,3 +293,9 @@ func Default() Config {
 }
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
+// Marshal returns the configuration as YAML that Parse accepts and that
+// reproduces it exactly.
+func (c *Config) Marshal() ([]byte, error) {
+	return yaml.Marshal(c)
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -414,4 +415,47 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestMarshalRoundTrips(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	points, err := cfg.Expand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range append([]Config{*cfg}, points[0], points[len(points)-1]) {
+		data, err := c.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := Parse(data)
+		if err != nil {
+			t.Fatalf("resolved config does not parse: %v\n%s", err, data)
+		}
+		if !slices.Equal(sweepText(back.Sweep), sweepText(c.Sweep)) {
+			t.Fatalf("sweep changed: %v vs %v", sweepText(back.Sweep), sweepText(c.Sweep))
+		}
+		a, b := *back, c
+		a.Sweep, b.Sweep, a.Faults, b.Faults = nil, nil, nil, nil
+		if !reflect.DeepEqual(a, b) || len(back.Faults) != len(c.Faults) {
+			t.Fatalf("round trip changed the config:\n%s", data)
+		}
+	}
+}
+
+// sweepText renders a sweep without the positions its values were read
+// from.
+func sweepText(s Sweep) []string {
+	var out []string
+	for _, a := range s {
+		line := a.Field + "="
+		for _, v := range a.Values {
+			line += v.Value + ","
+		}
+		out = append(out, line)
+	}
+	return out
 }
