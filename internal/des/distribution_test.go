@@ -113,10 +113,19 @@ func TestLossBeyondTheReplayWindowCannotBeRepairedByReplayAlone(t *testing.T) {
 	cfg.Index.Batch.MaxMutations, cfg.Index.ReplayBufferBatches = 4, 2
 	cfg.Index.AntiEntropyIntervalS = 0
 	cfg.Network.Loss, cfg.Network.Reorder = 0.2, 0.05
-	_, err := runWith(cfg, nil, nil, &collect{})
-	if err == nil || !strings.Contains(err.Error(), "did not settle") {
-		t.Fatalf("without anti-entropy the run ended with %v, want it never to settle", err)
+	out, err := runWith(cfg, nil, nil, &collect{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, inv := range out.Invariants {
+		if inv.Name == "settled" {
+			if inv.Passed || !strings.Contains(inv.Detail, "did not settle") {
+				t.Fatalf("without anti-entropy the index settled: %+v", inv)
+			}
+			return
+		}
+	}
+	t.Fatal("no settled invariant reported")
 }
 
 // A replica serves and applies only its own shard-map epoch: batches and

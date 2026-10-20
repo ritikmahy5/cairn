@@ -146,6 +146,7 @@ type runner struct {
 	workerCfgs []sim.WorkerConfig
 	agentCfgs  []agent.Config
 	faults     *injector
+	unsettled  error              // why the index never settled, if it did not
 	replicas   [][]*index.Replica // [shard][replica] under the newest shard map
 	// hosts are the index nodes; each serves one replica per shard-map
 	// epoch it has not dropped.
@@ -529,10 +530,13 @@ func (r *runner) run() {
 				overflow += a.Stats().BufferOverflow
 				outOfRange += a.Stats().ReplayOutOfRange
 			}
-			r.fail(fmt.Errorf("des: index did not settle within %v of the last completion (%d events pending; "+
+			// Not an error: the run happened and its records stand; the
+			// index simply never converged, which the audit reports.
+			r.unsettled = fmt.Errorf("index did not settle within %v of the last completion (%d events pending; "+
 				"%d batches dropped from full replay buffers, %d replay requests out of range: without anti-entropy "+
 				"a replica that lost a batch no buffer still holds cannot recover)",
-				drainLimit, r.sched.Pending(), overflow, outOfRange))
+				drainLimit, r.sched.Pending(), overflow, outOfRange)
+			break
 		}
 	}
 	if r.err == nil {
@@ -762,6 +766,8 @@ func (r *runner) audit() []results.Invariant {
 		}
 		inv = append(inv, i)
 	}
+
+	add("settled", r.unsettled)
 
 	var accounting error
 	for _, w := range r.workers {
