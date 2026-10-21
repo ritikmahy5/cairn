@@ -91,7 +91,7 @@ slug=$(echo "$MODEL" | tr '/A-Z' '-a-z' | tr -cd 'a-z0-9.-')
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
 echo "== 1. recording the KV-event stream"
-start_server --num-gpu-blocks-override 256 --max-model-len 4096 --kv-events-config \
+start_server --num-gpu-blocks-override 256 --max-model-len 2048 --kv-events-config \
 	"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$EVENTS\", \"replay_endpoint\": \"tcp://*:$REPLAY\"}"
 rec="testdata/real_vllm_$(date -u +%Y%m%d)_${slug}.msgpack"
 "$PY" scripts/record_vllm_events.py --endpoint "tcp://127.0.0.1:$EVENTS" --replay "tcp://127.0.0.1:$REPLAY" \
