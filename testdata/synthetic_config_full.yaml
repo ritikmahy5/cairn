@@ -8,7 +8,7 @@ fleet:
   workers: 256
   capacity_blocks: 20000
   max_concurrency: 8
-  cost_model: { kind: linear_attn, a_ms: 4.0, b_us_per_tok: 50.0, c_ns_per_tok2: 0.25, t_decode_ms: 15.0, provenance: synthetic }
+  cost_model: { kind: linear_attn, a_ms: 4.0, b_us_per_tok: 50.0, c_ns_per_tok2: 0.25, d_us_per_ctx_tok: 0.5, t_decode_ms: 15.0, provenance: synthetic }
 namespace: { model_id: sim-70b, model_revision: v3, kv_layout: fp8, block_size: 32, lora_id: adapter-a, tenant_salt: tenant-7 }
 workload:
   kind: synthetic

@@ -54,6 +54,7 @@ func (c *Config) validateFields() []error {
 	v.fitsNanos("fleet.cost_model.a_ms", cm.AMs, 1e6)
 	v.nonNegative("fleet.cost_model.b_us_per_tok", cm.BUsPerTok)
 	v.nonNegative("fleet.cost_model.c_ns_per_tok2", cm.CNsPerTok2)
+	v.nonNegative("fleet.cost_model.d_us_per_ctx_tok", cm.DUsPerCtxTok)
 	v.nonNegative("fleet.cost_model.t_decode_ms", cm.TDecodeMs)
 	v.fitsNanos("fleet.cost_model.t_decode_ms", cm.TDecodeMs, 1e6)
 	if run, calibrated := strings.CutPrefix(cm.Provenance, "calibrated:"); cm.Provenance != "synthetic" && (!calibrated || run == "") {

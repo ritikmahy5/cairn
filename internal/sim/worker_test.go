@@ -19,7 +19,7 @@ var testNS = keys.Namespace{ModelID: "sim-test", BlockSize: bs}
 
 func cost(t *testing.T) CostModel {
 	t.Helper()
-	c, err := NewCostModel(1, 10, 0, 2) // 1 ms + 10 µs/token prefill, 2 ms per output token
+	c, err := NewCostModel(1, 10, 0, 0, 2) // 1 ms + 10 µs/token prefill, 2 ms per output token
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,18 +77,19 @@ func newAgent() *agent.Agent {
 }
 
 func TestCostModelIsExactIntegerArithmetic(t *testing.T) {
-	c, err := NewCostModel(5, 60, 0.5, 20)
+	c, err := NewCostModel(5, 60, 0.5, 0.75, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 5 ms + 6,000 × 60 µs + 6,000 × 7,000 × 0.5 ns = 5 + 360 + 21 ms.
-	if got, want := c.Prefill(6000, 7000), 386*time.Millisecond; got != want {
+	// 5 ms + 6,000 × 60 µs + 6,000 × 7,000 × 0.5 ns + 7,000 × 0.75 µs
+	// = 5 + 360 + 21 + 5.25 ms.
+	if got, want := c.Prefill(6000, 7000), 391250*time.Microsecond; got != want {
 		t.Fatalf("Prefill = %v, want %v", got, want)
 	}
 	if got := c.Decode(500); got != 10*time.Second {
 		t.Fatalf("Decode = %v, want 10s", got)
 	}
-	if _, err := NewCostModel(-1, 0, 0, 0); err == nil {
+	if _, err := NewCostModel(-1, 0, 0, 0, 0); err == nil {
 		t.Fatal("negative coefficient accepted")
 	}
 }
