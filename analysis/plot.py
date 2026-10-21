@@ -241,10 +241,12 @@ def common_notes(runs):
 
 
 def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
-    """Reuse and false matches against injected lag; reuse against loss with and without anti-entropy."""
+    """Reuse and false matches against injected lag; reuse against loss, and index false negatives against loss
+    bursts, with and without anti-entropy."""
     lag = [r for r in runs if (fault_of(r) or {}).get("kind") == "link_delay"]
     loss = [r for r in runs if (fault_of(r) or {}).get("kind") == "link_loss"]
-    fig, axes = plt.subplots(1, 3, figsize=(16, 4.4))
+    burst = [r for r in runs if (fault_of(r) or {}).get("kind") == "partition"]
+    fig, axes = plt.subplots(1, 4 if burst else 3, figsize=(21 if burst else 16, 4.4))
 
     def xpos(v, zero):
         return v if v > 0 else zero
@@ -290,6 +292,25 @@ def plot_staleness(experiment: str, runs, excluded, out_dir: Path) -> Path:
         ax.set_xscale("log")
         ax.set_xlabel(f"fraction of batches lost (log; 0 drawn at {zero:g})")
         ax.set_ylabel("reuse ratio")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=8)
+    if burst:
+        ax = axes[3]
+        lengths = sorted({fault_of(r)["until_s"] - fault_of(r)["at_s"] for r in burst})
+        for ae, color in zip(sorted({r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] for r in burst}), ["tab:blue", "tab:orange"]):
+            sub = [r for r in burst if r["summary"]["extra"]["labels"]["anti_entropy_interval_s"] == ae]
+            med = []
+            for d in lengths:
+                rs = [r for r in sub if fault_of(r)["until_s"] - fault_of(r)["at_s"] == d and r["summary"]["index_false_negative"] is not None]
+                for r in rs:
+                    ax.scatter([d], [r["summary"]["index_false_negative"]], s=22, zorder=3,
+                               facecolors="none" if r["failed"] else color, edgecolors="tab:red" if r["failed"] else color)
+                if rs:
+                    med.append((d, statistics.median(r["summary"]["index_false_negative"] for r in rs)))
+            ax.plot([m[0] for m in med], [m[1] for m in med], marker="o", color=color,
+                    label="anti-entropy off" if ae == 0 else f"anti-entropy every {ae:g} s")
+        ax.set_xlabel("every agent cut off from every replica for (s)")
+        ax.set_ylabel("index false negatives")
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
     notes = common_notes(runs) + ["line: median", "hollow red: the index never converged (run's invariants failed)"]
