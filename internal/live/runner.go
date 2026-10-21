@@ -250,7 +250,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 func (r *liveRun) buildWorkers() error {
 	c := r.cfg
-	cost, err := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.TDecodeMs)
+	cost, err := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.DUsPerCtxTok, c.Fleet.CostModel.TDecodeMs)
 	if err != nil {
 		return err
 	}

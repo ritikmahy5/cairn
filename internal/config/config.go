@@ -71,14 +71,17 @@ type Fleet struct {
 }
 
 // CostModel is the simulated service-time model. For kind "linear_attn",
-// prefill takes a + b·n_new + c·n_new·n_ctx and each output token takes
-// t_decode.
+// prefill takes a + b·n_new + c·n_new·n_ctx + d·n_ctx and each output token
+// takes t_decode.
 type CostModel struct {
 	Kind       string  `yaml:"kind"`
 	AMs        float64 `yaml:"a_ms"`
 	BUsPerTok  float64 `yaml:"b_us_per_tok"`
 	CNsPerTok2 float64 `yaml:"c_ns_per_tok2"`
-	TDecodeMs  float64 `yaml:"t_decode_ms"`
+	// DUsPerCtxTok is the cost of each context token, cached or new; left
+	// out of a resolved configuration when zero.
+	DUsPerCtxTok float64 `yaml:"d_us_per_ctx_tok,omitempty"`
+	TDecodeMs    float64 `yaml:"t_decode_ms"`
 	// Provenance is "synthetic" for made-up coefficients, or
 	// "calibrated:<run-id>" for coefficients fitted from a recorded run.
 	Provenance string `yaml:"provenance"`

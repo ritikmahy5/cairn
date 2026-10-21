@@ -268,7 +268,7 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	}
 	r.net = net
 
-	cost, err := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.TDecodeMs)
+	cost, err := sim.NewCostModel(c.Fleet.CostModel.AMs, c.Fleet.CostModel.BUsPerTok, c.Fleet.CostModel.CNsPerTok2, c.Fleet.CostModel.DUsPerCtxTok, c.Fleet.CostModel.TDecodeMs)
 	if err != nil {
 		return err
 	}
