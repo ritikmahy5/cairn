@@ -45,8 +45,13 @@ if [ -n "${MODULES:-}" ]; then
 fi
 CACHE=${CACHE:-$CAIRN/.cache}
 export XDG_CACHE_HOME=$CACHE HF_HOME=$CACHE/huggingface VLLM_CACHE_ROOT=$CACHE/vllm \
-	TRITON_CACHE_DIR=$CACHE/triton TORCHINDUCTOR_CACHE_DIR=$CACHE/inductor
-mkdir -p "$CACHE"
+	TRITON_CACHE_DIR=$CACHE/triton TORCHINDUCTOR_CACHE_DIR=$CACHE/inductor \
+	FLASHINFER_WORKSPACE_BASE=$CACHE VLLM_CONFIG_ROOT=$CACHE/vllm-config
+# Libraries without such a setting write under $HOME (FlashInfer's kernel
+# workspace did); give them one in the cache too, so the job never writes to
+# the real home directory.
+export HOME=$CACHE/home
+mkdir -p "$CACHE" "$HOME"
 
 version=$("$PY" -c 'import vllm; print(vllm.__version__)')
 echo "vLLM $version, model $MODEL, host $(hostname), GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true)"
