@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Record a real vLLM's KV-event stream and measure its prefill and decode
+# times, on one GPU. Two servers run one after the other:
+#
+#   1. with a deliberately small KV cache (so blocks get evicted), driven by
+#      chat requests that share prefixes, some with a cache salt, while
+#      scripts/record_vllm_events.py records every event message;
+#   2. with the default cache, measured by scripts/calibrate_vllm.py.
+#
+# Outputs, in the repository:
+#   testdata/real_vllm_<yyyymmdd>_<model>.msgpack (+ .json sidecar)
+#   results/cost-calibration/<run-id>/{measurements.jsonl,meta.json}
+#   vllm-reality-check-<job>.log (this job's log, in the submit directory)
+#
+# This is a template: set the partition and GPU request for the cluster on
+# the sbatch command line. VENV is a Python environment with vLLM 0.32.0
+# installed (pip install vllm==0.32.0); CAIRN the repository checkout.
+#
+#   CAIRN=$PWD VENV=$HOME/venvs/vllm-0.32 MODEL=Qwen/Qwen3-0.6B \
+#     sbatch --partition=<gpu partition> --gres=gpu:1 deploy/slurm/vllm-reality-check.sbatch
+#
+#SBATCH --job-name=vllm-reality-check
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+#SBATCH --time=01:30:00
+#SBATCH --output=vllm-reality-check-%j.log
+set -euo pipefail
+
+: "${CAIRN:?set CAIRN to the repository checkout}"
+: "${VENV:?set VENV to a Python environment with vllm==0.32.0}"
+MODEL=${MODEL:-Qwen/Qwen3-0.6B}
+PORT=${PORT:-8000}
+EVENTS=${EVENTS:-5557}
+REPLAY=${REPLAY:-5558}
+PY="$VENV/bin/python"
+cd "$CAIRN"
+
+version=$("$PY" -c 'import vllm; print(vllm.__version__)')
+echo "vLLM $version, model $MODEL, host $(hostname), GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true)"
+if [ "$version" != "0.32.0" ]; then
+	echo "warning: the adapter targets vLLM 0.32.0; this is $version" >&2
+fi
+
+server=
+stop_server() {
+	if [ -n "$server" ]; then
+		kill "$server" 2>/dev/null || true
+		wait "$server" 2>/dev/null || true
+		server=
+	fi
+}
+trap stop_server EXIT
+
+start_server() { # extra vllm serve arguments...
+	"$VENV/bin/vllm" serve "$MODEL" --port "$PORT" "$@" &
+	server=$!
+	for _ in $(seq 180); do
+		if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null; then
+			return 0
+		fi
+		if ! kill -0 "$server" 2>/dev/null; then
+			echo "vllm serve exited during start-up" >&2
+			exit 1
+		fi
+		sleep 5
+	done
+	echo "vllm serve did not become healthy in 15 minutes" >&2
+	exit 1
+}
+
+slug=$(echo "$MODEL" | tr '/A-Z' '-a-z' | tr -cd 'a-z0-9.-')
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+
+echo "== 1. recording the KV-event stream"
+start_server --num-gpu-blocks-override 256 --kv-events-config \
+	"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$EVENTS\", \"replay_endpoint\": \"tcp://*:$REPLAY\"}"
+rec="testdata/real_vllm_$(date -u +%Y%m%d)_${slug}.msgpack"
+"$PY" scripts/record_vllm_events.py --endpoint "tcp://127.0.0.1:$EVENTS" --replay "tcp://127.0.0.1:$REPLAY" \
+	--server "http://127.0.0.1:$PORT" --drive 400 --seconds 20 --out "$rec"
+stop_server
+
+echo "== 2. measuring prefill and decode times"
+start_server --enable-prompt-tokens-details
+"$PY" scripts/calibrate_vllm.py --server "http://127.0.0.1:$PORT" --out "results/cost-calibration/${stamp}-vllm-calibration"
+stop_server
+
+echo "== done"
+echo "recording:   $rec ($(wc -c <"$rec") bytes) and $rec.json"
+echo "calibration: results/cost-calibration/${stamp}-vllm-calibration/"
