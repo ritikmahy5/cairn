@@ -125,6 +125,8 @@ def recovery_rows(results: Path) -> list:
             raise SystemExit(f"render_results: {path} has {len(rows)} entries for {kind} {where}, want 1")
         r = rows[0]
         value = "not within the run" if r["recovered_after_s"] is None else f"{r['recovered_after_s']} s after the {r['measured_from']}"
+        if not r["dropped"]:
+            value = "no measurable drop"
         ids = ", ".join(f"`{i}`" for i in r["runs"])
         lines.append(("fault-recovery", f"| fault-recovery | {setting} | recovery time (reuse back within 5% of fault-free for 30 s) | "
                                         f"{value} (median curve of {r['seeds']} seeds) | {SIM} | {ids} |"))

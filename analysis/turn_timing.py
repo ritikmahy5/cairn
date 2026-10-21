@@ -3,9 +3,10 @@
 
     python analysis/turn_timing.py bench/configs/routing-quality/n256.yaml [more configs]
 
-For a Mooncake trace, a request's predecessor is the most recent earlier
-request whose complete blocks its own prompt extends (the previous turn of
-a conversation, or an earlier request sharing a long prefix). The engine can
+For a Mooncake trace, a request's predecessor is the earlier request whose
+complete blocks its own prompt extends furthest (the previous turn of a
+conversation, or an earlier request sharing a long prefix); among requests
+sharing that longest prefix, the most recent. The engine can
 only reuse the predecessor's blocks once it has computed them, so the script
 reports, for each configuration's replay speed and cost model, the share of
 requests with a predecessor that arrive before it has finished: its arrival
