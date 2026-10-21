@@ -12,12 +12,15 @@
 #   results/cost-calibration/<run-id>/{measurements.jsonl,meta.json}
 #   vllm-reality-check-<job>.log (this job's log, in the submit directory)
 #
-# This is a template: set the partition and GPU request for the cluster on
-# the sbatch command line. VENV is a Python environment with vLLM 0.32.0
-# installed (pip install vllm==0.32.0); CAIRN the repository checkout.
+# Set the partition and GPU request for the cluster on the sbatch command
+# line. VENV is a Python environment with vLLM 0.32.0 installed (pip install
+# vllm==0.32.0); CAIRN the repository checkout; MODULES, if set, environment
+# modules to load first (e.g. the Python the venv was made with). Every cache
+# (model downloads, compiled kernels) goes under CACHE, by default
+# $CAIRN/.cache, so nothing is written to the home directory.
 #
-#   CAIRN=$PWD VENV=$HOME/venvs/vllm-0.32 MODEL=Qwen/Qwen3-0.6B \
-#     sbatch --partition=<gpu partition> --gres=gpu:1 deploy/slurm/vllm-reality-check.sbatch
+#   CAIRN=$PWD VENV=/scratch/$USER/venvs/vllm-0.32 MODULES=python/3.13.5 \
+#     sbatch --partition=gpu --gres=gpu:1 deploy/slurm/vllm-reality-check.sbatch
 #
 #SBATCH --job-name=vllm-reality-check
 #SBATCH --nodes=1
@@ -36,6 +39,14 @@ EVENTS=${EVENTS:-5557}
 REPLAY=${REPLAY:-5558}
 PY="$VENV/bin/python"
 cd "$CAIRN"
+if [ -n "${MODULES:-}" ]; then
+	# shellcheck disable=SC2086 # a list of modules
+	module load $MODULES
+fi
+CACHE=${CACHE:-$CAIRN/.cache}
+export XDG_CACHE_HOME=$CACHE HF_HOME=$CACHE/huggingface VLLM_CACHE_ROOT=$CACHE/vllm \
+	TRITON_CACHE_DIR=$CACHE/triton TORCHINDUCTOR_CACHE_DIR=$CACHE/inductor
+mkdir -p "$CACHE"
 
 version=$("$PY" -c 'import vllm; print(vllm.__version__)')
 echo "vLLM $version, model $MODEL, host $(hostname), GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true)"
