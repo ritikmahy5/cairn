@@ -178,9 +178,10 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 	return r, nil
 }
 
-// matchesConfig refuses a deployment whose shard layout is not the one the
-// config describes: the run's labels would misdescribe what was measured.
-func matchesConfig(s membership.ShardMap, c *config.Config) error {
+// MatchesConfig refuses a deployment whose shard layout is not the one the
+// config describes: a run's labels would misdescribe what was measured, and
+// an agent would size its streams for another index.
+func MatchesConfig(s membership.ShardMap, c *config.Config) error {
 	shards := s.Map.Shards()
 	if len(shards) != c.Index.Shards {
 		return fmt.Errorf("live: shard map epoch %d has %d shards, the config says index.shards %d", s.Map.Epoch(), len(shards), c.Index.Shards)
@@ -200,31 +201,38 @@ func matchesConfig(s membership.ShardMap, c *config.Config) error {
 // the first that many by name, so request i goes to the same router index
 // as in simulation.
 func (r *liveRun) findRouters(ctx context.Context) error {
-	want := r.cfg.Router.Replicas
-	deadline := time.Now().Add(r.rc.Wait)
+	names, addrs, err := FindRouters(ctx, r.rc.Members, r.smap.Map.Epoch(), r.cfg.Router.Replicas, r.rc.Wait)
+	if err != nil {
+		return err
+	}
+	r.routers, r.rclients = names, RouterClientsAt(r.pool, addrs)
+	return nil
+}
+
+// FindRouters waits up to wait for want routers serving shard-map epoch to
+// be announced, and returns the first want by name with their addresses.
+func FindRouters(ctx context.Context, members *membership.Etcd, epoch uint64, want int, wait time.Duration) ([]sm.NodeID, map[sm.NodeID]string, error) {
+	deadline := time.Now().Add(wait)
 	for {
-		anns, err := r.rc.Members.Announcements(ctx)
+		anns, err := members.Announcements(ctx)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		addrs := map[sm.NodeID]string{}
 		for _, a := range anns {
-			if a.Kind == "router" && a.MapEpoch == r.smap.Map.Epoch() {
+			if a.Kind == "router" && a.MapEpoch == epoch {
 				addrs[a.Node] = a.Addr
 			}
 		}
 		if len(addrs) >= want {
-			names := slices.Sorted(maps.Keys(addrs))[:want]
-			r.routers = names
-			r.rclients = RouterClientsAt(r.pool, addrs)
-			return nil
+			return slices.Sorted(maps.Keys(addrs))[:want], addrs, nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("live: %d routers announced at shard map epoch %d within %v, the config says router.replicas %d",
-				len(addrs), r.smap.Map.Epoch(), r.rc.Wait, want)
+			return nil, nil, fmt.Errorf("live: %d routers announced at shard map epoch %d within %v, the config says router.replicas %d",
+				len(addrs), epoch, wait, want)
 		}
 		if !sleep(ctx, 200*time.Millisecond) {
-			return ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 	}
 }
@@ -701,7 +709,7 @@ func indexFor(ctx context.Context, rc RunConfig, pool *Pool) (membership.ShardMa
 			rc.Log.Error("following the shard map failed", "err", err)
 		}
 	}()
-	if err := matchesConfig(smap, rc.Config); err != nil {
+	if err := MatchesConfig(smap, rc.Config); err != nil {
 		return membership.ShardMap{}, nil, err
 	}
 	return smap, IndexClientsAt(pool, smap.Addrs), nil
