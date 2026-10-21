@@ -1,0 +1,20 @@
+{
+  "recorded_by": "scripts/record_vllm_events.py",
+  "host": "d4053",
+  "python": "3.13.5",
+  "pyzmq": "27.2.0",
+  "libzmq": "4.3.5",
+  "endpoint": "tcp://127.0.0.1:5557",
+  "replay_endpoint": "tcp://127.0.0.1:5558",
+  "topic": "",
+  "started_at": "2026-10-21T13:01:16+00:00",
+  "vllm_version": "0.32.0",
+  "models": [
+    "Qwen/Qwen3-0.6B"
+  ],
+  "request_errors": [],
+  "replayed": 0,
+  "published": 800,
+  "finished_at": "2026-10-21T13:01:50+00:00",
+  "note": "the first `replayed` messages came from the engine's replay buffer; the rest were published live"
+}
