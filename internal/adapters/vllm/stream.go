@@ -12,7 +12,10 @@ import (
 // the missing range and holds later messages until it arrives. Only messages
 // no replay can supply are lost. The subscription never sends a number
 // twice, so a number below the next one expected means the engine
-// restarted, which empties its cache.
+// restarted, which empties its cache — unless a replay already delivered
+// that number: vLLM sends a batch to subscribers before it buffers it for
+// replay, but the two travel on different connections, so a replay can
+// overtake the subscription's copy.
 //
 // On its first message Stream asks for a replay from 0, so an agent started
 // next to a running engine learns what the engine still has in its replay
@@ -27,6 +30,10 @@ type Stream struct {
 	started bool
 	next    uint64 // the next sequence number to deliver
 	held    map[uint64]Message
+	// early holds numbers a replay delivered that the subscription may
+	// still deliver late; the subscription is in order, so a number of its
+	// own retires every earlier one.
+	early map[uint64]bool
 	// replaying is set while a replay is outstanding; history marks the
 	// startup replay, whose missing beginning is not a loss; progress is
 	// set when the outstanding replay has delivered something.
@@ -51,7 +58,7 @@ type Delivery struct {
 }
 
 // NewStream returns a stream that has seen nothing yet.
-func NewStream() *Stream { return &Stream{held: map[uint64]Message{}} }
+func NewStream() *Stream { return &Stream{held: map[uint64]Message{}, early: map[uint64]bool{}} }
 
 // Stats returns the stream's counters.
 func (s *Stream) Stats() StreamStats { return s.stats }
@@ -60,7 +67,16 @@ func (s *Stream) Stats() StreamStats { return s.stats }
 // now in order and, if replay is set, the sequence number to ask a replay
 // from.
 func (s *Stream) Published(m Message) (out []Delivery, replayFrom uint64, replay bool) {
+	late := s.early[m.Seq]
+	for q := range s.early {
+		if q <= m.Seq {
+			delete(s.early, q)
+		}
+	}
 	switch {
+	case late:
+		s.stats.Duplicates++
+		return nil, 0, false
 	case !s.started:
 		s.started = true
 		if m.Seq > 0 {
@@ -71,6 +87,7 @@ func (s *Stream) Published(m Message) (out []Delivery, replayFrom uint64, replay
 	case m.Seq < s.next:
 		s.stats.Restarts++
 		clear(s.held)
+		clear(s.early)
 		s.next, s.replaying, s.history, s.progress = m.Seq, false, false, false
 		out := s.deliver(m, true)
 		return out, 0, false
@@ -104,6 +121,7 @@ func (s *Stream) Replayed(m Message) []Delivery {
 	}
 	s.history = false
 	s.held[m.Seq] = m
+	s.early[m.Seq] = true
 	out := s.drain(lost)
 	s.progress = s.progress || len(out) > 0
 	return out

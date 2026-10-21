@@ -203,3 +203,28 @@ func TestStreamPropertyOrderAndCompleteness(t *testing.T) {
 		}
 	})
 }
+
+// A replay can deliver a batch before the subscription's copy of it
+// arrives; the late copy is a duplicate, not an engine restart.
+func TestStreamIgnoresTheSubscriptionsLateCopyOfAReplayedBatch(t *testing.T) {
+	s := NewStream()
+	s.Published(msg(0))
+	s.Published(msg(3)) // 1 and 2 missed; replay from 1
+	for q := uint64(1); q <= 5; q++ {
+		s.Replayed(msg(q)) // the replay reaches 5, ahead of the subscription (and repeats 3)
+	}
+	s.ReplayDone()
+	for _, q := range []uint64{4, 5} {
+		if out, _, _ := s.Published(msg(q)); len(out) != 0 {
+			t.Fatalf("late copy of %d delivered: %+v", q, out)
+		}
+	}
+	out, _, _ := s.Published(msg(6))
+	if len(out) != 1 || out[0].Seq != 6 || out[0].Lost || s.Stats().Restarts != 0 || s.Stats().Duplicates != 3 {
+		t.Fatalf("after the late copies: %+v stats %+v", out, s.Stats())
+	}
+	// A number going back that no replay delivered is still a restart.
+	if out, _, _ := s.Published(msg(1)); len(out) != 1 || !out[0].Lost || s.Stats().Restarts != 1 {
+		t.Fatalf("restart: %+v stats %+v", out, s.Stats())
+	}
+}
