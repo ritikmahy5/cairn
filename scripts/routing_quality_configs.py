@@ -3,10 +3,12 @@
 
     scripts/routing_quality_configs.py --cost synthetic
     scripts/routing_quality_configs.py --cost results/cost-calibration/<run-id>/fit.json
+    scripts/routing_quality_configs.py --cost <fit.json> --workers 8,16,32,64 \
+        --experiment routing-quality-sensitivity
 
 Every routing policy runs on the Mooncake trace (traces/mooncake/
-mooncake_trace.jsonl, from scripts/fetch_traces.sh) at 256 and 1,024 workers,
-three seeds each. Nothing here is tuned to a result; the load and the
+mooncake_trace.jsonl, from scripts/fetch_traces.sh) at 256 and 1,024 workers
+(or the fleet sizes given), three seeds each. Nothing here is tuned to a result; the load and the
 latency target follow from the trace and the cost model:
 
   * capacity C(N) = N x max_concurrency / S, where S is the mean over the
@@ -18,7 +20,7 @@ latency target follow from the trace and the cost model:
   * the time-to-first-token target is twice the prefill of the median prompt
     on an idle worker with nothing cached.
 
-The configurations are written to bench/configs/routing-quality/, with these
+The configurations are written to bench/configs/<experiment>/, with these
 numbers in their comments, and the target and cost model to slo.json beside
 them for the analysis.
 """
@@ -45,6 +47,8 @@ def prefill_ms(c, new, ctx):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cost", required=True, help='"synthetic", or a fit.json from analysis/fit_cost_model.py')
+    p.add_argument("--workers", default="256,1024", help="comma-separated fleet sizes")
+    p.add_argument("--experiment", default="routing-quality")
     args = p.parse_args()
     cost = SYNTHETIC if args.cost == "synthetic" else json.loads(Path(args.cost).read_text())["cost_model"]
 
@@ -56,9 +60,9 @@ def main():
                                 for r in rows) / 1000
     median_in = statistics.median(r["input_length"] for r in rows)
     slo_ms = 2 * prefill_ms(cost, median_in, median_in)
-    out_dir = ROOT / "bench" / "configs" / "routing-quality"
+    out_dir = ROOT / "bench" / "configs" / args.experiment
     out_dir.mkdir(parents=True, exist_ok=True)
-    for n in (256, 1024):
+    for n in (int(w) for w in args.workers.split(",")):
         capacity = n * MAX_CONCURRENCY / service_s
         scale = rate / (LOAD * capacity)
         duration = trace_s * scale
@@ -69,7 +73,7 @@ def main():
 #   replayed at {LOAD:.0%} of capacity: time_scale {scale:.6g}, {duration:.2f} s of virtual time
 #   time-to-first-token target: 2 x prefill of the median prompt ({median_in:.0f} tokens) = {slo_ms:.1f} ms
 # Cost model provenance: {cost['provenance']}. Times are virtual.
-experiment: routing-quality
+experiment: {args.experiment}
 mode: des
 seed: 1
 duration_s: {duration:.4f}
