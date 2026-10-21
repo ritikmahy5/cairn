@@ -21,9 +21,10 @@ and what it does and does not show. The table below is written by
 number in it is typed by hand. Each value
 is the median over the seeds of the runs listed beside it, and only runs
 that pass `cairn-sim check`, come from a clean source tree and passed every
-invariant are used. Simulation results use virtual time and a placeholder
-service-time model, so they compare designs with each other, not with real
-hardware; live results come from every component sharing one laptop.
+invariant are used. Simulation results use virtual time, with either a
+placeholder service-time model or one fitted to a real vLLM engine, as the
+Mode column says, so they compare designs with each other, not with real
+hardware.
 Runs whose index never converged are results too, but they fail an
 invariant and so are never cited here: with anti-entropy off, cutting
 every agent off from the index for 5 s or more (longer than the agents'
@@ -152,7 +153,10 @@ bin/cairn-agent -config <run.yaml> -worker 1 -etcd <etcd> \
 and `scripts/calibrate_vllm.py` with `analysis/fit_cost_model.py` fits the
 simulator's service-time model to an engine's measured prefill and decode
 times; `deploy/slurm/vllm-reality-check.sbatch` runs both on one GPU node
-(a template, not yet run on a cluster).
+of a Slurm cluster, and produced the recording and calibration used here.
+Sequences stored for a LoRA adapter or a cache salt are keyed in that
+tenant's namespace, but the router does not yet derive tenant namespaces
+from requests, so they are indexed without being matched.
 
 ## Running on a local cluster
 
