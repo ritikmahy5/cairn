@@ -15,8 +15,10 @@ they are.
 
 ## Results so far
 
-The table below is written by `analysis/render_results.py` from the run
-directories under `results/`; no number in it is typed by hand. Each value
+[docs/results.md](docs/results.md) explains what each experiment measured
+and what it does and does not show. The table below is written by
+`analysis/render_results.py` from the run directories under `results/`; no
+number in it is typed by hand. Each value
 is the median over the seeds of the runs listed beside it, and only runs
 that pass `cairn-sim check`, come from a clean source tree and passed every
 invariant are used. Simulation results use virtual time and a placeholder
@@ -28,7 +30,7 @@ every agent off from the index for 5 s or more (longer than the agents'
 replay buffers last) left the index permanently missing entries.
 
 <!-- results:begin -->
-| Experiment | Setting | Metric | Value | Mode | Runs |
+| Experiment | Setting | Metric | Value | Mode | Source |
 |---|---|---|---|---|---|
 | staleness | no injected ingest lag | reuse ratio | 0.623 (median of 3) | simulation, synthetic cost model | `20261021T064258Z-d097494-1-1-8333a7`, `20261021T064258Z-d097494-2-2-1fdd71`, `20261021T064258Z-d097494-3-3-4d4889` |
 | staleness | 1 s ingest lag | reuse ratio | 0.615 (median of 3) | simulation, synthetic cost model | `20261021T064356Z-d097494-1-10-5f2423`, `20261021T064457Z-d097494-3-12-76658f`, `20261021T064458Z-d097494-2-11-1739e0` |
@@ -40,6 +42,19 @@ replay buffers last) left the index permanently missing entries.
 | fault-recovery | routers cut off from one shard for 30 s | reuse ratio | 0.597 (median of 5) | simulation, synthetic cost model | `20261021T064257Z-d097494-1-1-556d93`, `20261021T064257Z-d097494-2-2-e3e482`, `20261021T064257Z-d097494-3-3-06da37`, `20261021T064257Z-d097494-4-4-c059f2`, `20261021T064257Z-d097494-5-5-b33cc4` |
 | fault-recovery | re-sharding 8 to 10 shards, routers told 15 s late | reuse ratio | 0.598 (median of 5) | simulation, synthetic cost model | `20261021T064257Z-d097494-3-3-2cdfec`, `20261021T064257Z-d097494-4-4-dbd501`, `20261021T064257Z-d097494-5-5-6e25eb`, `20261021T064258Z-d097494-1-1-582e73`, `20261021T064258Z-d097494-2-2-3c1d1f` |
 | staleness | every agent cut off from every replica for 30 s, anti-entropy every 5 s | index false negatives | 0.015 (median of 3) | simulation, synthetic cost model | `20261021T065728Z-d097494-1-22-494f9c`, `20261021T065828Z-d097494-2-23-f88519`, `20261021T065914Z-d097494-3-24-df8dbc` |
+| routing-quality-sensitivity | 16 workers, random | reuse ratio | 0.363 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212003Z-c70cf7a-1-1-8c37af`, `20261021T212003Z-c70cf7a-3-3-54b6df`, `20261021T212004Z-c70cf7a-2-2-972606` |
+| routing-quality-sensitivity | 16 workers, full replica of the index | reuse ratio | 0.384 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-10-dbd2cf`, `20261021T212006Z-c70cf7a-2-11-275463`, `20261021T212006Z-c70cf7a-3-12-2dfc9c` |
+| routing-quality-sensitivity | 16 workers, cairn | reuse ratio | 0.383 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-16-b104c5`, `20261021T212006Z-c70cf7a-2-17-70bde5`, `20261021T212007Z-c70cf7a-3-18-af5a59` |
+| routing-quality-sensitivity | 16 workers, oracle | reuse ratio | 0.380 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-2-20-6b096b`, `20261021T212007Z-c70cf7a-1-19-d3182f`, `20261021T212007Z-c70cf7a-3-21-1cb9ca` |
+| routing-quality-sensitivity | 64 workers, random | reuse ratio | 0.359 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212325Z-c70cf7a-1-1-41080a`, `20261021T212428Z-c70cf7a-2-2-7e23d9`, `20261021T212428Z-c70cf7a-3-3-28c756` |
+| routing-quality-sensitivity | 64 workers, cairn | reuse ratio | 0.385 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212633Z-c70cf7a-1-16-1b37af`, `20261021T212634Z-c70cf7a-2-17-8aced3`, `20261021T212634Z-c70cf7a-3-18-d4ee08` |
+| routing-quality-sensitivity | 16 workers, random | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212003Z-c70cf7a-1-1-8c37af`, `20261021T212003Z-c70cf7a-3-3-54b6df`, `20261021T212004Z-c70cf7a-2-2-972606` |
+| routing-quality-sensitivity | 16 workers, cairn | simulated time to first token, median | 122 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-16-b104c5`, `20261021T212006Z-c70cf7a-2-17-70bde5`, `20261021T212007Z-c70cf7a-3-18-af5a59` |
+| routing-quality | 256 workers, random | reuse ratio | 0.356 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-3-3-0ad5b7`, `20261021T133052Z-8e80db5-1-1-75dd70`, `20261021T133052Z-8e80db5-2-2-6a74bc` |
+| routing-quality | 256 workers, cairn | reuse ratio | 0.352 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-b43557`, `20261021T133052Z-8e80db5-2-17-235045`, `20261021T133052Z-8e80db5-3-18-cd0ba0` |
+| routing-quality | 256 workers, oracle | reuse ratio | 0.335 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-19-dbfbdb`, `20261021T133052Z-8e80db5-2-20-5c1d76`, `20261021T133052Z-8e80db5-3-21-4d5046` |
+| routing-quality | 1,024 workers, random | reuse ratio | 0.334 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-1-4d7003`, `20261021T133052Z-8e80db5-2-2-2f2652`, `20261021T133052Z-8e80db5-3-3-5c9fc4` |
+| routing-quality | 1,024 workers, cairn | reuse ratio | 0.316 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-20da5b`, `20261021T133052Z-8e80db5-2-17-ba9b2a`, `20261021T133052Z-8e80db5-3-18-88947c` |
 | segment-length | segments of 1 block | index lookups per request | 140.2 (median of 5) | simulation, synthetic cost model | `20261020T092850Z-a5c7843-1-1`, `20261020T092903Z-a5c7843-2-2`, `20261020T092915Z-a5c7843-3-3`, `20261020T092928Z-a5c7843-4-4`, `20261020T092941Z-a5c7843-5-5` |
 | segment-length | segments of 16 blocks | index lookups per request | 10.4 (median of 5) | simulation, synthetic cost model | `20261020T093032Z-a5c7843-1-11`, `20261020T093038Z-a5c7843-2-12`, `20261020T093044Z-a5c7843-3-13`, `20261020T093050Z-a5c7843-4-14`, `20261020T093056Z-a5c7843-5-15` |
 | segment-length | segments of 256 blocks | index lookups per request | 1.1 (median of 5) | simulation, synthetic cost model | `20261020T093127Z-a5c7843-1-21`, `20261020T093133Z-a5c7843-2-22`, `20261020T093138Z-a5c7843-3-23`, `20261020T093143Z-a5c7843-4-24`, `20261020T093148Z-a5c7843-5-25` |
@@ -50,6 +65,8 @@ replay buffers last) left the index permanently missing entries.
 | fault-recovery | 32 of 1,024 workers restart empty | recovery time (reuse back within 5% of fault-free for 30 s) | 2 s after the heal (median curve of 5 seeds) | simulation, synthetic cost model | `20261021T064258Z-d097494-1-1-55a265`, `20261021T064258Z-d097494-2-2-df8476`, `20261021T064258Z-d097494-3-3-40103d`, `20261021T064258Z-d097494-4-4-e425fc`, `20261021T064258Z-d097494-5-5-5fc530` |
 | fault-recovery | 32 of 1,024 workers crash for good | recovery time (reuse back within 5% of fault-free for 30 s) | 30 s after the fault (median curve of 5 seeds) | simulation, synthetic cost model | `20261021T064257Z-d097494-1-1-0565fe`, `20261021T064257Z-d097494-2-2-36047d`, `20261021T064257Z-d097494-3-3-d8c5a3`, `20261021T064257Z-d097494-4-4-0e62e4`, `20261021T064257Z-d097494-5-5-5f4e2b` |
 | fault-recovery | re-sharding 8 to 10 shards, routers told 15 s late | recovery time (reuse back within 5% of fault-free for 30 s) | 19 s after the fault (median curve of 5 seeds) | simulation, synthetic cost model | `20261021T064257Z-d097494-3-3-2cdfec`, `20261021T064257Z-d097494-4-4-dbd501`, `20261021T064257Z-d097494-5-5-6e25eb`, `20261021T064258Z-d097494-1-1-582e73`, `20261021T064258Z-d097494-2-2-3c1d1f` |
+| trace | every block ever computed cached on every worker at once | reuse ceiling | 0.570 | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| trace | requests starting with one of the 3 most common first blocks | share of requests | 99.9% | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
 <!-- results:end -->
 
 ## Building and testing
