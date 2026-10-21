@@ -74,9 +74,14 @@ class Publisher:
             self.pub.send_multipart((self.topic, seq.to_bytes(8, "big"), payload))
         self.buffer.append((seq, payload))
 
-    def serve(self, timeout_ms):
-        """Answers replay requests until none arrives within timeout_ms."""
-        while self.replay.poll(timeout_ms):
+    def serve(self, duration_ms):
+        """Answers replay requests for duration_ms. (vLLM checks for one
+        between batches without waiting; a fixed time keeps frequent
+        requests from holding up publishing.)"""
+        deadline = time.monotonic() + duration_ms / 1000
+        while (left := deadline - time.monotonic()) > 0:
+            if not self.replay.poll(int(left * 1000) + 1):
+                continue
             frame = self.replay.recv_multipart()
             if len(frame) != 3:
                 print(f"invalid replay request: {frame}", file=sys.stderr)

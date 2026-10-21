@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,21 +30,6 @@ import (
 // libzmq, as vLLM does), to check that the pure-Go ZeroMQ client interoperates
 // with it, including replays. They need a Python with pyzmq: CAIRN_PYTHON, or
 // the repository's .venv, or python3 (pip install -r scripts/requirements.txt).
-
-func python(t *testing.T) string {
-	t.Helper()
-	candidates := []string{os.Getenv("CAIRN_PYTHON"), "../../../.venv/bin/python", "python3"}
-	for _, py := range candidates {
-		if py == "" {
-			continue
-		}
-		if err := exec.Command(py, "-c", "import zmq").Run(); err == nil {
-			return py
-		}
-	}
-	t.Fatalf("no Python with pyzmq (tried CAIRN_PYTHON, .venv, python3): pip install -r scripts/requirements.txt")
-	return ""
-}
 
 func freePort(t *testing.T) int {
 	t.Helper()
@@ -61,24 +47,44 @@ func publish(ctx context.Context, t *testing.T, args ...string) (pub, replay str
 	t.Helper()
 	pub = fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
 	replay = fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
-	script, _ := filepath.Abs("../../../scripts/vllm_fake_publisher.py")
-	fixture, _ := filepath.Abs(syntheticFixture)
-	cmd := exec.CommandContext(ctx, python(t), append([]string{script, "--pub", pub, "--replay", replay, "--recording", fixture}, args...)...)
-	out, err := cmd.StdoutPipe()
+	cmd, err := publishAt(ctx, pub, replay, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+	return pub, replay
+}
+
+// publishAt starts the fake publisher on the given endpoints and returns
+// once it is listening.
+func publishAt(ctx context.Context, pub, replay string, args ...string) (*exec.Cmd, error) {
+	py := ""
+	for _, c := range []string{os.Getenv("CAIRN_PYTHON"), "../../../.venv/bin/python", "python3"} {
+		if c != "" && exec.Command(c, "-c", "import zmq").Run() == nil {
+			py = c
+			break
+		}
+	}
+	if py == "" {
+		return nil, fmt.Errorf("no Python with pyzmq (tried CAIRN_PYTHON, .venv, python3): pip install -r scripts/requirements.txt")
+	}
+	script, _ := filepath.Abs("../../../scripts/vllm_fake_publisher.py")
+	fixture, _ := filepath.Abs(syntheticFixture)
+	cmd := exec.CommandContext(ctx, py, append([]string{script, "--pub", pub, "--replay", replay, "--recording", fixture}, args...)...)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	t.Cleanup(func() { _ = cmd.Wait() })
 	line, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil || strings.TrimSpace(line) != "ready" {
-		t.Fatalf("fake publisher did not start: %q %v", line, err)
+		return nil, fmt.Errorf("fake publisher did not start: %q: %w", line, err)
 	}
 	go func() { _, _ = io.Copy(io.Discard, out) }()
-	return pub, replay
+	return cmd, nil
 }
 
 // follower subscribes and feeds an agent until want returns true.
@@ -170,5 +176,67 @@ func TestIntegrationEngineRestartStartsANewIncarnation(t *testing.T) {
 	}
 	if got := f.agent.Resident(); !maps.Equal(got, want) || f.agent.WorkerEpoch() != 2 {
 		t.Fatalf("after the restart: %d keys at epoch %d, want the first batch's 2 at epoch 2", len(got), f.agent.WorkerEpoch())
+	}
+}
+
+// An engine process that exits and comes back on the same ports, as a
+// restarted vLLM does: the subscriber notices the lost connection,
+// reconnects, and the agent starts a new incarnation that knows only what
+// the new engine stored.
+func TestIntegrationEngineProcessRestartIsSurvived(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pub := fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
+	replay := fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
+	first, err := publishAt(ctx, pub, replay, "--skip-last", "1", "--linger", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = first.Wait() // the first engine exits after its recording
+		second, err := publishAt(ctx, pub, replay, "--skip-last", "13", "--warmup", "3", "--linger", "30")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = second.Wait()
+	}()
+	want := map[keys.BlockKey]uint8{}
+	for _, k := range append(chain(testNS, 1000, 2), keys.DeriveKey(testNS.ID(), chain(testNS, 1000, 2)[1], span(1032, 16), nil)) {
+		want[k] = 0
+	}
+	f := follow(t, SubscriberConfig{Endpoint: pub, ReplayEndpoint: replay, ReplayTimeout: time.Second, Heartbeat: 500 * time.Millisecond},
+		func(f *follower) bool { return f.agent.WorkerEpoch() >= 2 && maps.Equal(f.agent.Resident(), want) })
+	if f.agent.Stats().EpochBumps < 1 {
+		t.Fatalf("agent %+v: the restart did not start a new incarnation", f.agent.Stats())
+	}
+}
+
+// An engine that stops answering without closing its connections (frozen,
+// or cut off by the network) is noticed by the heartbeat: the subscriber
+// reconnects once it answers again, the agent starts a new incarnation,
+// and the engine's replay buffer rebuilds what it holds.
+func TestIntegrationFrozenEngineIsNoticedByTheHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pub := fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
+	replay := fmt.Sprintf("tcp://127.0.0.1:%d", freePort(t))
+	cmd, err := publishAt(ctx, pub, replay, "--skip-last", "1", "--linger", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Signal(syscall.SIGCONT); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	go func() {
+		time.Sleep(3 * time.Second) // after the recording is published
+		_ = cmd.Process.Signal(syscall.SIGSTOP)
+		time.Sleep(4 * time.Second)
+		_ = cmd.Process.Signal(syscall.SIGCONT)
+	}()
+	f := follow(t, SubscriberConfig{Endpoint: pub, ReplayEndpoint: replay, ReplayTimeout: time.Second, Heartbeat: 500 * time.Millisecond},
+		func(f *follower) bool {
+			return f.agent.WorkerEpoch() >= 2 && maps.Equal(f.agent.Resident(), fixtureResident())
+		})
+	if f.agent.Stats().EpochBumps < 1 {
+		t.Fatalf("agent %+v: the frozen engine did not start a new incarnation", f.agent.Stats())
 	}
 }
