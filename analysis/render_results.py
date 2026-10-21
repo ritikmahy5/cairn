@@ -15,6 +15,7 @@ seeds). A row no usable run matches is an error, not a missing line.
 """
 
 import argparse
+import json
 import statistics
 import sys
 from pathlib import Path
@@ -59,6 +60,8 @@ ROWS = [
      "{:.3f}", SIM),
     ("fault-recovery", "routers cut off from one shard for 30 s", fault("partition", to="replica-1-*"), "reuse_ratio", "{:.3f}", SIM),
     ("fault-recovery", "re-sharding 8 to 10 shards, routers told 15 s late", fault("reshard"), "reuse_ratio", "{:.3f}", SIM),
+    ("staleness", "every agent cut off from every replica for 30 s, anti-entropy every 5 s",
+     dict(fault("partition", until_s=90), **{"extra.labels.anti_entropy_interval_s": 5}), "index_false_negative", "{:.3f}", SIM),
     ("segment-length", "segments of 1 block", {"extra.labels.segment_len": 1}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 16 blocks", {"extra.labels.segment_len": 16}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 256 blocks", {"extra.labels.segment_len": 256}, "segments_per_request", "{:.1f}", SIM),
@@ -68,6 +71,35 @@ METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
     "index_false_negative": "index false negatives", "segments_per_request": "index lookups per request",
 }
+
+
+# Recovery times come from analysis/recovery.py, which applies the same rules
+# to the runs it uses: (fault kind, where it applies, setting shown).
+RECOVERY = [
+    ("replica_restart", {"node": "replica-0-0"}, "an index replica restarts empty"),
+    ("link_loss", {"from": "agents"}, "half of the batches to one shard lost for 30 s"),
+    ("partition", {"from": "agents"}, "agents cut off from one shard for 30 s"),
+    ("partition", {"from": "routers"}, "routers cut off from one shard for 30 s"),
+    ("worker_restart", {}, "32 of 1,024 workers restart empty"),
+    ("worker_crash", {}, "32 of 1,024 workers crash for good"),
+    ("reshard", {}, "re-sharding 8 to 10 shards, routers told 15 s late"),
+]
+
+
+def recovery_rows(results: Path) -> list:
+    path = results / "fault-recovery" / "figures" / "recovery.json"
+    data = json.loads(path.read_text())
+    lines = []
+    for kind, where, setting in RECOVERY:
+        rows = [r for r in data["faults"] if r["fault"]["kind"] == kind and all(r["fault"].get(k) == v for k, v in where.items())]
+        if len(rows) != 1:
+            raise SystemExit(f"render_results: {path} has {len(rows)} entries for {kind} {where}, want 1")
+        r = rows[0]
+        value = "not within the run" if r["recovered_after_s"] is None else f"{r['recovered_after_s']} s after the {r['measured_from']}"
+        ids = ", ".join(f"`{i}`" for i in r["runs"])
+        lines.append(f"| fault-recovery | {setting} | recovery time (reuse back within 5% of fault-free for 30 s) | "
+                     f"{value} (median curve of {r['seeds']} seeds) | {SIM} | {ids} |")
+    return lines
 
 
 def render(results: Path, cairn_sim: str) -> str:
@@ -84,6 +116,7 @@ def render(results: Path, cairn_sim: str) -> str:
         shown = fmt.format(value) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
         lines.append(f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |")
+    lines += recovery_rows(results)
     return "\n".join(lines) + "\n"
 
 
