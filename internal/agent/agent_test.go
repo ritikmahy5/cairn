@@ -556,3 +556,37 @@ func (a *Agent) blocksOf(k keys.BlockKey) block {
 	}
 	panic("no such block")
 }
+
+// A sequence the engine stored for a tenant (a LoRA adapter, a cache salt)
+// gets that tenant's namespace, and so keys no other tenant can match;
+// blocks stored later under it inherit the namespace from their parent.
+func TestTenantSequencesGetTheirOwnNamespace(t *testing.T) {
+	cfg := testConfig()
+	cfg.BatchDelay = 0
+	a := New(cfg)
+	toks := tokens(100, 8)
+	tenant := ns
+	tenant.LoRAID, tenant.TenantSalt = "sql-adapter", []byte("acme")
+	root := stored([]uint64{1}, 0, false, toks[:4])
+	root.Tenant = &Tenant{LoRA: "sql-adapter", Salt: []byte("acme")}
+	out := a.OnEngineEvent(0, root)
+	out = append(out, a.OnEngineEvent(1, stored([]uint64{2}, 1, true, toks[4:]))...)
+	// The same tokens without a tenant are another sequence entirely.
+	out = append(out, a.OnEngineEvent(2, stored([]uint64{3}, 0, false, toks[:4]))...)
+	var got []sm.Mutation
+	for _, b := range batches(t, out) {
+		got = append(got, b.Mutations...)
+	}
+	want := keys.DeriveChain(tenant.ID(), 4, toks)
+	if len(got) != 3 || got[0].Key != want[0] || got[1].Key != want[1] ||
+		got[0].Namespace != tenant.ID() || got[1].Namespace != tenant.ID() {
+		t.Fatalf("tenant mutations %+v, want keys %v in namespace %d", got, want, tenant.ID())
+	}
+	if own := keys.DeriveChain(ns.ID(), 4, toks[:4])[0]; got[2].Key != own || got[2].Namespace != ns.ID() || own == want[0] {
+		t.Fatalf("untenanted mutation %+v, want key %s in namespace %d", got[2], own, ns.ID())
+	}
+	// Tenants whose LoRA and salt concatenate alike still differ.
+	if a.namespace(&Tenant{LoRA: "ab", Salt: []byte("c")}) == a.namespace(&Tenant{LoRA: "a", Salt: []byte("bc")}) {
+		t.Fatal("tenants (ab, c) and (a, bc) share a namespace")
+	}
+}
