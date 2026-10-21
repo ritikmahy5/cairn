@@ -57,6 +57,9 @@ mkdir -p "$CACHE" "$HOME"
 # rather than FlashInfer's, which compiles a kernel on first use and needs a
 # CUDA compiler the venv does not have. Sampling is not what is measured.
 export PATH=$VENV/bin:$PATH VLLM_USE_FLASHINFER_SAMPLER=0
+# The server is reached on this node; a cluster's HTTP proxy settings would
+# otherwise send curl and Python's urllib to the proxy even for 127.0.0.1.
+export no_proxy=127.0.0.1,localhost${no_proxy:+,$no_proxy} NO_PROXY=127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}
 
 version=$("$PY" -c 'import vllm; print(vllm.__version__)')
 echo "vLLM $version, model $MODEL, host $(hostname), GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true)"
