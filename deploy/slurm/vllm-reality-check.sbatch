@@ -53,6 +53,10 @@ export XDG_CACHE_HOME=$CACHE HF_HOME=$CACHE/huggingface VLLM_CACHE_ROOT=$CACHE/v
 # the real home directory.
 export HOME=$CACHE/home
 mkdir -p "$CACHE" "$HOME"
+# Tools the venv installs (ninja) on the path; and vLLM's PyTorch sampler
+# rather than FlashInfer's, which compiles a kernel on first use and needs a
+# CUDA compiler the venv does not have. Sampling is not what is measured.
+export PATH=$VENV/bin:$PATH VLLM_USE_FLASHINFER_SAMPLER=0
 
 version=$("$PY" -c 'import vllm; print(vllm.__version__)')
 echo "vLLM $version, model $MODEL, host $(hostname), GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true)"
