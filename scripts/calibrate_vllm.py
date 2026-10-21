@@ -3,7 +3,7 @@
 cost model. Only measures: analysis/fit_cost_model.py fits the model.
 
 The simulator models prefill of n_new new tokens in a prompt of n_ctx tokens
-as a + b*n_new + c*n_new*n_ctx, and each output token as t_decode. This
+as a + b*n_new + c*n_new*n_ctx + d*n_ctx, and each output token as t_decode. This
 script sends prompts of exact token counts (as token IDs) to a vLLM server,
 one at a time: for each point of a grid of cached-prefix and new-token
 lengths, a warm-up request caches a random prefix, then a request with that
@@ -21,7 +21,7 @@ then
         --out results/cost-calibration/<yyyymmddThhmmssZ>-vllm-calibration
 
 It writes measurements.jsonl (one line per measured request) and meta.json
-(server version, model, grid, host) to --out. It needs only Python's
+(server version, model, grid, host, GPU) to --out. It needs only Python's
 standard library.
 """
 
@@ -32,8 +32,19 @@ import os
 import platform
 import random
 import socket
+import subprocess
 import time
 import urllib.request
+
+
+def gpus():
+    """The GPUs nvidia-smi reports on this host, or None without it."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [line.strip() for line in out.stdout.splitlines() if line.strip()] or None
 
 
 def get_json(url):
@@ -86,7 +97,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     meta = {"script": "scripts/calibrate_vllm.py", "vllm_version": get_json(args.server + "/version").get("version"),
             "model": model, "max_model_len": max_len, "grid": grid, "repeats": args.repeats,
-            "output_tokens": args.output_tokens, "seed": args.seed, "host": socket.gethostname(),
+            "output_tokens": args.output_tokens, "seed": args.seed, "host": socket.gethostname(), "gpus": gpus(),
             "python": platform.python_version(),
             "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     with open(os.path.join(args.out, "measurements.jsonl"), "w") as out:

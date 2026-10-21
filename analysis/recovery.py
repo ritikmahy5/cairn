@@ -8,6 +8,9 @@ of each run's 5 s rolling reuse ratio (reused tokens over input tokens of
 the requests decided in the last 5 s) for the faulty runs and for the
 fault-free cairn runs:
 
+  * whether reuse dropped measurably at all: R_f(u) < 0.95 R_0(u) for some
+    u from the fault to 30 s after the heal (or after the fault, for a
+    fault that does not heal);
   * recovery time: the first second t from the heal on (from the fault on,
     for a fault that does not heal) with R_f(u) >= 0.95 R_0(u) for every u
     in [t, t + 30 s]; "never" if there is none before the run's last 30 s;
@@ -94,10 +97,12 @@ def main() -> int:
         start = until if until > at else at
         rf = median_curve([rolling(r) for r in rs])
         t = first_recovered(rf, r0, start, end)
+        dropped = any(rf.get(u) is not None and r0.get(u) and rf[u] < BAND * r0[u] for u in range(at, min(end, start + HOLD) + 1))
         noise = [sum(1 for u in range(at, end + 1) if c.get(u) is not None and r0.get(u) and c[u] < BAND * r0[u]) / (end - at + 1)
                  for c in ref_curves]
         rows.append({"fault": f, "runs": [r["dir"].name for r in rs], "seeds": len(rs),
-                     "recovered_after_s": None if t is None else t - start, "measured_from": "heal" if until > at else "fault",
+                     "dropped": dropped, "recovered_after_s": None if t is None else t - start,
+                     "measured_from": "heal" if until > at else "fault",
                      "never_below_least_loaded": all(rf.get(u) is None or rb.get(u) is None or rf[u] >= rb[u] for u in range(at, end + 1)),
                      "min_reuse_from_fault": min(v for u, v in rf.items() if u >= at and v is not None),
                      "reference_seconds_outside_band": statistics.median(noise)})
@@ -109,8 +114,10 @@ def main() -> int:
     for row in rows:
         f = row["fault"]
         rec = "never" if row["recovered_after_s"] is None else f"{row['recovered_after_s']} s after the {row['measured_from']}"
+        if not row["dropped"]:
+            rec = "no measurable drop"
         where = f.get("node") or (f"{f['from']} -> {f['to']}" if f.get("from") else "")
-        print(f"{f['kind'] + ' ' + where:36} {row['seeds']} seeds: recovered {rec}; never below least-loaded: {row['never_below_least_loaded']}; "
+        print(f"{f['kind'] + ' ' + where:36} {row['seeds']} seeds: {rec if not row['dropped'] else 'recovered ' + rec}; never below least-loaded: {row['never_below_least_loaded']}; "
               f"min reuse {row['min_reuse_from_fault']:.3f}; reference outside band {row['reference_seconds_outside_band']:.1%}")
     return 0
 
