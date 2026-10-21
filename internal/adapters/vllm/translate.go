@@ -224,6 +224,12 @@ func (t *Translator) removed(e *Event) (agent.EngineEvent, bool) {
 // payload that cannot be decoded is treated as lost, since its events are:
 // the error says why, and the agent hears of the loss with the next event.
 func (t *Translator) Feed(d Delivery) (events []agent.EngineEvent, unknown []string, err error) {
+	if d.Payload == nil {
+		// A marker without a batch: the connection to the engine was lost,
+		// and its cache may have been emptied by a restart. The agent
+		// starts over at once.
+		return t.Translate(&Batch{Events: []Event{{Type: AllBlocksCleared}}}), nil, nil
+	}
 	if d.Lost {
 		t.Lost()
 	}

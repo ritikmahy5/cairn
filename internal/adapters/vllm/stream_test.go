@@ -223,8 +223,62 @@ func TestStreamIgnoresTheSubscriptionsLateCopyOfAReplayedBatch(t *testing.T) {
 	if len(out) != 1 || out[0].Seq != 6 || out[0].Lost || s.Stats().Restarts != 0 || s.Stats().Duplicates != 3 {
 		t.Fatalf("after the late copies: %+v stats %+v", out, s.Stats())
 	}
-	// A number going back that no replay delivered is still a restart.
-	if out, _, _ := s.Published(msg(1)); len(out) != 1 || !out[0].Lost || s.Stats().Restarts != 1 {
-		t.Fatalf("restart: %+v stats %+v", out, s.Stats())
+	// A number going back that no replay delivered is still a restart: the
+	// new engine's history is asked for from 0, and what comes first after
+	// it is marked as following a loss.
+	if out, from, replay := s.Published(msg(1)); len(out) != 0 || !replay || from != 0 || s.Stats().Restarts != 1 {
+		t.Fatalf("restart: %+v, replay %v from %d, stats %+v", out, replay, from, s.Stats())
+	}
+	if out, _, _ := s.ReplayDone(); len(out) != 1 || out[0].Seq != 1 || !out[0].Lost {
+		t.Fatalf("after the restart's replay: %+v", out)
+	}
+}
+
+// After a startup replay the engine goes quiet and restarts: its batches
+// reuse the numbers the replay delivered, but not their payloads, so they
+// are the new engine's, not late copies.
+func TestStreamTellsARestartedEnginesBatchesFromLateCopies(t *testing.T) {
+	s := NewStream()
+	s.Published(msg(5))
+	for q := uint64(0); q < 5; q++ {
+		s.Replayed(msg(q))
+	}
+	s.ReplayDone()
+	restarted := func(seq uint64) Message { return Message{Seq: seq, Payload: []byte{byte(seq), 0xee}} }
+	out, _, _ := s.Published(restarted(0))
+	if len(out) != 1 || out[0].Seq != 0 || !out[0].Lost || s.Stats().Restarts != 1 {
+		t.Fatalf("restarted engine's batch 0: %+v stats %+v", out, s.Stats())
+	}
+	if out, _, _ := s.Published(restarted(1)); len(out) != 1 || out[0].Lost {
+		t.Fatalf("restarted engine's batch 1: %+v", out)
+	}
+}
+
+// A reconnect starts over: the caller gets a Lost marker at once, and the
+// next connection asks for the engine's history from 0.
+func TestStreamStartsOverAfterAReconnect(t *testing.T) {
+	s := NewStream()
+	for q := uint64(0); q < 4; q++ {
+		s.Published(msg(q))
+	}
+	if m := s.Reset(); !m.Lost || m.Payload != nil {
+		t.Fatalf("reset marker %+v", m)
+	}
+	from, ok := s.PendingReplay()
+	if !ok || from != 0 {
+		t.Fatalf("pending replay %v from %d", ok, from)
+	}
+	if _, ok := s.PendingReplay(); ok {
+		t.Fatal("the pending replay was asked for twice")
+	}
+	got := s.Replayed(msg(0))
+	got = append(got, s.Replayed(msg(1))...)
+	d, _, _ := s.ReplayDone()
+	got = append(got, d...)
+	if len(got) != 2 || got[0].Seq != 0 || got[0].Lost || got[1].Lost || s.Stats().Reconnects != 1 {
+		t.Fatalf("after the reconnect's replay: %+v stats %+v", got, s.Stats())
+	}
+	if out, _, _ := s.Published(msg(2)); len(out) != 1 || out[0].Lost {
+		t.Fatalf("next live message: %+v", out)
 	}
 }
