@@ -1,0 +1,12 @@
+{
+  "ttft_slo_ms": 811.6590249999999,
+  "cost_model": {
+    "a_ms": 5.0,
+    "b_us_per_tok": 60.0,
+    "c_ns_per_tok2": 0.5,
+    "t_decode_ms": 20.0,
+    "provenance": "synthetic"
+  },
+  "load": 0.7,
+  "median_input_tokens": 6345.0
+}

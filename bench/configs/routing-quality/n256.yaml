@@ -1,0 +1,33 @@
+# Routing quality: every policy on the Mooncake trace, 256 workers.
+# Written by scripts/routing_quality_configs.py --cost synthetic; do not edit.
+#   trace: 23608 requests over 3600 s (6.558/s)
+#   mean service time with nothing cached: 4.260 s; capacity 961.4 requests/s
+#   replayed at 70% of capacity: time_scale 0.00974427, 35.08 s of virtual time
+#   time-to-first-token target: 2 x prefill of the median prompt (6345 tokens) = 811.7 ms
+# Cost model provenance: synthetic. Times are virtual.
+experiment: routing-quality
+mode: des
+seed: 1
+duration_s: 35.0794
+warmup_s: 7.0159
+fleet:
+  workers: 256
+  capacity_blocks: 30000
+  max_concurrency: 16
+  cost_model: { kind: linear_attn, a_ms: 5.0, b_us_per_tok: 60.0, c_ns_per_tok2: 0.5, t_decode_ms: 20.0, provenance: "synthetic" }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: mooncake
+  path: traces/mooncake/mooncake_trace.jsonl
+  time_scale: 0.00974427
+index:
+  shards: 8
+  replicas: 2
+  segment_len: 16
+router:
+  replicas: 4
+network:
+  latency: { dist: lognormal, median_us: 200, p99_us: 2000 }
+sweep:
+  router.policy: [random, least_loaded, approximate, full_replica, cells, cairn, oracle]
+  seed: [1, 2, 3]
