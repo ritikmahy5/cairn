@@ -52,7 +52,13 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: Integration tests against an embedded etcd
+      # The vLLM adapter's interop tests run a fake publisher on pyzmq.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Python dependencies of the vLLM scripts
+        run: python -m pip install -r scripts/requirements.txt
+      - name: Integration tests against an embedded etcd and a fake vLLM publisher
         run: make integration
 
   integration-docker:

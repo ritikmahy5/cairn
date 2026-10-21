@@ -1,6 +1,7 @@
 package vllm
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/ritikmahy5/cairn/internal/agent"
@@ -216,4 +217,20 @@ func (t *Translator) removed(e *Event) (agent.EngineEvent, bool) {
 		return agent.EngineEvent{}, false
 	}
 	return agent.EngineEvent{Kind: agent.BlocksRemoved, BlockHashes: hashes}, true
+}
+
+// Feed decodes and translates one delivered message. unknown lists fields
+// and event types the payload carries that this package does not know. A
+// payload that cannot be decoded is treated as lost, since its events are:
+// the error says why, and the agent hears of the loss with the next event.
+func (t *Translator) Feed(d Delivery) (events []agent.EngineEvent, unknown []string, err error) {
+	if d.Lost {
+		t.Lost()
+	}
+	b, unknown, err := Decode(d.Payload)
+	if err != nil {
+		t.Lost()
+		return nil, nil, fmt.Errorf("vllm: batch %d: %w", d.Seq, err)
+	}
+	return t.Translate(b), unknown, nil
 }
