@@ -97,6 +97,34 @@ SHA-256 hashes, not stored in this repository:
 scripts/fetch_traces.sh   # into traces/mooncake/
 ```
 
+## Connecting a vLLM engine
+
+`cairn-agent` is the agent of one vLLM worker. It reads the engine's
+KV-cache event stream (tested against the event format of vLLM 0.32.0),
+keys every cached block by its token IDs in the namespace of its LoRA
+adapter and cache salt, and keeps the index in step with what the engine
+holds. Only blocks of full-attention cache groups held in GPU memory and
+keyed by tokens alone are indexed; blocks of multimodal or prompt-embedding
+inputs are left out, since a router keys requests by their tokens. Missed
+events are fetched again from the engine's replay buffer; a loss it cannot
+fill, or an engine restart, makes the agent start over as a new
+incarnation of the worker, so the index never claims blocks the worker
+dropped.
+
+```sh
+vllm serve <model> --kv-events-config '{"enable_kv_cache_events": true,
+  "publisher": "zmq", "endpoint": "tcp://*:5557", "replay_endpoint": "tcp://*:5558"}'
+bin/cairn-agent -config <run.yaml> -worker 1 -etcd <etcd> \
+  -vllm-events tcp://<engine>:5557 -vllm-replay tcp://<engine>:5558 \
+  -vllm-metrics http://<engine>:8000/metrics
+```
+
+`scripts/record_vllm_events.py` records an engine's event stream for tests,
+and `scripts/calibrate_vllm.py` with `analysis/fit_cost_model.py` fits the
+simulator's service-time model to an engine's measured prefill and decode
+times; `deploy/slurm/vllm-reality-check.sbatch` runs both on one GPU node
+(a template, not yet run on a cluster).
+
 ## Running on a local cluster
 
 The same components also run as separate processes over gRPC, with etcd
