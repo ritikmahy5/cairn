@@ -22,10 +22,10 @@ records), was built from a clean source tree and passed every invariant check.
   hardware.
 - **Service times.** The staleness, fault-recovery and segment-length runs use
   a placeholder cost model. The routing-quality runs use one fitted to vLLM
-  0.32.0 serving Qwen3-8B on one NVIDIA H200 (`scripts/calibrate_vllm.py`,
-  `analysis/fit_cost_model.py`): prefill time grows with the uncached tokens,
-  with their product with the context, and with the context alone; decode is a
-  fixed time per output token.
+  0.32.0 serving Qwen3-8B on one GPU (an H200, as the calibration run's job log
+  records; `scripts/calibrate_vllm.py`, `analysis/fit_cost_model.py`): prefill
+  time grows with the uncached tokens, with their product with the context,
+  and with the context alone; decode is a fixed time per output token.
 - **Seeds.** Each setting runs with three or five seeds; tables show the median.
 - **Reproducing.** Each experiment's configurations are in `bench/configs/<experiment>/`;
   `bin/cairn-sim run <config>` writes the runs and `analysis/plot.py <experiment>`
@@ -84,11 +84,13 @@ thirty seconds.
 <!-- results:fault-recovery:end -->
 
 Every invariant held in every run, and reuse never dropped to the least-loaded
-baseline's level. Faults that heal (a replica restarting empty, lost batches,
-partitions between agents or routers and one shard, workers restarting empty)
-recover within seconds of the heal. Two take longer: workers that crash for
-good take the fleet the time to re-cache what they held, and re-sharding with
-routers told late takes until the routers switch maps.
+baseline's level. Three faults caused no measurable drop in reuse at all: a
+replica restarting empty (its peer answers while it is rebuilt), lost batches
+and agents cut off from one shard (replay and anti-entropy catch up). Routers
+cut off from a shard and workers restarting empty recover within seconds of the
+heal. Two take longer: workers that crash for good take the fleet the time to
+re-cache what they held, and re-sharding with routers told late takes until
+the routers switch maps.
 
 ## How should the index be partitioned?
 
@@ -112,28 +114,91 @@ random, least-loaded, an approximate per-router view, a full copy of the index
 on every router, independent cells of workers, Cairn's sharded index, and an
 oracle that knows every cache exactly.
 
-<!-- results:routing-quality-sensitivity:begin -->
+Smaller fleets (the trace replayed more slowly):
+
+<!-- results:routing-quality-sensitivity:all:begin -->
 | Experiment | Setting | Metric | Value | Mode | Source |
 |---|---|---|---|---|---|
+| routing-quality-sensitivity | 8 workers, random | reuse ratio | 0.363 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-1-e74688`, `20261021T212114Z-c70cf7a-2-2-200708`, `20261021T212115Z-c70cf7a-3-3-68d004` |
+| routing-quality-sensitivity | 8 workers, least-loaded | reuse ratio | 0.366 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212115Z-c70cf7a-1-4-e21e5f`, `20261021T212115Z-c70cf7a-2-5-3dbae0`, `20261021T212218Z-c70cf7a-3-6-632106` |
+| routing-quality-sensitivity | 8 workers, full replica of the index | reuse ratio | 0.374 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212219Z-c70cf7a-1-10-31d0dc`, `20261021T212220Z-c70cf7a-2-11-5d11ec`, `20261021T212314Z-c70cf7a-3-12-6fe0e2` |
+| routing-quality-sensitivity | 8 workers, cells | reuse ratio | 0.357 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212314Z-c70cf7a-1-13-66bced`, `20261021T212315Z-c70cf7a-2-14-26af26`, `20261021T212315Z-c70cf7a-3-15-f28450` |
+| routing-quality-sensitivity | 8 workers, cairn | reuse ratio | 0.376 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212319Z-c70cf7a-1-16-8062fc`, `20261021T212319Z-c70cf7a-2-17-8cc766`, `20261021T212319Z-c70cf7a-3-18-a5f3ab` |
+| routing-quality-sensitivity | 8 workers, oracle | reuse ratio | 0.370 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212319Z-c70cf7a-1-19-249be7`, `20261021T212323Z-c70cf7a-2-20-a87795`, `20261021T212325Z-c70cf7a-3-21-8c7a7e` |
 | routing-quality-sensitivity | 16 workers, random | reuse ratio | 0.363 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212003Z-c70cf7a-1-1-8c37af`, `20261021T212003Z-c70cf7a-3-3-54b6df`, `20261021T212004Z-c70cf7a-2-2-972606` |
+| routing-quality-sensitivity | 16 workers, least-loaded | reuse ratio | 0.366 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212004Z-c70cf7a-1-4-62d7eb`, `20261021T212004Z-c70cf7a-2-5-ba45c9`, `20261021T212006Z-c70cf7a-3-6-2a3e6b` |
 | routing-quality-sensitivity | 16 workers, full replica of the index | reuse ratio | 0.384 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-10-dbd2cf`, `20261021T212006Z-c70cf7a-2-11-275463`, `20261021T212006Z-c70cf7a-3-12-2dfc9c` |
+| routing-quality-sensitivity | 16 workers, cells | reuse ratio | 0.360 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-13-b460c1`, `20261021T212006Z-c70cf7a-3-15-913a81`, `20261021T212007Z-c70cf7a-2-14-0ba929` |
 | routing-quality-sensitivity | 16 workers, cairn | reuse ratio | 0.383 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-16-b104c5`, `20261021T212006Z-c70cf7a-2-17-70bde5`, `20261021T212007Z-c70cf7a-3-18-af5a59` |
 | routing-quality-sensitivity | 16 workers, oracle | reuse ratio | 0.380 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-2-20-6b096b`, `20261021T212007Z-c70cf7a-1-19-d3182f`, `20261021T212007Z-c70cf7a-3-21-1cb9ca` |
+| routing-quality-sensitivity | 32 workers, random | reuse ratio | 0.362 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212111Z-c70cf7a-1-1-17ca72`, `20261021T212112Z-c70cf7a-3-3-2a23f8`, `20261021T212115Z-c70cf7a-2-2-26a620` |
+| routing-quality-sensitivity | 32 workers, least-loaded | reuse ratio | 0.362 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212111Z-c70cf7a-2-5-528848`, `20261021T212112Z-c70cf7a-1-4-cc87c2`, `20261021T212115Z-c70cf7a-3-6-acb5cd` |
+| routing-quality-sensitivity | 32 workers, full replica of the index | reuse ratio | 0.384 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-10-b40c34`, `20261021T212114Z-c70cf7a-2-11-3dcdbe`, `20261021T212115Z-c70cf7a-3-12-2feaa7` |
+| routing-quality-sensitivity | 32 workers, cells | reuse ratio | 0.362 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-13-e7d1ee`, `20261021T212114Z-c70cf7a-2-14-795e84`, `20261021T212114Z-c70cf7a-3-15-a04f4f` |
+| routing-quality-sensitivity | 32 workers, cairn | reuse ratio | 0.383 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-16-82766e`, `20261021T212114Z-c70cf7a-2-17-d55938`, `20261021T212114Z-c70cf7a-3-18-bd3fe3` |
+| routing-quality-sensitivity | 32 workers, oracle | reuse ratio | 0.383 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-19-9ac92b`, `20261021T212114Z-c70cf7a-2-20-4da145`, `20261021T212114Z-c70cf7a-3-21-2ee118` |
 | routing-quality-sensitivity | 64 workers, random | reuse ratio | 0.359 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212325Z-c70cf7a-1-1-41080a`, `20261021T212428Z-c70cf7a-2-2-7e23d9`, `20261021T212428Z-c70cf7a-3-3-28c756` |
+| routing-quality-sensitivity | 64 workers, least-loaded | reuse ratio | 0.361 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212428Z-c70cf7a-1-4-d28f04`, `20261021T212428Z-c70cf7a-3-6-a3c7d9`, `20261021T212430Z-c70cf7a-2-5-59c5f2` |
+| routing-quality-sensitivity | 64 workers, full replica of the index | reuse ratio | 0.384 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212534Z-c70cf7a-1-10-36c837`, `20261021T212534Z-c70cf7a-2-11-7b5d8b`, `20261021T212633Z-c70cf7a-3-12-e36f7c` |
+| routing-quality-sensitivity | 64 workers, cells | reuse ratio | 0.364 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212633Z-c70cf7a-1-13-17ee03`, `20261021T212633Z-c70cf7a-2-14-b8eaf3`, `20261021T212634Z-c70cf7a-3-15-3bf8de` |
 | routing-quality-sensitivity | 64 workers, cairn | reuse ratio | 0.385 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212633Z-c70cf7a-1-16-1b37af`, `20261021T212634Z-c70cf7a-2-17-8aced3`, `20261021T212634Z-c70cf7a-3-18-d4ee08` |
+| routing-quality-sensitivity | 64 workers, oracle | reuse ratio | 0.381 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212634Z-c70cf7a-1-19-38d297`, `20261021T212634Z-c70cf7a-2-20-73e14d`, `20261021T212634Z-c70cf7a-3-21-f6d9ec` |
+| routing-quality-sensitivity | 8 workers, random | simulated time to first token, median | 43 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-1-e74688`, `20261021T212114Z-c70cf7a-2-2-200708`, `20261021T212115Z-c70cf7a-3-3-68d004` |
+| routing-quality-sensitivity | 8 workers, least-loaded | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212115Z-c70cf7a-1-4-e21e5f`, `20261021T212115Z-c70cf7a-2-5-3dbae0`, `20261021T212218Z-c70cf7a-3-6-632106` |
+| routing-quality-sensitivity | 8 workers, full replica of the index | simulated time to first token, median | 109 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212219Z-c70cf7a-1-10-31d0dc`, `20261021T212220Z-c70cf7a-2-11-5d11ec`, `20261021T212314Z-c70cf7a-3-12-6fe0e2` |
+| routing-quality-sensitivity | 8 workers, cells | simulated time to first token, median | 198,395 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212314Z-c70cf7a-1-13-66bced`, `20261021T212315Z-c70cf7a-2-14-26af26`, `20261021T212315Z-c70cf7a-3-15-f28450` |
+| routing-quality-sensitivity | 8 workers, cairn | simulated time to first token, median | 150 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212319Z-c70cf7a-1-16-8062fc`, `20261021T212319Z-c70cf7a-2-17-8cc766`, `20261021T212319Z-c70cf7a-3-18-a5f3ab` |
+| routing-quality-sensitivity | 8 workers, oracle | simulated time to first token, median | 321 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212319Z-c70cf7a-1-19-249be7`, `20261021T212323Z-c70cf7a-2-20-a87795`, `20261021T212325Z-c70cf7a-3-21-8c7a7e` |
 | routing-quality-sensitivity | 16 workers, random | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212003Z-c70cf7a-1-1-8c37af`, `20261021T212003Z-c70cf7a-3-3-54b6df`, `20261021T212004Z-c70cf7a-2-2-972606` |
+| routing-quality-sensitivity | 16 workers, least-loaded | simulated time to first token, median | 36 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212004Z-c70cf7a-1-4-62d7eb`, `20261021T212004Z-c70cf7a-2-5-ba45c9`, `20261021T212006Z-c70cf7a-3-6-2a3e6b` |
+| routing-quality-sensitivity | 16 workers, full replica of the index | simulated time to first token, median | 91 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-10-dbd2cf`, `20261021T212006Z-c70cf7a-2-11-275463`, `20261021T212006Z-c70cf7a-3-12-2dfc9c` |
+| routing-quality-sensitivity | 16 workers, cells | simulated time to first token, median | 97,778 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-13-b460c1`, `20261021T212006Z-c70cf7a-3-15-913a81`, `20261021T212007Z-c70cf7a-2-14-0ba929` |
 | routing-quality-sensitivity | 16 workers, cairn | simulated time to first token, median | 122 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-1-16-b104c5`, `20261021T212006Z-c70cf7a-2-17-70bde5`, `20261021T212007Z-c70cf7a-3-18-af5a59` |
-<!-- results:routing-quality-sensitivity:end -->
+| routing-quality-sensitivity | 16 workers, oracle | simulated time to first token, median | 439 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212006Z-c70cf7a-2-20-6b096b`, `20261021T212007Z-c70cf7a-1-19-d3182f`, `20261021T212007Z-c70cf7a-3-21-1cb9ca` |
+| routing-quality-sensitivity | 32 workers, random | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212111Z-c70cf7a-1-1-17ca72`, `20261021T212112Z-c70cf7a-3-3-2a23f8`, `20261021T212115Z-c70cf7a-2-2-26a620` |
+| routing-quality-sensitivity | 32 workers, least-loaded | simulated time to first token, median | 35 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212111Z-c70cf7a-2-5-528848`, `20261021T212112Z-c70cf7a-1-4-cc87c2`, `20261021T212115Z-c70cf7a-3-6-acb5cd` |
+| routing-quality-sensitivity | 32 workers, full replica of the index | simulated time to first token, median | 83 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-10-b40c34`, `20261021T212114Z-c70cf7a-2-11-3dcdbe`, `20261021T212115Z-c70cf7a-3-12-2feaa7` |
+| routing-quality-sensitivity | 32 workers, cells | simulated time to first token, median | 47,989 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-13-e7d1ee`, `20261021T212114Z-c70cf7a-2-14-795e84`, `20261021T212114Z-c70cf7a-3-15-a04f4f` |
+| routing-quality-sensitivity | 32 workers, cairn | simulated time to first token, median | 114 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-16-82766e`, `20261021T212114Z-c70cf7a-2-17-d55938`, `20261021T212114Z-c70cf7a-3-18-bd3fe3` |
+| routing-quality-sensitivity | 32 workers, oracle | simulated time to first token, median | 557 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212114Z-c70cf7a-1-19-9ac92b`, `20261021T212114Z-c70cf7a-2-20-4da145`, `20261021T212114Z-c70cf7a-3-21-2ee118` |
+| routing-quality-sensitivity | 64 workers, random | simulated time to first token, median | 40 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212325Z-c70cf7a-1-1-41080a`, `20261021T212428Z-c70cf7a-2-2-7e23d9`, `20261021T212428Z-c70cf7a-3-3-28c756` |
+| routing-quality-sensitivity | 64 workers, least-loaded | simulated time to first token, median | 35 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212428Z-c70cf7a-1-4-d28f04`, `20261021T212428Z-c70cf7a-3-6-a3c7d9`, `20261021T212430Z-c70cf7a-2-5-59c5f2` |
+| routing-quality-sensitivity | 64 workers, full replica of the index | simulated time to first token, median | 113 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212534Z-c70cf7a-1-10-36c837`, `20261021T212534Z-c70cf7a-2-11-7b5d8b`, `20261021T212633Z-c70cf7a-3-12-e36f7c` |
+| routing-quality-sensitivity | 64 workers, cells | simulated time to first token, median | 23,598 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212633Z-c70cf7a-1-13-17ee03`, `20261021T212633Z-c70cf7a-2-14-b8eaf3`, `20261021T212634Z-c70cf7a-3-15-3bf8de` |
+| routing-quality-sensitivity | 64 workers, cairn | simulated time to first token, median | 149 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212633Z-c70cf7a-1-16-1b37af`, `20261021T212634Z-c70cf7a-2-17-8aced3`, `20261021T212634Z-c70cf7a-3-18-d4ee08` |
+| routing-quality-sensitivity | 64 workers, oracle | simulated time to first token, median | 620 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T212634Z-c70cf7a-1-19-38d297`, `20261021T212634Z-c70cf7a-2-20-73e14d`, `20261021T212634Z-c70cf7a-3-21-f6d9ec` |
+<!-- results:routing-quality-sensitivity:all:end -->
 
-<!-- results:routing-quality:begin -->
+The fleet sizes first planned:
+
+<!-- results:routing-quality:all:begin -->
 | Experiment | Setting | Metric | Value | Mode | Source |
 |---|---|---|---|---|---|
 | routing-quality | 256 workers, random | reuse ratio | 0.356 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-3-3-0ad5b7`, `20261021T133052Z-8e80db5-1-1-75dd70`, `20261021T133052Z-8e80db5-2-2-6a74bc` |
+| routing-quality | 256 workers, least-loaded | reuse ratio | 0.356 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-4-3ae2fa`, `20261021T133052Z-8e80db5-2-5-9cc77a`, `20261021T133055Z-8e80db5-3-6-bd971f` |
+| routing-quality | 256 workers, full replica of the index | reuse ratio | 0.353 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-10-5cc257`, `20261021T133052Z-8e80db5-2-11-0598a1`, `20261021T133053Z-8e80db5-3-12-5bf378` |
+| routing-quality | 256 workers, cells | reuse ratio | 0.365 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-2-14-1e33aa`, `20261021T133052Z-8e80db5-3-15-a59f43`, `20261021T204902Z-8e80db5-1-13-60d58d` |
 | routing-quality | 256 workers, cairn | reuse ratio | 0.352 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-b43557`, `20261021T133052Z-8e80db5-2-17-235045`, `20261021T133052Z-8e80db5-3-18-cd0ba0` |
 | routing-quality | 256 workers, oracle | reuse ratio | 0.335 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-19-dbfbdb`, `20261021T133052Z-8e80db5-2-20-5c1d76`, `20261021T133052Z-8e80db5-3-21-4d5046` |
 | routing-quality | 1,024 workers, random | reuse ratio | 0.334 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-1-4d7003`, `20261021T133052Z-8e80db5-2-2-2f2652`, `20261021T133052Z-8e80db5-3-3-5c9fc4` |
+| routing-quality | 1,024 workers, least-loaded | reuse ratio | 0.326 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133054Z-8e80db5-1-4-d2570d`, `20261021T133054Z-8e80db5-2-5-3ad84a`, `20261021T133054Z-8e80db5-3-6-31152b` |
+| routing-quality | 1,024 workers, full replica of the index | reuse ratio | 0.317 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-3-12-f4d8b3`, `20261021T133054Z-8e80db5-1-10-779f1a`, `20261021T133054Z-8e80db5-2-11-049c55` |
+| routing-quality | 1,024 workers, cells | reuse ratio | 0.364 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-1-13-b829e2`, `20261021T133052Z-8e80db5-2-14-7cfdc6`, `20261021T133052Z-8e80db5-3-15-c3e895` |
 | routing-quality | 1,024 workers, cairn | reuse ratio | 0.316 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-20da5b`, `20261021T133052Z-8e80db5-2-17-ba9b2a`, `20261021T133052Z-8e80db5-3-18-88947c` |
-<!-- results:routing-quality:end -->
+| routing-quality | 1,024 workers, oracle | reuse ratio | 0.343 (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-19-4a3dd2`, `20261021T133052Z-8e80db5-3-21-b7442d`, `20261021T133054Z-8e80db5-2-20-d6fcb0` |
+| routing-quality | 256 workers, random | simulated time to first token, median | 37 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-3-3-0ad5b7`, `20261021T133052Z-8e80db5-1-1-75dd70`, `20261021T133052Z-8e80db5-2-2-6a74bc` |
+| routing-quality | 256 workers, least-loaded | simulated time to first token, median | 35 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-4-3ae2fa`, `20261021T133052Z-8e80db5-2-5-9cc77a`, `20261021T133055Z-8e80db5-3-6-bd971f` |
+| routing-quality | 256 workers, full replica of the index | simulated time to first token, median | 85 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-10-5cc257`, `20261021T133052Z-8e80db5-2-11-0598a1`, `20261021T133053Z-8e80db5-3-12-5bf378` |
+| routing-quality | 256 workers, cells | simulated time to first token, median | 4,498 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-2-14-1e33aa`, `20261021T133052Z-8e80db5-3-15-a59f43`, `20261021T204902Z-8e80db5-1-13-60d58d` |
+| routing-quality | 256 workers, cairn | simulated time to first token, median | 92 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-b43557`, `20261021T133052Z-8e80db5-2-17-235045`, `20261021T133052Z-8e80db5-3-18-cd0ba0` |
+| routing-quality | 256 workers, oracle | simulated time to first token, median | 295 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-19-dbfbdb`, `20261021T133052Z-8e80db5-2-20-5c1d76`, `20261021T133052Z-8e80db5-3-21-4d5046` |
+| routing-quality | 1,024 workers, random | simulated time to first token, median | 38 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-1-4d7003`, `20261021T133052Z-8e80db5-2-2-2f2652`, `20261021T133052Z-8e80db5-3-3-5c9fc4` |
+| routing-quality | 1,024 workers, least-loaded | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133054Z-8e80db5-1-4-d2570d`, `20261021T133054Z-8e80db5-2-5-3ad84a`, `20261021T133054Z-8e80db5-3-6-31152b` |
+| routing-quality | 1,024 workers, full replica of the index | simulated time to first token, median | 48 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-3-12-f4d8b3`, `20261021T133054Z-8e80db5-1-10-779f1a`, `20261021T133054Z-8e80db5-2-11-049c55` |
+| routing-quality | 1,024 workers, cells | simulated time to first token, median | 220 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133051Z-8e80db5-1-13-b829e2`, `20261021T133052Z-8e80db5-2-14-7cfdc6`, `20261021T133052Z-8e80db5-3-15-c3e895` |
+| routing-quality | 1,024 workers, cairn | simulated time to first token, median | 56 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-16-20da5b`, `20261021T133052Z-8e80db5-2-17-ba9b2a`, `20261021T133052Z-8e80db5-3-18-88947c` |
+| routing-quality | 1,024 workers, oracle | simulated time to first token, median | 39 ms (median of 3) | simulation, cost model calibrated on vLLM | `20261021T133052Z-8e80db5-1-19-4a3dd2`, `20261021T133052Z-8e80db5-3-21-b7442d`, `20261021T133054Z-8e80db5-2-20-d6fcb0` |
+<!-- results:routing-quality:all:end -->
 
 What the trace itself allows:
 
@@ -144,12 +209,19 @@ What the trace itself allows:
 | trace | requests starting with one of the 3 most common first blocks | share of requests | 99.9% | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
 <!-- results:trace:end -->
 
-Two results stand out. First, the sharded index loses nothing: on every fleet
-size, Cairn's routing quality matches that of a full copy of the index on every
-router, and of the oracle. Second, on this trace any cache-aware routing gains
-little over random, and nothing on the largest fleets, while its time to first
-token is higher (requests queue at the workers that hold their prefixes). The
-reasons are in the trace, not in the index. Almost every request begins with one
+Three results stand out. First, the sharded index loses nothing: on every
+fleet size, Cairn's routing quality is that of a full copy of the index on
+every router. Second, on this trace the gain from routing by cache is small:
+on the smaller fleets Cairn, the full replica and the oracle reuse a little
+more than random routing, and on the two largest fleets no index-based policy
+reuses more than random, and some reuse less, while time to first token is
+higher for all of them (requests queue at the workers that hold their
+prefixes). On the 256-worker fleet even the oracle reuses less than random;
+these runs do not explain why (one candidate is evictions on the workers it
+concentrates requests on, which was not measured). Third, cells (independent
+groups of workers) reach the highest reuse on the largest fleets, by sending
+each prefix to few workers, at a time to first token far above every other
+policy. The reasons for the small gains are in the trace, not in the index. Almost every request begins with one
 of three system prompts, which every worker soon holds whatever the routing.
 And most of the rest of the trace's reuse comes from conversations continuing
 earlier requests, which a replay fast enough to load the fleet compresses so
@@ -169,6 +241,9 @@ workload with more per-conversation reuse and its timing intact.
 - **Service times.** The calibrated cost model comes from measurements of a
   real vLLM server; the model form used is the one that met an accuracy bar
   fixed before measuring.
+- **Tenants.** The agent keys a sequence stored with a LoRA adapter or a cache
+  salt in that tenant's namespace, but the router does not yet derive tenant
+  namespaces from requests, so such blocks are indexed and never matched.
 
 ## Not yet measured
 

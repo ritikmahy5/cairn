@@ -63,7 +63,8 @@ def ms(v):
 
 def sel(workers, policy):
     return {"extra.labels.workers": workers, "extra.policy": policy}
-# (experiment, setting shown, selection, metric, format, mode note)
+# (experiment, setting shown, selection, metric, format, mode note); rows in
+# DETAIL below go to docs/results.md only.
 ROWS = [
     ("staleness", "no injected ingest lag", fault("link_delay", delay_ms=0), "reuse_ratio", "{:.3f}", SIM),
     ("staleness", "1 s ingest lag", fault("link_delay", delay_ms=1000), "reuse_ratio", "{:.3f}", SIM),
@@ -94,6 +95,13 @@ ROWS = [
     ("segment-length", "segments of 16 blocks", {"extra.labels.segment_len": 16}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 256 blocks", {"extra.labels.segment_len": 256}, "segments_per_request", "{:.1f}", SIM),
 ]
+
+POLICIES = [("random", "random"), ("least_loaded", "least-loaded"), ("full_replica", "full replica of the index"),
+            ("cells", "cells"), ("cairn", "cairn"), ("oracle", "oracle")]
+DETAIL = [(exp, f"{n:,} workers, {name}", sel(n, pol), metric, fmt, CAL)
+          for exp, sizes in (("routing-quality-sensitivity", (8, 16, 32, 64)), ("routing-quality", (256, 1024)))
+          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms))
+          for n in sizes for pol, name in POLICIES]
 
 METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
@@ -162,11 +170,11 @@ def trace_rows() -> list:
                       f"{top3 / len(rows):.1%} | computed from the trace | {cite} |")]
 
 
-def render(results: Path, cairn_sim: str) -> list:
+def render(results: Path, cairn_sim: str, rows=None) -> list:
     """Every row, as (experiment, table line)."""
     cache = {}
     out = []
-    for experiment, setting, where, metric, fmt, mode in ROWS:
+    for experiment, setting, where, metric, fmt, mode in (ROWS if rows is None else rows):
         if experiment not in cache:
             cache[experiment], _ = load_runs(results / experiment, False, cairn_sim)
         runs = [r for r in cache[experiment] if all(path(r["summary"], k) == v for k, v in where.items())]
@@ -177,7 +185,7 @@ def render(results: Path, cairn_sim: str) -> list:
         shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
-    return out + recovery_rows(results) + trace_rows()
+    return out + (recovery_rows(results) + trace_rows() if rows is None else [])
 
 
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
@@ -201,6 +209,7 @@ def main() -> int:
         print(f"render_results: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
     rows = render(Path(args.results), args.cairn_sim)
+    detail = render(Path(args.results), args.cairn_sim, DETAIL)
     stale = []
     readme = ROOT / "README.md"
     files = {readme: fill(readme.read_text(), BEGIN, END, [line for _, line in rows], "README.md")}
@@ -211,6 +220,10 @@ def main() -> int:
             b, e = f"<!-- results:{experiment}:begin -->", f"<!-- results:{experiment}:end -->"
             if b in text:
                 text = fill(text, b, e, [line for x, line in rows if x == experiment], "docs/results.md")
+        for experiment in sorted({e for e, _ in detail}):
+            b, e = f"<!-- results:{experiment}:all:begin -->", f"<!-- results:{experiment}:all:end -->"
+            if b in text:
+                text = fill(text, b, e, [line for x, line in detail if x == experiment], "docs/results.md")
         files[doc] = text
     for f, text in files.items():
         if f.read_text() != text:
