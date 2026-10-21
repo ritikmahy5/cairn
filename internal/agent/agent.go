@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/digest"
@@ -116,13 +117,26 @@ type EngineEvent struct {
 	TokenIDs  []uint32
 	BlockSize uint32
 	Tier      uint8
+	// Tenant, on a store that starts a sequence, is the LoRA adapter and
+	// cache salt the engine hashed it with; nil means the agent's own
+	// namespace. Later blocks of the sequence inherit their first block's.
+	Tenant *Tenant
 	// Seq numbers the engine's events 1, 2, 3, ... so the agent can tell
 	// when it missed some; 0 means the engine does not number its events.
 	Seq uint64
 }
 
+// Tenant is what, besides the model, separates one engine request's cache
+// from another's. Blocks of different tenants never match, so each tenant
+// gets its own namespace: the agent's with LoRAID and TenantSalt replaced.
+type Tenant struct {
+	LoRA string
+	Salt []byte
+}
+
 type block struct {
 	key   keys.BlockKey
+	ns    keys.NamespaceID
 	depth uint32
 	head  keys.BlockKey // first key of the block's segment
 	tier  uint8
@@ -172,7 +186,8 @@ func (s Stats) Plus(o Stats) Stats {
 type Agent struct {
 	cfg       Config
 	ns        keys.NamespaceID
-	blocks    map[uint64]block // by engine hash
+	tenants   map[string]keys.NamespaceID // by LoRA and salt
+	blocks    map[uint64]block            // by engine hash
 	resident  map[keys.BlockKey]uint8
 	opVersion uint64
 	// views holds the agent's state under each shard map it follows, oldest
@@ -284,7 +299,7 @@ func New(cfg Config) *Agent {
 	if err := cfg.Validate(); err != nil {
 		panic(err)
 	}
-	a := &Agent{cfg: cfg, ns: cfg.Namespace.ID()}
+	a := &Agent{cfg: cfg, ns: cfg.Namespace.ID(), tenants: map[string]keys.NamespaceID{}}
 	a.reset()
 	return a
 }
@@ -375,7 +390,7 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 		a.stats.InvalidEvents++
 		return nil
 	}
-	var parent block
+	parent := block{ns: a.namespace(ev.Tenant)}
 	if ev.HasParent {
 		p, ok := a.blocks[ev.ParentHash]
 		if !ok {
@@ -388,8 +403,8 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 	}
 	var out []sm.Envelope
 	for i, h := range ev.BlockHashes {
-		b := block{tier: ev.Tier}
-		b.key = keys.DeriveKey(a.ns, parent.key, ev.TokenIDs[i*bs:(i+1)*bs], nil)
+		b := block{tier: ev.Tier, ns: parent.ns}
+		b.key = keys.DeriveKey(b.ns, parent.key, ev.TokenIDs[i*bs:(i+1)*bs], nil)
 		if ev.HasParent || i > 0 {
 			b.depth = parent.depth + 1
 		}
@@ -412,6 +427,22 @@ func (a *Agent) stored(now sm.Time, ev EngineEvent) []sm.Envelope {
 		parent = b
 	}
 	return out
+}
+
+// namespace returns the namespace of a sequence stored for tenant t.
+func (a *Agent) namespace(t *Tenant) keys.NamespaceID {
+	if t == nil {
+		return a.ns
+	}
+	k := strconv.Itoa(len(t.LoRA)) + ":" + t.LoRA + string(t.Salt)
+	id, ok := a.tenants[k]
+	if !ok {
+		n := a.cfg.Namespace
+		n.LoRAID, n.TenantSalt = t.LoRA, t.Salt
+		id = n.ID()
+		a.tenants[k] = id
+	}
+	return id
 }
 
 // remove deletes b from the resident set, if it is there, and queues the
@@ -438,7 +469,7 @@ func (a *Agent) add(now sm.Time, b block, op sm.Op) []sm.Envelope {
 			st.pendingSince = now
 		}
 		st.pending = append(st.pending, sm.Mutation{
-			Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: op, Tier: b.tier,
+			Key: b.key, Namespace: b.ns, Depth: b.depth, OpVersion: a.opVersion, Op: op, Tier: b.tier,
 		})
 		if len(st.pending) >= a.cfg.MaxBatch || a.cfg.BatchDelay == 0 {
 			out = append(out, a.flush(now, st)...)
@@ -550,7 +581,7 @@ func (a *Agent) snapshot(from sm.NodeID, req *sm.SnapshotRequest) []sm.Envelope 
 			continue
 		}
 		seen[b.key] = true
-		ms = append(ms, sm.Mutation{Key: b.key, Namespace: a.ns, Depth: b.depth, OpVersion: a.opVersion, Op: sm.OpPut, Tier: tier})
+		ms = append(ms, sm.Mutation{Key: b.key, Namespace: b.ns, Depth: b.depth, OpVersion: a.opVersion, Op: sm.OpPut, Tier: tier})
 	}
 	slices.SortFunc(ms, func(x, y sm.Mutation) int { return bytes.Compare(x.Key[:], y.Key[:]) })
 	a.stats.Snapshots++
