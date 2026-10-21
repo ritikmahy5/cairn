@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""Writes the README's results table from the run directories.
+"""Writes the results tables of the README and docs/results.md from the runs.
 
     python analysis/render_results.py [--results DIR] [--cairn-sim BIN] [--check]
 
-Every number in the README's results section is written by this script,
-between the markers <!-- results:begin --> and <!-- results:end -->, from
-summary.json files of runs that pass `cairn-sim check`, were built from a
-clean tree and passed every invariant. Each row names the runs it was
-computed from. The rows are declared in ROWS below: an experiment, which runs
-(by their labels), which metric, and how the runs combine (the median over
-seeds). A row no usable run matches is an error, not a missing line.
+Every number in those tables is written by this script, from summary.json
+files of runs that pass `cairn-sim check`, were built from a clean tree and
+passed every invariant; each row names the runs it was computed from. The
+README gets every row between <!-- results:begin --> and <!-- results:end -->;
+docs/results.md gets each experiment's rows between
+<!-- results:<experiment>:begin --> and <!-- results:<experiment>:end -->. The
+rows are declared in ROWS below: an experiment, which runs (by their labels),
+which metric, and how the runs combine (the median over seeds). A row no
+usable run matches is an error, not a missing line. Rows about the trace
+itself are computed from the trace file, whose SHA-256 must be the one
+scripts/fetch_traces.sh records, and cite it.
 
---check exits non-zero if the README is not what the runs produce.
+--check exits non-zero if a file is not what the runs produce.
 """
 
 import argparse
+import hashlib
 import json
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -48,6 +54,15 @@ def fault(kind: str, **fields):
 
 
 SIM = "simulation, synthetic cost model"
+CAL = "simulation, cost model calibrated on vLLM"
+
+
+def ms(v):
+    return f"{v / 1e6:,.0f} ms"
+
+
+def sel(workers, policy):
+    return {"extra.labels.workers": workers, "extra.policy": policy}
 # (experiment, setting shown, selection, metric, format, mode note)
 ROWS = [
     ("staleness", "no injected ingest lag", fault("link_delay", delay_ms=0), "reuse_ratio", "{:.3f}", SIM),
@@ -62,6 +77,19 @@ ROWS = [
     ("fault-recovery", "re-sharding 8 to 10 shards, routers told 15 s late", fault("reshard"), "reuse_ratio", "{:.3f}", SIM),
     ("staleness", "every agent cut off from every replica for 30 s, anti-entropy every 5 s",
      dict(fault("partition", until_s=90), **{"extra.labels.anti_entropy_interval_s": 5}), "index_false_negative", "{:.3f}", SIM),
+    ("routing-quality-sensitivity", "16 workers, random", sel(16, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "16 workers, full replica of the index", sel(16, "full_replica"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "16 workers, cairn", sel(16, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "16 workers, oracle", sel(16, "oracle"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "64 workers, random", sel(64, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "64 workers, cairn", sel(64, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-sensitivity", "16 workers, random", sel(16, "random"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality-sensitivity", "16 workers, cairn", sel(16, "cairn"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality", "256 workers, random", sel(256, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality", "256 workers, cairn", sel(256, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality", "256 workers, oracle", sel(256, "oracle"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality", "1,024 workers, random", sel(1024, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality", "1,024 workers, cairn", sel(1024, "cairn"), "reuse_ratio", "{:.3f}", CAL),
     ("segment-length", "segments of 1 block", {"extra.labels.segment_len": 1}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 16 blocks", {"extra.labels.segment_len": 16}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 256 blocks", {"extra.labels.segment_len": 256}, "segments_per_request", "{:.1f}", SIM),
@@ -70,6 +98,7 @@ ROWS = [
 METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
     "index_false_negative": "index false negatives", "segments_per_request": "index lookups per request",
+    "ttft_ns.p50": "simulated time to first token, median",
 }
 
 
@@ -97,14 +126,44 @@ def recovery_rows(results: Path) -> list:
         r = rows[0]
         value = "not within the run" if r["recovered_after_s"] is None else f"{r['recovered_after_s']} s after the {r['measured_from']}"
         ids = ", ".join(f"`{i}`" for i in r["runs"])
-        lines.append(f"| fault-recovery | {setting} | recovery time (reuse back within 5% of fault-free for 30 s) | "
-                     f"{value} (median curve of {r['seeds']} seeds) | {SIM} | {ids} |")
+        lines.append(("fault-recovery", f"| fault-recovery | {setting} | recovery time (reuse back within 5% of fault-free for 30 s) | "
+                                        f"{value} (median curve of {r['seeds']} seeds) | {SIM} | {ids} |"))
     return lines
 
 
-def render(results: Path, cairn_sim: str) -> str:
+TRACE = "traces/mooncake/mooncake_trace.jsonl"
+
+
+def trace_rows() -> list:
+    """Facts about the trace itself, cited by the file's SHA-256."""
+    data = (ROOT / TRACE).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    recorded = re.search(r"mooncake_trace\.jsonl ([0-9a-f]{64})", (ROOT / "scripts" / "fetch_traces.sh").read_text())
+    if not recorded or recorded.group(1) != digest:
+        raise SystemExit(f"render_results: {TRACE} is not the trace scripts/fetch_traces.sh records")
+    rows = [json.loads(line) for line in data.decode().splitlines() if line.strip()]
+    seen, reused, total, first = set(), 0, 0, {}
+    for r in rows:
+        ids, n = r["hash_ids"], r["input_length"]
+        k = 0
+        # A trace id stands for 512 tokens; a partial last block is never reused.
+        while k < len(ids) and (k < len(ids) - 1 or n % 512 == 0) and ids[k] in seen:
+            k += 1
+        reused, total = reused + k * 512, total + n
+        first[ids[0]] = first.get(ids[0], 0) + 1
+        seen.update(ids)
+    top3 = sum(sorted(first.values(), reverse=True)[:3])
+    cite = f"trace `{TRACE}` (SHA-256 `{digest[:12]}…`)"
+    return [("trace", f"| trace | every block ever computed cached on every worker at once | reuse ceiling | {reused / total:.3f} | "
+                      f"computed from the trace | {cite} |"),
+            ("trace", f"| trace | requests starting with one of the 3 most common first blocks | share of requests | "
+                      f"{top3 / len(rows):.1%} | computed from the trace | {cite} |")]
+
+
+def render(results: Path, cairn_sim: str) -> list:
+    """Every row, as (experiment, table line)."""
     cache = {}
-    lines = ["| Experiment | Setting | Metric | Value | Mode | Runs |", "|---|---|---|---|---|---|"]
+    out = []
     for experiment, setting, where, metric, fmt, mode in ROWS:
         if experiment not in cache:
             cache[experiment], _ = load_runs(results / experiment, False, cairn_sim)
@@ -113,37 +172,54 @@ def render(results: Path, cairn_sim: str) -> str:
         if not runs or any(v is None for v in values):
             raise SystemExit(f"render_results: no usable {experiment} run has {metric} for {where}")
         value = statistics.median(values)
-        shown = fmt.format(value) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
+        shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
-        lines.append(f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |")
-    lines += recovery_rows(results)
-    return "\n".join(lines) + "\n"
+        out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
+    return out + recovery_rows(results) + trace_rows()
+
+
+HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
+
+
+def fill(text: str, begin: str, end: str, lines: list, name: str) -> str:
+    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+        raise SystemExit(f"render_results: {name} needs exactly one {begin} … {end} section")
+    head, rest = text.split(begin)
+    _, tail = rest.split(end)
+    return head + begin + "\n" + "\n".join(HEADER + lines) + "\n" + end + tail
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", default=str(ROOT / "results"))
     p.add_argument("--cairn-sim", default=str(ROOT / "bin" / "cairn-sim"))
-    p.add_argument("--readme", default=str(ROOT / "README.md"))
     p.add_argument("--check", action="store_true")
     args = p.parse_args()
     if not Path(args.cairn_sim).is_file():
         print(f"render_results: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
-    readme = Path(args.readme).read_text()
-    if readme.count(BEGIN) != 1 or readme.count(END) != 1 or readme.index(BEGIN) > readme.index(END):
-        print(f"render_results: {args.readme} needs exactly one {BEGIN} … {END} section", file=sys.stderr)
-        return 1
-    head, rest = readme.split(BEGIN)
-    _, tail = rest.split(END)
-    updated = head + BEGIN + "\n" + render(Path(args.results), args.cairn_sim) + END + tail
+    rows = render(Path(args.results), args.cairn_sim)
+    stale = []
+    readme = ROOT / "README.md"
+    files = {readme: fill(readme.read_text(), BEGIN, END, [line for _, line in rows], "README.md")}
+    doc = ROOT / "docs" / "results.md"
+    if doc.exists():
+        text = doc.read_text()
+        for experiment in sorted({e for e, _ in rows}):
+            b, e = f"<!-- results:{experiment}:begin -->", f"<!-- results:{experiment}:end -->"
+            if b in text:
+                text = fill(text, b, e, [line for x, line in rows if x == experiment], "docs/results.md")
+        files[doc] = text
+    for f, text in files.items():
+        if f.read_text() != text:
+            stale.append(f)
+            if not args.check:
+                f.write_text(text)
     if args.check:
-        if updated != readme:
-            print("render_results: the README's results section is not what the runs produce", file=sys.stderr)
-            return 1
-        return 0
-    Path(args.readme).write_text(updated)
-    print(f"wrote the results section of {args.readme}")
+        for f in stale:
+            print(f"render_results: {f.relative_to(ROOT)} is not what the runs produce", file=sys.stderr)
+        return 1 if stale else 0
+    print("wrote " + (", ".join(str(f.relative_to(ROOT)) for f in stale) or "nothing (already up to date)"))
     return 0
 
 
