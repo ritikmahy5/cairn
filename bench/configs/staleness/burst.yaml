@@ -1,0 +1,28 @@
+# Loss bursts beyond the replay buffer, with and without anti-entropy:
+# every agent is cut off from every replica at 60 s for 1, 5, 15 or 30 s.
+# Independent losses are repaired by retransmission (see loss.yaml); a
+# burst lets more batches pile up than the replay buffer of 4 holds, so
+# only anti-entropy can repair what the replicas missed.
+# Simulation: times are virtual and the cost model is synthetic.
+experiment: staleness
+mode: des
+seed: 1
+duration_s: 180
+warmup_s: 20
+fleet: { workers: 256, capacity_blocks: 4000, max_concurrency: 8 }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: { process: poisson, rate_per_s: 30 }
+    system_prompts: { count: 50, zipf_s: 1.0, tokens: 1024 }
+    documents: { count: 500, zipf_s: 0.8, tokens: 2048, probability: 0.3 }
+    conversations: { mean_turns: 3, user_tokens_min: 64, user_tokens_max: 512, output_tokens_min: 64, output_tokens_max: 512, think_time_s: 10 }
+router: { replicas: 2, policy: cairn }
+index: { shards: 8, replicas: 2, segment_len: 16, replay_buffer_batches: 4 }
+faults:
+  - { kind: partition, at_s: 60, until_s: 61, from: agents, to: replicas }
+sweep:
+  faults[0].until_s: [61, 65, 75, 90]
+  index.anti_entropy_interval_s: [0, 5]
+  seed: [1, 2, 3]
