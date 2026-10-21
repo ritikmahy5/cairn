@@ -92,8 +92,8 @@ func TestRealRecordingsDecode(t *testing.T) {
 				t.Errorf("stream saw %d engine restarts in one recording: %+v", st.Restarts, st)
 			}
 			t.Logf("vLLM %s: %d messages; translator %+v; agent %+v", meta.VLLMVersion, len(msgs), tr.Stats(), a.Stats())
-			if s := a.Stats(); s.InvalidEvents != 0 {
-				t.Fatalf("agent rejected %d events", s.InvalidEvents)
+			if s := a.Stats(); s.InvalidEvents != 0 || s.UnknownParent != 0 || s.UnknownBlock != 0 || s.EventGaps != 0 {
+				t.Fatalf("agent could not follow the recording: %+v", s)
 			}
 		})
 	}

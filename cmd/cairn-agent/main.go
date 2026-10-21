@@ -158,7 +158,9 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		}
 		return nil
 	}
-	if o.metrics != "" {
+	if o.metrics == "" {
+		log.Warn("no -vllm-metrics: no load reports to the routers, and an engine restart that its event stream does not show goes unnoticed")
+	} else {
 		go reportLoad(ctx, log, o.metrics, setup.Ms(float64(cfg.Router.LoadSampleMs)), host, func() error {
 			// A restarted engine's cache is empty whether or not it has
 			// published anything yet.
@@ -225,6 +227,7 @@ func reportLoad(ctx context.Context, log *slog.Logger, url string, interval time
 		if detector.Observe(m) {
 			log.Warn("vLLM restarted (its prompt-token counter went down); the agent starts a new incarnation")
 			if err := restarted(); err != nil {
+				log.Error("could not tell the agent the engine restarted; stopping load reports", "err", err)
 				return
 			}
 		}
