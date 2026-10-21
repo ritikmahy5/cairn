@@ -420,10 +420,10 @@ def goodput(run, slo_ns):
 
 def plot_routing_quality(experiment: str, runs, excluded, out_dir: Path) -> Path:
     """Per policy and fleet size: reuse ratio, oracle gap, simulated TTFT p50/p99, goodput at the TTFT target."""
-    slo = json.loads((Path(__file__).resolve().parent.parent / "bench/configs/routing-quality/slo.json").read_text())
+    slo = json.loads((Path(__file__).resolve().parent.parent / "bench/configs" / experiment / "slo.json").read_text())
     slo_ns = slo["ttft_slo_ms"] * 1e6
     sizes = sorted({r["summary"]["extra"]["labels"]["workers"] for r in runs})
-    fig, axes = plt.subplots(len(sizes), 4, figsize=(18, 4 * len(sizes)), squeeze=False)
+    fig, axes = plt.subplots(len(sizes), 4, figsize=(18, 3.6 * len(sizes)), squeeze=False)
     for row, n in zip(axes, sizes):
         order, groups = by_policy([r for r in runs if r["summary"]["extra"]["labels"]["workers"] == n])
         panels = [("reuse ratio", lambda r: r["summary"]["reuse_ratio"]),
@@ -478,7 +478,7 @@ def main() -> int:
     segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
     if args.experiment == "staleness":
         png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
-    elif args.experiment == "routing-quality":
+    elif args.experiment in ("routing-quality", "routing-quality-sensitivity"):
         png = plot_routing_quality(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "fault-recovery":
         png = plot_fault_recovery(args.experiment, runs, excluded, experiment_dir / "figures")
