@@ -1,13 +1,14 @@
 # Fault recovery: agents cut off from shard 0
-# Steady state, the fault at 60 s, healed at 90 s (where the fault heals),
-# run to 180 s, three seeds. Simulation: times are virtual and the cost
-# model is synthetic. reference.yaml is the same fleet without faults, and
-# with least-loaded routing, for comparison.
+# Steady state, the fault at 120 s (after the fleet's load has levelled
+# off), healed at 150 s where the fault heals, run to 300 s, five seeds.
+# Simulation: times are virtual and the cost model is synthetic.
+# reference.yaml is the same fleet without faults, and with least-loaded
+# routing, for comparison.
 experiment: fault-recovery
 mode: des
 seed: 1
-duration_s: 180
-warmup_s: 30
+duration_s: 300
+warmup_s: 60
 fleet: { workers: 1024, capacity_blocks: 4000, max_concurrency: 8 }
 namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
 workload:
@@ -20,6 +21,6 @@ workload:
 index: { shards: 8, replicas: 2, segment_len: 16, anti_entropy_interval_s: 5, reshard_grace_s: 10 }
 router: { replicas: 2, policy: cairn }
 faults:
-  - { kind: partition, at_s: 60, until_s: 90, from: agents, to: replica-0-* }
+  - { kind: partition, at_s: 120, until_s: 150, from: agents, to: replica-0-* }
 sweep:
-  seed: [1, 2, 3]
+  seed: [1, 2, 3, 4, 5]
