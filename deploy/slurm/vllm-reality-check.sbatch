@@ -20,6 +20,8 @@
 # (model downloads, compiled kernels) goes under CACHE, by default
 # $CAIRN/.cache, so nothing is written to the home directory.
 #
+# STEPS="record", or STEPS="calibrate", runs one part only.
+#
 #   CAIRN=$PWD VENV=/scratch/$USER/venvs/vllm-0.32 MODULES=python/3.13.5 \
 #     sbatch --partition=gpu --gres=gpu:1 deploy/slurm/vllm-reality-check.sbatch
 #
@@ -97,19 +99,28 @@ start_server() { # extra vllm serve arguments...
 slug=$(echo "$MODEL" | tr '/A-Z' '-a-z' | tr -cd 'a-z0-9.-')
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
-echo "== 1. recording the KV-event stream"
-start_server --num-gpu-blocks-override 256 --max-model-len 2048 --kv-events-config \
-	"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$EVENTS\", \"replay_endpoint\": \"tcp://*:$REPLAY\"}"
-rec="testdata/real_vllm_$(date -u +%Y%m%d)_${slug}.msgpack"
-"$PY" scripts/record_vllm_events.py --endpoint "tcp://127.0.0.1:$EVENTS" --replay "tcp://127.0.0.1:$REPLAY" \
-	--server "http://127.0.0.1:$PORT" --drive 400 --seconds 20 --out "$rec"
-stop_server
+# STEPS chooses the parts to run; CALIBRATE_ARGS are extra arguments for
+# calibrate_vllm.py, e.g. a grid reaching longer contexts.
+STEPS=${STEPS:-record calibrate}
+CALIBRATE_ARGS=${CALIBRATE_ARGS:-}
 
-echo "== 2. measuring prefill and decode times"
-start_server --enable-prompt-tokens-details
-"$PY" scripts/calibrate_vllm.py --server "http://127.0.0.1:$PORT" --out "results/cost-calibration/${stamp}-vllm-calibration"
-stop_server
+if [[ " $STEPS " == *" record "* ]]; then
+	echo "== recording the KV-event stream"
+	start_server --num-gpu-blocks-override 256 --max-model-len 2048 --kv-events-config \
+		"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$EVENTS\", \"replay_endpoint\": \"tcp://*:$REPLAY\"}"
+	rec="testdata/real_vllm_$(date -u +%Y%m%d)_${slug}.msgpack"
+	"$PY" scripts/record_vllm_events.py --endpoint "tcp://127.0.0.1:$EVENTS" --replay "tcp://127.0.0.1:$REPLAY" \
+		--server "http://127.0.0.1:$PORT" --drive 400 --seconds 20 --out "$rec"
+	stop_server
+	echo "recording: $rec ($(wc -c <"$rec") bytes) and $rec.json"
+fi
 
+if [[ " $STEPS " == *" calibrate "* ]]; then
+	echo "== measuring prefill and decode times"
+	start_server --enable-prompt-tokens-details
+	# shellcheck disable=SC2086 # a list of arguments
+	"$PY" scripts/calibrate_vllm.py --server "http://127.0.0.1:$PORT" --out "results/cost-calibration/${stamp}-vllm-calibration" $CALIBRATE_ARGS
+	stop_server
+	echo "calibration: results/cost-calibration/${stamp}-vllm-calibration/"
+fi
 echo "== done"
-echo "recording:   $rec ($(wc -c <"$rec") bytes) and $rec.json"
-echo "calibration: results/cost-calibration/${stamp}-vllm-calibration/"
