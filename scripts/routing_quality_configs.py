@@ -33,11 +33,13 @@ TRACE = "traces/mooncake/mooncake_trace.jsonl"
 POLICIES = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 MAX_CONCURRENCY, CAPACITY_BLOCKS, LOAD = 16, 30000, 0.7
 # The synthetic placeholder in internal/config (Default), for a pipeline check.
-SYNTHETIC = {"a_ms": 5.0, "b_us_per_tok": 60.0, "c_ns_per_tok2": 0.5, "t_decode_ms": 20.0, "provenance": "synthetic"}
+SYNTHETIC = {"a_ms": 5.0, "b_us_per_tok": 60.0, "c_ns_per_tok2": 0.5, "d_us_per_ctx_tok": 0.0, "t_decode_ms": 20.0,
+             "provenance": "synthetic"}
 
 
 def prefill_ms(c, new, ctx):
-    return c["a_ms"] + c["b_us_per_tok"] * 1e-3 * new + c["c_ns_per_tok2"] * 1e-6 * new * ctx
+    return (c["a_ms"] + c["b_us_per_tok"] * 1e-3 * new + c["c_ns_per_tok2"] * 1e-6 * new * ctx
+            + c.get("d_us_per_ctx_tok", 0.0) * 1e-3 * ctx)
 
 
 def main():
@@ -76,7 +78,7 @@ fleet:
   workers: {n}
   capacity_blocks: {CAPACITY_BLOCKS}
   max_concurrency: {MAX_CONCURRENCY}
-  cost_model: {{ kind: linear_attn, a_ms: {cost['a_ms']}, b_us_per_tok: {cost['b_us_per_tok']}, c_ns_per_tok2: {cost['c_ns_per_tok2']}, t_decode_ms: {cost['t_decode_ms']}, provenance: "{cost['provenance']}" }}
+  cost_model: {{ kind: linear_attn, a_ms: {cost['a_ms']}, b_us_per_tok: {cost['b_us_per_tok']}, c_ns_per_tok2: {cost['c_ns_per_tok2']}, d_us_per_ctx_tok: {cost.get('d_us_per_ctx_tok', 0.0)}, t_decode_ms: {cost['t_decode_ms']}, provenance: "{cost['provenance']}" }}
 namespace: {{ model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }}
 workload:
   kind: mooncake
