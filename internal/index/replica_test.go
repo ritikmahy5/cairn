@@ -290,3 +290,39 @@ func TestLookupsUnderAnotherShardMapGetNoMatches(t *testing.T) {
 		t.Fatalf("response %+v", resp)
 	}
 }
+
+// A gap nobody answers is asked about less and less often: each replay
+// request that moved nothing doubles the wait (from ReplayRetry, 10 ms
+// here), and progress starts it over.
+func TestUnansweredReplayRequestsBackOff(t *testing.T) {
+	r := NewReplica(testConfig())
+	ms := sm.Time(time.Millisecond)
+	b := func(seq uint64, k byte) *sm.MutationBatch {
+		return &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: seq, Mutations: []sm.Mutation{put(key(k), seq)}}
+	}
+	var asks []sm.Time
+	ask := func(now sm.Time, out []sm.Envelope) {
+		for _, e := range out {
+			if a, ok := e.Msg.(*sm.Ack); ok && a.NeedsReplay {
+				asks = append(asks, now)
+			}
+		}
+	}
+	ask(0, r.Handle(0, "agent-1", b(2, 2))) // seq 1 missing
+	for now := sm.Time(0); now <= 400*ms; now += ms {
+		ask(now, r.Tick(now))
+	}
+	if want := []sm.Time{0, 10 * ms, 30 * ms, 70 * ms, 150 * ms, 310 * ms}; !slices.Equal(asks, want) {
+		t.Fatalf("replay requests at %v, want %v", asks, want)
+	}
+	// The gap is filled; a new one is asked about at the base rate again.
+	r.Handle(401*ms, "agent-1", b(1, 1))
+	asks = nil
+	ask(402*ms, r.Handle(402*ms, "agent-1", b(4, 4)))
+	for now := 403 * ms; now <= 430*ms; now += ms {
+		ask(now, r.Tick(now))
+	}
+	if want := []sm.Time{402 * ms, 412 * ms}; !slices.Equal(asks, want) {
+		t.Fatalf("after progress: replay requests at %v, want %v", asks, want)
+	}
+}

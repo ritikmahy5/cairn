@@ -90,6 +90,12 @@ type stream struct {
 	early     map[uint64]*sm.MutationBatch
 	askedAt   sm.Time // last replay request
 	asked     bool
+	// unanswered counts replay requests in a row that moved nothing:
+	// each doubles the wait before the next, so a gap only anti-entropy
+	// can close (the agent no longer holds the batches) is not asked for
+	// every ReplayRetry forever.
+	unanswered uint
+	askedWM    uint64 // the watermark when the last replay was asked for
 }
 
 type forgotten struct {
@@ -286,17 +292,32 @@ func (r *Replica) drainEarly(now sm.Time, st *stream) {
 		r.applyBatch(now, st, b) // skips whatever the watermark already covers
 	}
 	if len(st.early) == 0 {
-		st.asked = false
+		st.asked, st.unanswered = false, 0
 	}
 }
 
+// maxReplayBackoff bounds the doubling of the replay retry interval:
+// 2^8 x ReplayRetry (about 5 s at the default 20 ms).
+const maxReplayBackoff = 8
+
+// replayWait is how long after its last replay request a stream asks again.
+func (r *Replica) replayWait(st *stream) time.Duration {
+	return r.cfg.ReplayRetry << min(st.unanswered, maxReplayBackoff)
+}
+
 // ack acknowledges the stream's watermark and, while a gap is open, asks
-// for the missing batches (at most once per ReplayRetry).
+// for the missing batches: at most once per ReplayRetry, backing off while
+// requests go unanswered.
 func (r *Replica) ack(now sm.Time, id sm.StreamID, st *stream) *sm.Ack {
 	a := &sm.Ack{Stream: id, Watermark: st.watermark}
-	if len(st.early) > 0 && (!st.asked || now.Sub(st.askedAt) >= r.cfg.ReplayRetry) {
+	if len(st.early) > 0 && (!st.asked || now.Sub(st.askedAt) >= r.replayWait(st)) {
 		a.NeedsReplay, a.ReplayFrom = true, st.watermark+1
-		st.asked, st.askedAt = true, now
+		if st.asked && st.watermark == st.askedWM {
+			st.unanswered++
+		} else {
+			st.unanswered = 0
+		}
+		st.asked, st.askedAt, st.askedWM = true, now, st.watermark
 		r.stats.ReplayRequests++
 	}
 	return a
@@ -518,7 +539,7 @@ func (r *Replica) Tick(now sm.Time) []sm.Envelope {
 
 	var out []sm.Envelope
 	for _, id := range slices.SortedFunc(maps.Keys(r.streams), compareStreams) {
-		if st := r.streams[id]; len(st.early) > 0 && now.Sub(st.askedAt) >= r.cfg.ReplayRetry {
+		if st := r.streams[id]; len(st.early) > 0 && now.Sub(st.askedAt) >= r.replayWait(st) {
 			out = append(out, sm.Envelope{To: st.agent, Msg: r.ack(now, id, st)})
 		}
 	}
@@ -564,7 +585,7 @@ func (r *Replica) NextTick() (sm.Time, bool) {
 	}
 	for _, st := range r.streams {
 		if len(st.early) > 0 {
-			if t := st.askedAt.Add(r.cfg.ReplayRetry); !ok || t < next {
+			if t := st.askedAt.Add(r.replayWait(st)); !ok || t < next {
 				next, ok = t, true
 			}
 		}
