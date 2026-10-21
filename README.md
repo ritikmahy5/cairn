@@ -13,6 +13,33 @@ they are.
 > **Work in progress.** The code is at an early stage and interfaces change
 > often. Nothing here is ready for production use.
 
+## Results so far
+
+The table below is written by `analysis/render_results.py` from the run
+directories under `results/`; no number in it is typed by hand. Each value
+is the median over the seeds of the runs listed beside it, and only runs
+that pass `cairn-sim check`, come from a clean source tree and passed every
+invariant are used. Simulation results use virtual time and a placeholder
+service-time model, so they compare designs with each other, not with real
+hardware; live results come from every component sharing one laptop.
+
+<!-- results:begin -->
+| Experiment | Setting | Metric | Value | Mode | Runs |
+|---|---|---|---|---|---|
+| staleness | no injected ingest lag | reuse ratio | 0.623 (median of 3) | simulation, synthetic cost model | `20261020T171552Z-75ccbff-1-1-8333a7`, `20261020T171603Z-75ccbff-2-2-1fdd71`, `20261020T171614Z-75ccbff-3-3-4d4889` |
+| staleness | 1 s ingest lag | reuse ratio | 0.615 (median of 3) | simulation, synthetic cost model | `20261020T171734Z-75ccbff-1-10-5f2423`, `20261020T171801Z-75ccbff-2-11-1739e0`, `20261020T171827Z-75ccbff-3-12-76658f` |
+| staleness | 30 s ingest lag | reuse ratio | 0.533 (median of 3) | simulation, synthetic cost model | `20261020T172257Z-75ccbff-1-16-115dc8`, `20261020T173148Z-75ccbff-2-17-bfba14`, `20261020T173844Z-75ccbff-3-18-166985` |
+| staleness | 30 s ingest lag | false-positive reuse | 0.0015 (median of 3) | simulation, synthetic cost model | `20261020T172257Z-75ccbff-1-16-115dc8`, `20261020T173148Z-75ccbff-2-17-bfba14`, `20261020T173844Z-75ccbff-3-18-166985` |
+| staleness | 30 s ingest lag | index false negatives | 0.215 (median of 3) | simulation, synthetic cost model | `20261020T172257Z-75ccbff-1-16-115dc8`, `20261020T173148Z-75ccbff-2-17-bfba14`, `20261020T173844Z-75ccbff-3-18-166985` |
+| fault-recovery | no fault, cairn | reuse ratio | 0.597 (median of 3) | simulation, synthetic cost model | `20261020T171926Z-75ccbff-1-4-e3e3a1`, `20261020T172449Z-75ccbff-2-5-658587`, `20261020T173132Z-75ccbff-3-6-ee9676` |
+| fault-recovery | no fault, least-loaded | reuse ratio | 0.143 (median of 3) | simulation, synthetic cost model | `20261020T171552Z-75ccbff-1-1-98c684`, `20261020T171700Z-75ccbff-2-2-6eac8a`, `20261020T171814Z-75ccbff-3-3-174296` |
+| fault-recovery | routers cut off from one shard for 30 s | reuse ratio | 0.583 (median of 3) | simulation, synthetic cost model | `20261020T171552Z-75ccbff-1-1-4ca3a0`, `20261020T172120Z-75ccbff-2-2-3cf47a`, `20261020T172706Z-75ccbff-3-3-9bc9d8` |
+| fault-recovery | re-sharding 8 to 10 shards, routers told 15 s late | reuse ratio | 0.592 (median of 3) | simulation, synthetic cost model | `20261020T173415Z-75ccbff-1-1-f7d359`, `20261020T174112Z-75ccbff-2-2-535f60`, `20261020T174852Z-75ccbff-3-3-7ef8e9` |
+| segment-length | segments of 1 block | index lookups per request | 140.2 (median of 5) | simulation, synthetic cost model | `20261020T092850Z-a5c7843-1-1`, `20261020T092903Z-a5c7843-2-2`, `20261020T092915Z-a5c7843-3-3`, `20261020T092928Z-a5c7843-4-4`, `20261020T092941Z-a5c7843-5-5` |
+| segment-length | segments of 16 blocks | index lookups per request | 10.4 (median of 5) | simulation, synthetic cost model | `20261020T093032Z-a5c7843-1-11`, `20261020T093038Z-a5c7843-2-12`, `20261020T093044Z-a5c7843-3-13`, `20261020T093050Z-a5c7843-4-14`, `20261020T093056Z-a5c7843-5-15` |
+| segment-length | segments of 256 blocks | index lookups per request | 1.1 (median of 5) | simulation, synthetic cost model | `20261020T093127Z-a5c7843-1-21`, `20261020T093133Z-a5c7843-2-22`, `20261020T093138Z-a5c7843-3-23`, `20261020T093143Z-a5c7843-4-24`, `20261020T093148Z-a5c7843-5-25` |
+<!-- results:end -->
+
 ## Building and testing
 
 Requirements: Go 1.27.3 (any Go 1.21+ downloads it automatically from the
