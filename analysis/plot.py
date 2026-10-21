@@ -379,6 +379,56 @@ def plot_fault_recovery(experiment: str, runs, excluded, out_dir: Path) -> Path:
     return save(fig, experiment, "over_time", runs, excluded, notes, out_dir)
 
 
+def goodput(run, slo_ns):
+    """Requests in the summary's window (arrival in [start, end], as the
+    summary counts them) with simulated TTFT within slo_ns: per second of
+    window, and as a fraction of the window's requests."""
+    s = run["summary"]
+    start, end = s["window_start_ns"], s["window_end_ns"]
+    n = ok = 0
+    with gzip.open(run["dir"] / "requests.jsonl.gz", "rt") as f:
+        for line in f:
+            r = json.loads(line)
+            if start <= r["arrive_ns"] <= end:
+                n += 1
+                ok += r["first_token_ns"] - r["arrive_ns"] <= slo_ns
+    if n != s["requests"]:
+        raise SystemExit(f"plot: {run['dir'].name}: {n} requests in the window, summary says {s['requests']}")
+    return ok / ((end - start) / 1e9), ok / n if n else None
+
+
+def plot_routing_quality(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Per policy and fleet size: reuse ratio, oracle gap, simulated TTFT p50/p99, goodput at the TTFT target."""
+    slo = json.loads((Path(__file__).resolve().parent.parent / "bench/configs/routing-quality/slo.json").read_text())
+    slo_ns = slo["ttft_slo_ms"] * 1e6
+    sizes = sorted({r["summary"]["extra"]["labels"]["workers"] for r in runs})
+    fig, axes = plt.subplots(len(sizes), 4, figsize=(18, 4 * len(sizes)), squeeze=False)
+    for row, n in zip(axes, sizes):
+        order, groups = by_policy([r for r in runs if r["summary"]["extra"]["labels"]["workers"] == n])
+        panels = [("reuse ratio", lambda r: r["summary"]["reuse_ratio"]),
+                  ("oracle gap", lambda r: r["summary"]["oracle_gap"]),
+                  ("simulated TTFT (s), p50 dots / p99 crosses", None),
+                  (f"fraction within the {slo['ttft_slo_ms']:.0f} ms TTFT target", lambda r: goodput(r, slo_ns)[1])]
+        for ax, (title, value) in zip(row, panels):
+            for x, pol in enumerate(order):
+                rs = groups[pol]
+                if value is None:
+                    ax.scatter([x] * len(rs), [r["summary"]["ttft_ns"]["p50"] / 1e9 for r in rs], color="tab:blue", s=14)
+                    ax.scatter([x] * len(rs), [r["summary"]["ttft_ns"]["p99"] / 1e9 for r in rs], color="tab:red", marker="x", s=18)
+                    continue
+                vals = [value(r) for r in rs if value(r) is not None]
+                ax.bar(x, statistics.median(vals), color="lightgray")
+                ax.scatter([x] * len(vals), vals, color="black", s=10, zorder=3)
+            ax.set_xticks(range(len(order)), order, rotation=30, ha="right", fontsize=8)
+            ax.set_title(f"{n} workers: {title}", fontsize=9)
+            ax.grid(alpha=0.3, axis="y")
+            if value is None:
+                ax.set_yscale("log")
+    notes = common_notes(runs) + ["bars: median over seeds", f"cost model {slo['cost_model']['provenance']}"]
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=9)
+    return save(fig, experiment, "by_policy", runs, excluded, notes, out_dir)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("experiment")
@@ -407,6 +457,8 @@ def main() -> int:
     segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
     if args.experiment == "staleness":
         png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif args.experiment == "routing-quality":
+        png = plot_routing_quality(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "fault-recovery":
         png = plot_fault_recovery(args.experiment, runs, excluded, experiment_dir / "figures")
     elif all("offered_per_s" in r["summary"] for r in runs):
