@@ -2,7 +2,8 @@
 # Record a real vLLM's KV-event stream and measure its prefill and decode
 # times, on one GPU. Two servers run one after the other:
 #
-#   1. with a deliberately small KV cache (so blocks get evicted), driven by
+#   1. with a deliberately small KV cache (256 blocks, so blocks get evicted;
+#      the maximum prompt length is cut to what it holds), driven by
 #      chat requests that share prefixes, some with a cache salt, while
 #      scripts/record_vllm_events.py records every event message;
 #   2. with the default cache, measured by scripts/calibrate_vllm.py.
@@ -90,7 +91,7 @@ slug=$(echo "$MODEL" | tr '/A-Z' '-a-z' | tr -cd 'a-z0-9.-')
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
 echo "== 1. recording the KV-event stream"
-start_server --num-gpu-blocks-override 256 --kv-events-config \
+start_server --num-gpu-blocks-override 256 --max-model-len 4096 --kv-events-config \
 	"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$EVENTS\", \"replay_endpoint\": \"tcp://*:$REPLAY\"}"
 rec="testdata/real_vllm_$(date -u +%Y%m%d)_${slug}.msgpack"
 "$PY" scripts/record_vllm_events.py --endpoint "tcp://127.0.0.1:$EVENTS" --replay "tcp://127.0.0.1:$REPLAY" \
