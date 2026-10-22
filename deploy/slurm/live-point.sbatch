@@ -6,8 +6,10 @@
 #
 # This is a template. It has not been run on a cluster yet; check that the
 # cluster allows TCP connections between the job's nodes on the ports
-# below before relying on it. Adjust the #SBATCH lines to the cluster and
-# to the point: nodes = 2 + shards x replicas (+ routers).
+# below before relying on it. Metrics use port 18000, not the usual 9100,
+# which cluster nodes often already serve (a Prometheus node exporter).
+# Adjust the #SBATCH lines to the cluster and to the point:
+# nodes = 2 + shards x replicas (+ routers).
 #
 #   GOOS=linux GOARCH=amd64 make build      # binaries for the cluster, on a shared filesystem
 #   CAIRN=$PWD ETCD=/path/to/etcd CONFIG=bench/configs/index-scaling/live-small.yaml POINT=3 \
@@ -62,14 +64,15 @@ for ((s = 0; s < shards; s++)); do
 	for ((r = 0; r < replicas; r++)); do
 		host=${nodes[$((1 + s * replicas + r))]}
 		srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-index" -etcd "$etcd" -config "$CONFIG" \
-			-node "replica-$s-$r" -listen :7000 -metrics :9100 -metrics-advertise "$host:9100" &
+			-node "replica-$s-$r" -listen :7000 -metrics :18000 -metrics-advertise "$host:18000" &
 		pids+=($!)
 	done
 done
 for ((i = 0; i < routers; i++)); do
 	host=${nodes[$((1 + shards * replicas + i))]}
 	srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-router" -etcd "$etcd" -config "$CONFIG" \
-		-node "router-$((i + 1))" -listen :7100 -advertise "$host:7100" -metrics :9100 &
+		-node "router-$((i + 1))" -listen :7100 -advertise "$host:7100" -metrics :18000 \
+		-metrics-advertise "$host:18000" &
 	pids+=($!)
 done
 for _ in $(seq 60); do "$B/cairnctl" status -etcd "$etcd" -routers "$routers" >/dev/null && break; sleep 2; done
