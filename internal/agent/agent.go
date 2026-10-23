@@ -11,9 +11,14 @@
 //     waiting or BatchDelay after the first, whichever comes first;
 //   - each batch is sent to every replica of the shard and kept in a bounded
 //     replay buffer until all of them acknowledge it. A replica that
-//     reports a gap gets the missing batches again, and batches that stay
-//     unacknowledged are retransmitted after RetransmitAfter, so even a lost
-//     final batch is recovered;
+//     reports a gap gets the missing batches again. A replica that stays
+//     silent longer than its retransmission timeout is sent the newest
+//     batch as a probe: a replica that lost earlier batches answers it with
+//     a gap report, so even a lost final batch is recovered, while one that
+//     is only busy gets one extra batch, not the whole buffer again. The
+//     timeout follows the measured acknowledgement delay and doubles while
+//     probes go unanswered (as TCP's does), so a replica that falls behind
+//     is not buried under copies of what it has yet to read;
 //   - what replay cannot repair, anti-entropy does: every AntiEntropyEvery,
 //     and at once when a replica asks for batches already gone from the
 //     buffer, the agent offers each replica bucket digests of the worker's
@@ -65,10 +70,15 @@ type Config struct {
 	Registry   sm.NodeID
 	RenewEvery time.Duration
 
-	MaxBatch        int
-	BatchDelay      time.Duration
-	ReplayBuffer    int // batches kept per stream for replay
-	RetransmitAfter time.Duration
+	MaxBatch     int
+	BatchDelay   time.Duration
+	ReplayBuffer int // batches kept per stream for replay
+	// RetransmitAfter is the shortest wait for an acknowledgement before a
+	// replica is probed, and RetransmitMax the longest; in between, the
+	// wait follows the measured acknowledgement delay and doubles while
+	// probes go unanswered. Zero RetransmitMax means 1 s, or RetransmitAfter
+	// if that is longer.
+	RetransmitAfter, RetransmitMax time.Duration
 	// AntiEntropyEvery is how often digests are offered to every replica;
 	// zero turns anti-entropy off, leaving replay as the only repair.
 	AntiEntropyEvery time.Duration
@@ -88,6 +98,8 @@ func (c Config) Validate() error {
 	case c.MaxBatch < 1 || c.BatchDelay < 0 || c.ReplayBuffer < 1 || c.RetransmitAfter <= 0:
 		return fmt.Errorf("agent: max batch %d, batch delay %v, replay buffer %d, retransmit %v out of range",
 			c.MaxBatch, c.BatchDelay, c.ReplayBuffer, c.RetransmitAfter)
+	case c.RetransmitMax != 0 && c.RetransmitMax < c.RetransmitAfter:
+		return fmt.Errorf("agent: maximum retransmission timeout %v is below the minimum %v", c.RetransmitMax, c.RetransmitAfter)
 	}
 	return c.Namespace.Validate()
 }
@@ -145,6 +157,13 @@ type block struct {
 type replicaState struct {
 	acked    uint64  // highest acknowledged sequence number
 	lastSent sm.Time // last send of an unacknowledged batch, or of an ack's progress
+	// The retransmission timeout: smoothed acknowledgement delay and its
+	// variation, measured only on batches sent once (an acknowledgement of
+	// a resent batch could be for either copy); rto is the current timeout,
+	// doubled by each probe until a fresh measurement.
+	srtt, rttvar, rto time.Duration
+	measured          bool
+	resentThrough     uint64 // highest sequence number ever resent to this replica
 }
 
 type stream struct {
@@ -154,6 +173,7 @@ type stream struct {
 	pending      []sm.Mutation
 	pendingSince sm.Time
 	buffer       []*sm.MutationBatch // unacknowledged by at least one replica, in order
+	sentAt       []sm.Time           // when each buffered batch was first sent
 	replicas     map[sm.NodeID]*replicaState
 }
 
@@ -483,11 +503,11 @@ func (a *Agent) flush(now sm.Time, st *stream) []sm.Envelope {
 	st.nextSeq += uint64(len(st.pending))
 	st.pending = nil
 	a.stats.Batches++
-	st.buffer = append(st.buffer, b)
+	st.buffer, st.sentAt = append(st.buffer, b), append(st.sentAt, now)
 	if len(st.buffer) > a.cfg.ReplayBuffer {
 		// A replica that still needs the oldest batch must recover by other
 		// means (digest comparison and snapshots).
-		st.buffer = slices.Delete(st.buffer, 0, 1)
+		st.buffer, st.sentAt = slices.Delete(st.buffer, 0, 1), slices.Delete(st.sentAt, 0, 1)
 		a.stats.BufferOverflow++
 	}
 	out := make([]sm.Envelope, 0, len(st.shard.Replicas))
@@ -528,6 +548,7 @@ func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
 		return nil
 	}
 	if ack.Watermark > rs.acked {
+		a.measure(now, st, rs, ack.Watermark)
 		rs.acked = ack.Watermark
 		rs.lastSent = now
 		a.trim(st)
@@ -538,6 +559,7 @@ func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
 	a.stats.Replays++
 	rs.lastSent = now
 	out := a.resend(st, from, ack.ReplayFrom)
+	rs.resentThrough = st.nextSeq - 1
 	oldest := st.nextSeq // the oldest sequence number still in the buffer
 	if len(st.buffer) > 0 {
 		oldest = st.buffer[0].FirstSeq
@@ -606,6 +628,54 @@ func (a *Agent) Backlog() (pending, unacked uint64) {
 	return pending, unacked
 }
 
+// measure updates a replica's retransmission timeout from the delay of the
+// acknowledgement of watermark, as TCP does (RFC 6298), if the batch
+// holding it is still buffered and was sent to the replica only once.
+func (a *Agent) measure(now sm.Time, st *stream, rs *replicaState, watermark uint64) {
+	if watermark <= rs.resentThrough {
+		return
+	}
+	i, found := slices.BinarySearchFunc(st.buffer, watermark, func(b *sm.MutationBatch, seq uint64) int {
+		switch end := b.FirstSeq + uint64(len(b.Mutations)) - 1; {
+		case end < seq:
+			return -1
+		case b.FirstSeq > seq:
+			return 1
+		}
+		return 0
+	})
+	if !found {
+		return
+	}
+	r := now.Sub(st.sentAt[i])
+	if !rs.measured {
+		rs.srtt, rs.rttvar, rs.measured = r, r/2, true
+	} else {
+		rs.rttvar = (3*rs.rttvar + (rs.srtt - r).Abs()) / 4
+		rs.srtt = (7*rs.srtt + r) / 8
+	}
+	rs.rto = a.clampRTO(rs.srtt + 4*rs.rttvar)
+}
+
+func (a *Agent) clampRTO(d time.Duration) time.Duration {
+	return min(max(d, a.cfg.RetransmitAfter), a.retransmitMax())
+}
+
+func (a *Agent) retransmitMax() time.Duration {
+	if a.cfg.RetransmitMax > 0 {
+		return a.cfg.RetransmitMax
+	}
+	return max(time.Second, a.cfg.RetransmitAfter)
+}
+
+// timeout is the replica's current retransmission timeout.
+func (a *Agent) timeout(rs *replicaState) time.Duration {
+	if rs.rto == 0 {
+		return a.cfg.RetransmitAfter // nothing measured or backed off yet
+	}
+	return rs.rto
+}
+
 // trim drops buffered batches every replica has acknowledged.
 func (a *Agent) trim(st *stream) {
 	low := st.nextSeq - 1
@@ -616,7 +686,7 @@ func (a *Agent) trim(st *stream) {
 	for n < len(st.buffer) && st.buffer[n].FirstSeq+uint64(len(st.buffer[n].Mutations))-1 <= low {
 		n++
 	}
-	st.buffer = slices.Delete(st.buffer, 0, n)
+	st.buffer, st.sentAt = slices.Delete(st.buffer, 0, n), slices.Delete(st.sentAt, 0, n)
 }
 
 // resend returns the buffered batches that contain sequence numbers from
@@ -632,7 +702,7 @@ func (a *Agent) resend(st *stream, to sm.NodeID, from uint64) []sm.Envelope {
 }
 
 // Tick renews the lease when due, flushes batches whose delay has passed and
-// retransmits batches that a replica has not acknowledged in time.
+// probes replicas that have not acknowledged in time.
 func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 	var out []sm.Envelope
 	if a.cfg.Registry != "" && now >= a.nextRenew {
@@ -657,11 +727,15 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 				out = append(out, a.offer(v, st, r))
 			}
 			rs := st.replicas[r]
-			if rs.acked < st.nextSeq-1 && now.Sub(rs.lastSent) >= a.cfg.RetransmitAfter {
-				resent := a.resend(st, r, rs.acked+1)
-				a.stats.Retransmits += uint64(len(resent))
+			if rs.acked < st.nextSeq-1 && now.Sub(rs.lastSent) >= a.timeout(rs) && len(st.buffer) > 0 {
+				// Probe with the newest batch: a replica missing earlier
+				// ones reports the gap and gets them through replay.
+				newest := st.buffer[len(st.buffer)-1]
+				out = append(out, sm.Envelope{To: r, Msg: newest})
+				a.stats.Retransmits++
+				rs.resentThrough = st.nextSeq - 1
+				rs.rto = a.clampRTO(2 * a.timeout(rs))
 				rs.lastSent = now
-				out = append(out, resent...)
 			}
 		}
 	})
@@ -693,8 +767,8 @@ func (a *Agent) NextTick() (sm.Time, bool) {
 			consider(st.pendingSince.Add(a.cfg.BatchDelay))
 		}
 		for _, rs := range st.replicas {
-			if rs.acked < st.nextSeq-1 {
-				consider(rs.lastSent.Add(a.cfg.RetransmitAfter))
+			if rs.acked < st.nextSeq-1 && len(st.buffer) > 0 {
+				consider(rs.lastSent.Add(a.timeout(rs)))
 			}
 		}
 	})

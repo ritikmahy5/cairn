@@ -241,6 +241,8 @@ func TestValidationRules(t *testing.T) {
 		{base + "membership:\n  renew_ms: 5000\n", "membership.renew_ms"},
 		{base + "membership:\n  grace_ms: -1\n", "membership.grace_ms"},
 		{base + "index:\n  retransmit_ms: 0\n", "index.retransmit_ms"},
+		{base + "index:\n  retransmit_max_ms: 10\n", "index.retransmit_max_ms"},
+		{base + "index:\n  retransmit_max_ms: -1\n", "index.retransmit_max_ms"},
 		{base + "index:\n  reorder_window: 0\n", "index.reorder_window"},
 		{base + "index:\n  replay_retry_ms: -1\n", "index.replay_retry_ms"},
 		{base + "index:\n  tombstone_grace_s: 0\n", "index.tombstone_grace_s"},

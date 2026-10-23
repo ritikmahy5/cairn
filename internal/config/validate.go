@@ -106,6 +106,11 @@ func (c *Config) validateFields() []error {
 	v.fitsNanos("index.anti_entropy_interval_s", ix.AntiEntropyIntervalS, 1e9)
 	v.positive("index.retransmit_ms", ix.RetransmitMs)
 	v.fitsNanos("index.retransmit_ms", ix.RetransmitMs, 1e6)
+	v.nonNegative("index.retransmit_max_ms", ix.RetransmitMaxMs) // 0: the default
+	v.fitsNanos("index.retransmit_max_ms", ix.RetransmitMaxMs, 1e6)
+	if ix.RetransmitMaxMs != 0 && ix.RetransmitMaxMs < ix.RetransmitMs {
+		v.add("index.retransmit_max_ms", "must be at least index.retransmit_ms (%v), got %v", ix.RetransmitMs, ix.RetransmitMaxMs)
+	}
 	v.atLeast("index.reorder_window", ix.ReorderWindow, 1)
 	v.positive("index.replay_retry_ms", ix.ReplayRetryMs)
 	v.fitsNanos("index.replay_retry_ms", ix.ReplayRetryMs, 1e6)

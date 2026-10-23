@@ -181,19 +181,14 @@ func TestGapsAreReplayedAndSilenceIsRetransmitted(t *testing.T) {
 	if !slices.Equal(seqs, []uint64{2, 3, 4}) {
 		t.Fatalf("replayed %v, want 2 3 4", seqs)
 	}
-	// r1 never acknowledged: after RetransmitAfter it gets everything again.
+	// r1 never acknowledged: after RetransmitAfter it is probed with the
+	// newest batch, which it would answer with a replay request.
 	if next, ok := a.NextTick(); !ok || next != 20*ms {
 		t.Fatalf("NextTick %v %v, want 20ms", next, ok)
 	}
 	out = a.Tick(20 * ms)
-	var toR1 int
-	for _, e := range out {
-		if e.To == "r1" {
-			toR1++
-		}
-	}
-	if toR1 != 4 || a.Stats().Retransmits != 4 {
-		t.Fatalf("retransmitted %d to r1, stats %+v", toR1, a.Stats())
+	if got := sentTo(out, "r1"); !slices.Equal(got, []uint64{4}) || a.Stats().Retransmits != 1 {
+		t.Fatalf("sent %v to r1, want a probe of batch 4; stats %+v", got, a.Stats())
 	}
 	// Once everyone has acknowledged, nothing is pending.
 	a.Handle(21*ms, "r0", ack(0, 4))
