@@ -199,9 +199,12 @@ type Index struct {
 	// AntiEntropyIntervalS is how often agents offer digests to every
 	// replica; 0 turns anti-entropy off, leaving replay as the only repair.
 	AntiEntropyIntervalS float64 `yaml:"anti_entropy_interval_s"`
-	// RetransmitMs is how long an agent waits for an acknowledgement before
-	// resending a batch.
-	RetransmitMs float64 `yaml:"retransmit_ms"`
+	// RetransmitMs is the shortest an agent waits for an acknowledgement
+	// before probing a replica, and RetransmitMaxMs the longest (left out:
+	// 1,000 ms, or RetransmitMs if longer); in between, the wait follows the
+	// measured acknowledgement delay and doubles while probes go unanswered.
+	RetransmitMs    float64 `yaml:"retransmit_ms"`
+	RetransmitMaxMs float64 `yaml:"retransmit_max_ms,omitempty"`
 	// ReorderWindow is how many early batches per stream a replica holds
 	// while it waits for a gap to be filled.
 	ReorderWindow int `yaml:"reorder_window"`
