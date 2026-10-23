@@ -160,24 +160,28 @@ def plot_index_scaling(experiment: str, runs, excluded, out_dir: Path) -> Path:
 
     ax = axes[0]
     for key, label, color in [("offered_per_s", "offered", "tab:gray"), ("applied_per_s", "applied by the replicas", "tab:blue")]:
-        vals = [[r["summary"][key] / 1e3 for r in by_s[s]] for s in ss]
-        for s, vs in zip(ss, vals):
+        # A rate is None when the run did not measure it (no samples in the window).
+        vals = {s: [r["summary"][key] / 1e3 for r in by_s[s] if r["summary"][key] is not None] for s in ss}
+        for s, vs in vals.items():
             ax.scatter([s] * len(vs), vs, color=color, s=16, zorder=3)
-        ax.plot(ss, [statistics.median(vs) for vs in vals], color=color, label=label)
+        measured = [s for s in ss if vals[s]]
+        ax.plot(measured, [statistics.median(vals[s]) for s in measured], color=color, label=label)
     configured = {r["summary"]["extra"]["configured_per_s"] for r in runs}
     for c in configured:
         ax.axhline(c / 1e3, color="tab:gray", linestyle=":", linewidth=1)
     ax.set_ylabel("mutations per second (thousands)")
-    top = max(max(r["summary"]["offered_per_s"], r["summary"]["applied_per_s"]) for r in runs)
+    top = max([r["summary"][k] for r in runs for k in ("offered_per_s", "applied_per_s") if r["summary"][k] is not None],
+              default=0)
     ax.set_ylim(0, 1.15 * max(top, *configured) / 1e3)
     ax.legend(fontsize=8)
 
     def per_replica(ax, key, scale, ylabel):
-        for s in ss:
-            vs = [rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"] if rep[key] is not None]
+        vals = {s: [rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"] if rep[key] is not None]
+                for s in ss}
+        for s, vs in vals.items():
             ax.scatter([s] * len(vs), vs, color="tab:blue", s=16, zorder=3)
-        ax.plot(ss, [statistics.median([rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"]]) for s in ss],
-                color="tab:blue")
+        measured = [s for s in ss if vals[s]]
+        ax.plot(measured, [statistics.median(vals[s]) for s in measured], color="tab:blue")
         ax.set_ylabel(ylabel)
         ax.set_ylim(bottom=0)
 
