@@ -256,12 +256,15 @@ func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
 		t.Fatalf("replicas hold %.0f keys after %d stores of distinct blocks", keys, last.Offered)
 	}
 	// The generator's pacing, loosely: 8 workers at 2,000 mutations/s.
-	if sum.OfferedPerS < 0.65*16000 || sum.OfferedPerS > 1.35*16000 {
-		t.Fatalf("offered %.0f mutations/s, configured 16,000", sum.OfferedPerS)
+	if sum.OfferedPerS == nil || sum.AckedPerS == nil || sum.AppliedPerS == nil || sum.BacklogMax == nil {
+		t.Fatalf("summary left a rate unmeasured: %+v", sum)
+	}
+	if *sum.OfferedPerS < 0.65*16000 || *sum.OfferedPerS > 1.35*16000 {
+		t.Fatalf("offered %.0f mutations/s, configured 16,000", *sum.OfferedPerS)
 	}
 	if sum.DrainedAtNs == nil {
 		t.Fatal("summary says the backlog never drained")
 	}
 	t.Logf("offered %.0f/s, acked %.0f/s, applied %.0f/s, backlog max %d, drained %.2f s after offering stopped, transport %+v",
-		sum.OfferedPerS, sum.AckedPerS, sum.AppliedPerS, sum.BacklogMax, float64(*sum.DrainedAtNs-sum.OfferEndNs)/1e9, out.Transport)
+		*sum.OfferedPerS, *sum.AckedPerS, *sum.AppliedPerS, *sum.BacklogMax, float64(*sum.DrainedAtNs-sum.OfferEndNs)/1e9, out.Transport)
 }

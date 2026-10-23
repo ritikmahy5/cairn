@@ -44,19 +44,23 @@ type LoadSummary struct {
 	// StartUnixNs is when the run's clock read zero, which places the
 	// scrapes (stamped in Unix time) in the run's time; OfferEndNs is when
 	// offering stopped.
-	StartUnixNs int64   `json:"start_unix_ns"`
-	OfferEndNs  int64   `json:"offer_end_ns"`
-	OfferedPerS float64 `json:"offered_per_s"` // mutations offered per second in the window
-	AckedPerS   float64 `json:"acked_per_s"`
+	StartUnixNs int64 `json:"start_unix_ns"`
+	OfferEndNs  int64 `json:"offer_end_ns"`
+	// OfferedPerS and AckedPerS are mutations offered and acknowledged per
+	// second in the window; nil without two load samples in it (a starved
+	// load generator can miss the window), since nothing was measured.
+	OfferedPerS *float64 `json:"offered_per_s"`
+	AckedPerS   *float64 `json:"acked_per_s"`
 	// Backlog is pending + unacked mutations at the end of the window, and
-	// the most it reached in the window.
-	BacklogEnd uint64 `json:"backlog_end"`
-	BacklogMax uint64 `json:"backlog_max"`
+	// the most it reached in the window; nil without a load sample in it.
+	BacklogEnd *uint64 `json:"backlog_end"`
+	BacklogMax *uint64 `json:"backlog_max"`
 	// DrainedAtNs is when, after offering stopped, every mutation had been
 	// acknowledged; nil if the backlog never drained.
 	DrainedAtNs *int64 `json:"drained_at_ns"`
-	// AppliedPerS is the replicas' total applied rate over the window.
-	AppliedPerS float64          `json:"applied_per_s"`
+	// AppliedPerS is the replicas' total applied rate over the window; nil
+	// unless every replica's rate was measured.
+	AppliedPerS *float64         `json:"applied_per_s"`
 	Replicas    []ReplicaSummary `json:"replicas"`
 	Extra       map[string]any   `json:"extra"`
 }
@@ -179,6 +183,7 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 	sum := LoadSummary{SchemaVersion: SchemaVersion, WindowStartNs: ws, WindowEndNs: we, TimeUnit: "wall",
 		StartUnixNs: startUnixNs, OfferEndNs: offerEndNs, Extra: map[string]any{}}
 	var first, last *LoadBucket
+	var backlogMax uint64
 	for i := range series {
 		b := &series[i]
 		if b.TNs < ws || b.TNs > we {
@@ -188,15 +193,16 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 			first = b
 		}
 		last = b
-		sum.BacklogMax = max(sum.BacklogMax, b.Pending+b.Unacked)
+		backlogMax = max(backlogMax, b.Pending+b.Unacked)
 	}
 	if last != nil {
-		sum.BacklogEnd = last.Pending + last.Unacked
+		end := last.Pending + last.Unacked
+		sum.BacklogEnd, sum.BacklogMax = &end, &backlogMax
 	}
 	if first != nil && last != first {
 		secs := float64(last.TNs-first.TNs) / 1e9
-		sum.OfferedPerS = float64(last.Offered-first.Offered) / secs
-		sum.AckedPerS = float64(last.Acked-first.Acked) / secs
+		offered, acked := float64(last.Offered-first.Offered)/secs, float64(last.Acked-first.Acked)/secs
+		sum.OfferedPerS, sum.AckedPerS = &offered, &acked
 	}
 	for _, b := range series {
 		if b.TNs >= offerEndNs && b.Pending+b.Unacked == 0 && b.Acked == b.Offered {
@@ -211,6 +217,7 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 			byNode[s.Node] = append(byNode[s.Node], s)
 		}
 	}
+	total, measured := 0.0, len(byNode) > 0
 	for _, node := range slices.Sorted(maps.Keys(byNode)) {
 		ss := byNode[node]
 		r := ReplicaSummary{Node: node, Scrapes: len(ss)}
@@ -231,7 +238,9 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 		if a != nil && b != a {
 			v := appliedBetween(inWindow) / (float64(b.AtNs-a.AtNs) / 1e9)
 			r.AppliedPerS = &v
-			sum.AppliedPerS += v
+			total += v
+		} else {
+			measured = false
 		}
 		end := ss[len(ss)-1].Value
 		if v, ok := end["cairn_replica_entries"]; ok {
@@ -241,6 +250,9 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 			r.KeysEnd = &v
 		}
 		sum.Replicas = append(sum.Replicas, r)
+	}
+	if measured {
+		sum.AppliedPerS = &total
 	}
 	return sum
 }
@@ -302,6 +314,12 @@ func validateLoadGen(dir string, m Manifest, cfg *config.Config) error {
 	b, _ := marshal(want)
 	if !bytes.Equal(a, b) {
 		fail("summary.json does not match the summary recomputed from timeseries.jsonl.gz and metrics/")
+	}
+	if want.OfferedPerS == nil {
+		fail("timeseries.jsonl.gz: fewer than two load samples in the measurement window, so the run measured no rate")
+	}
+	if want.AppliedPerS == nil {
+		fail("metrics/: some replica has fewer than two scrapes in the measurement window, so no total applied rate")
 	}
 	return errors.Join(errs...)
 }

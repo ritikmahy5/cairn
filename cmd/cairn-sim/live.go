@@ -162,8 +162,18 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	if summary.DrainedAtNs != nil {
 		drained = fmt.Sprintf("drained %.1f s after offering stopped", float64(*summary.DrainedAtNs-summary.OfferEndNs)/1e9)
 	}
-	line := fmt.Sprintf("load generator: offered %.0f/s, acknowledged %.0f/s, replicas applied %.0f/s, backlog %d at window end, %s",
-		summary.OfferedPerS, summary.AckedPerS, summary.AppliedPerS, summary.BacklogEnd, drained)
+	rate := func(v *float64) string {
+		if v == nil {
+			return "unmeasured"
+		}
+		return fmt.Sprintf("%.0f/s", *v)
+	}
+	backlog := "unmeasured"
+	if summary.BacklogEnd != nil {
+		backlog = fmt.Sprint(*summary.BacklogEnd)
+	}
+	line := fmt.Sprintf("load generator: offered %s, acknowledged %s, replicas applied %s, backlog %s at window end, %s",
+		rate(summary.OfferedPerS), rate(summary.AckedPerS), rate(summary.AppliedPerS), backlog, drained)
 	for _, inv := range out.Invariants {
 		if !inv.Passed {
 			return run.Dir(), line, fmt.Errorf("%s: an invariant failed (see invariants.json)", run.Dir())
