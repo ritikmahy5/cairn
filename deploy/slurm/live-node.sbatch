@@ -12,13 +12,16 @@
 #
 # POINTS limits the run to some points (e.g. POINTS="1 4 7"); default all.
 # RESULTS overrides where runs are written (default $CAIRN/results).
+# POINT_TIMEOUT bounds each point's simulator run (default 20m): a point
+# whose load generator stalls is stopped, its run left incomplete (the run
+# check rejects it), and the next point starts.
 #
 #SBATCH --job-name=cairn-live-node
 #SBATCH --partition=short
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --exclusive
-#SBATCH --time=04:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=logs/%x-%j.log
 set -euo pipefail
 
@@ -126,7 +129,7 @@ for point in $points; do
 		break
 	fi
 	# Replica memory comes from the metrics scrapes; this is the load generator's.
-	/usr/bin/time -v -o "$work/usage" "$B/cairn-sim" run -point "$point" -etcd "$etcd" -results "$results" -drain 120s \
+	/usr/bin/time -v -o "$work/usage" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run -point "$point" -etcd "$etcd" -results "$results" -drain 120s \
 		-notes "slurm job $SLURM_JOB_ID on $(hostname): $shards x $replicas replicas, $routers routers, one node" "$CONFIG" || { status=1; show_logs; }
 	grep -E 'Maximum resident set size|Elapsed \(wall clock\)' "$work/usage" | sed 's/^\s*/  load generator: /' || true
 	stop
