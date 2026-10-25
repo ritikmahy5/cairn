@@ -26,7 +26,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from runs import load_runs
+from runs import load_runs, load_state
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
@@ -141,6 +141,38 @@ def recovery_rows(results: Path) -> list:
     return lines
 
 
+# Index scaling: one run per point, so each row is one run, shown as what
+# the replicas applied against what was offered and how the run ended
+# (analysis/runs.py load_state). (shards, workers, mutations per worker per
+# second); README rows only, docs/results.md gets every usable run.
+SCALING = [(1, 256, 2500), (1, 1024, 500), (4, 1024, 2500), (16, 1024, 2500), (4, 4096, 500)]
+
+
+def scaling_rows(results: Path, cairn_sim: str, points=SCALING) -> list:
+    runs, _ = load_runs(results / "index-scaling", False, cairn_sim)
+
+    def point(r):
+        labels = r["summary"]["extra"]["labels"]
+        return labels["shards"], labels["workers"], r["summary"]["extra"]["configured_per_s"] // labels["workers"]
+
+    by_point = {}
+    for r in runs:
+        by_point.setdefault(point(r), []).append(r)
+    lines = []
+    for p in (sorted(by_point) if points is None else points):
+        if len(by_point.get(p, [])) != 1:
+            raise SystemExit(f"render_results: {len(by_point.get(p, []))} usable index-scaling runs for {p}, want 1")
+        r = by_point[p][0]
+        s, host = r["summary"], r["manifest"]["host"]
+        shards, workers, rate = p
+        setting = f"{shards} shard{'s' if shards > 1 else ''}, {workers:,} workers x {rate:,} mutations/s each"
+        value = f"{s['applied_per_s']:,.0f}/s of {s['offered_per_s']:,.0f}/s offered ({load_state(s)})"
+        mode = f"live, every process on one {host['cores']}-core machine, loopback"
+        lines.append(("index-scaling", f"| index-scaling | {setting} | mutations applied by the index | {value} | {mode} | "
+                                       f"`{r['dir'].name}` |"))
+    return lines
+
+
 TRACE = "traces/mooncake/mooncake_trace.jsonl"
 
 
@@ -185,7 +217,7 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
         shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
-    return out + (recovery_rows(results) + trace_rows() if rows is None else [])
+    return out + (scaling_rows(results, cairn_sim) + recovery_rows(results) + trace_rows() if rows is None else [])
 
 
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
@@ -209,7 +241,7 @@ def main() -> int:
         print(f"render_results: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
     rows = render(Path(args.results), args.cairn_sim)
-    detail = render(Path(args.results), args.cairn_sim, DETAIL)
+    detail = render(Path(args.results), args.cairn_sim, DETAIL) + scaling_rows(Path(args.results), args.cairn_sim, None)
     stale = []
     readme = ROOT / "README.md"
     files = {readme: fill(readme.read_text(), BEGIN, END, [line for _, line in rows], "README.md")}
