@@ -22,3 +22,4 @@ __pycache__/
 *.test
 *.out
 *.prof
+/deploy/aws/.state-*
