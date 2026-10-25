@@ -476,6 +476,45 @@ func TestDigestsAreOfferedPeriodicallyToEveryReplica(t *testing.T) {
 	}
 }
 
+// An offer's digest must describe exactly the mutations up to its HighSeq:
+// one that also counted still-pending mutations would differ from a replica
+// that has applied everything sent, which would then ask for a snapshot it
+// does not need.
+func TestOffersFollowTheMutationsTheyDescribe(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxBatch, cfg.BatchDelay, cfg.AntiEntropyEvery = 100, time.Second, 30*time.Second
+	a := New(cfg)
+	a.Tick(0) // the first periodic offer, with nothing resident
+	a.OnEngineEvent(sm.Time(30*time.Second)-ms, stored([]uint64{1, 2, 3}, 0, false, tokens(0, 12)))
+	// The batch delay has not passed, but the offer is due.
+	out := a.Tick(sm.Time(30 * time.Second))
+	var sent digest.Digest
+	var high uint64
+	offers := 0
+	for _, e := range out {
+		switch m := e.Msg.(type) {
+		case *sm.MutationBatch:
+			if offers > 0 {
+				t.Fatalf("a batch was sent after the offer that counts it: %+v", out)
+			}
+			if e.To == "r0" {
+				for _, mu := range m.Mutations {
+					sent.Add(mu.Key, mu.Tier)
+				}
+				high = m.FirstSeq + uint64(len(m.Mutations)) - 1
+			}
+		case *sm.DigestOffer:
+			offers++
+			if m.HighSeq != high || *m.Buckets != sent {
+				t.Fatalf("offer to %s: high %d, want %d; digest matches the sent mutations: %v", e.To, m.HighSeq, high, *m.Buckets == sent)
+			}
+		}
+	}
+	if offers != 2 || high != 3 {
+		t.Fatalf("%d offers, sent through %d; want 2 offers after a 3-mutation batch", offers, high)
+	}
+}
+
 func TestFollowingANewMapWritesToBothAndOffersTheResidentSet(t *testing.T) {
 	cfg := testConfig()
 	cfg.BatchDelay = 0

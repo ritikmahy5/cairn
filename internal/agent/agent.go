@@ -569,13 +569,20 @@ func (a *Agent) acked(now sm.Time, from sm.NodeID, ack *sm.Ack) []sm.Envelope {
 		// snapshot can repair the replica now.
 		a.stats.ReplayOutOfRange++
 		if a.cfg.AntiEntropyEvery > 0 {
+			if len(st.pending) > 0 {
+				out = append(out, a.flush(now, st)...)
+			}
 			out = append(out, a.offer(v, st, from))
 		}
 	}
 	return out
 }
 
-// offer returns a digest offer of stream st's keys to replica to.
+// offer returns a digest offer of stream st's keys to replica to. The
+// digest already counts the stream's pending mutations, so the caller
+// flushes them first: the offer must describe exactly the mutations up to
+// its HighSeq, or a replica that has applied all of them still finds it
+// different and asks for a snapshot it does not need.
 func (a *Agent) offer(v *view, st *stream, to sm.NodeID) sm.Envelope {
 	a.stats.DigestOffers++
 	d := *v.digests[st.shard.ID]
@@ -701,7 +708,8 @@ func (a *Agent) resend(st *stream, to sm.NodeID, from uint64) []sm.Envelope {
 	return out
 }
 
-// Tick renews the lease when due, flushes batches whose delay has passed and
+// Tick renews the lease when due, flushes batches whose delay has passed or
+// that a digest offer is about to describe, offers digests when due and
 // probes replicas that have not acknowledged in time.
 func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 	var out []sm.Envelope
@@ -719,7 +727,7 @@ func (a *Agent) Tick(now sm.Time) []sm.Envelope {
 		v.announce = false
 	}
 	a.eachStream(func(v *view, st *stream) {
-		if len(st.pending) > 0 && now.Sub(st.pendingSince) >= a.cfg.BatchDelay {
+		if len(st.pending) > 0 && (offering[v] || now.Sub(st.pendingSince) >= a.cfg.BatchDelay) {
 			out = append(out, a.flush(now, st)...)
 		}
 		for _, r := range st.shard.Replicas {
