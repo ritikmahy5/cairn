@@ -28,6 +28,7 @@ set -euo pipefail
 : "${CAIRN:?set CAIRN to the repository on a filesystem the node sees}"
 : "${ETCD:?set ETCD to an etcd v3.7 server binary}"
 : "${CONFIG:?set CONFIG to the run configuration}"
+[ -f "$ETCD" ] && [ -x "$ETCD" ] || { echo "ETCD=$ETCD is not an executable file" >&2; exit 1; }
 B="$CAIRN/bin"
 results=${RESULTS:-$CAIRN/results}
 cd "$CAIRN"
@@ -91,7 +92,17 @@ for point in $points; do
 		>"$work/etcd.log" 2>&1 &
 	pids+=($!)
 	etcd=127.0.0.1:$etcd_port
-	for _ in $(seq 60); do curl -sf --noproxy '*' "http://$etcd/health" >/dev/null && break; sleep 1; done
+	healthy=
+	for _ in $(seq 60); do
+		if curl -sf --noproxy '*' "http://$etcd/health" >/dev/null; then healthy=1; break; fi
+		sleep 1
+	done
+	if [ -z "$healthy" ]; then
+		echo "point $point: etcd never became healthy; stopping" >&2
+		show_logs
+		status=1
+		break
+	fi
 
 	addrs=()
 	for ((i = 0; i < shards * replicas; i++)); do addrs+=("127.0.0.1:$((grpc_base + i))"); done
