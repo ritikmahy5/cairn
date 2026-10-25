@@ -13,8 +13,8 @@ records), was built from a clean source tree and passed every invariant check.
 
 ## How the measurements were made
 
-- **Simulation.** Every result here except the trace facts comes from the
-  discrete-event simulation: simulated workers with paged prefix caches, their
+- **Simulation.** Every result here except the trace facts and the index
+  throughput runs comes from the discrete-event simulation: simulated workers with paged prefix caches, their
   agents, the sharded index and the routers, on virtual time with a seeded
   network model. A seed reproduces a run bit for bit, on every architecture
   tried (arm64 and x86-64 runs of one configuration produce the same event log).
@@ -233,6 +233,84 @@ replay the trace more slowly and show a small gain for cache-aware routing;
 none keeps the trace's own timing. Larger claims about routing quality need a
 workload with more per-conversation reuse and its timing intact.
 
+## How much can the index ingest?
+
+The throughput runs are live: real processes and gRPC, an etcd for the shard
+map, and the load generator standing in for a fleet's agents, each simulated
+worker caching and evicting blocks and its agent streaming the mutations to
+the index. All of it ran on one 128-core machine over loopback
+(`deploy/slurm/live-node.sbatch`), with a fresh cluster for every point: 1 to
+16 shards with one replica each, against 256, 1,024 or 4,096 workers each
+producing 500 or 2,500 mutations per second, 4,096 cached blocks per worker,
+and one 60-second run per point measured after a 20-second warm-up. A run
+"keeps up" if the replicas applied at least 95% of what was offered and ended
+the window with at most 5% of it still queued; it "falls behind" otherwise.
+Both rules were fixed before the runs. A run whose load generator fell more
+than 5% short of its configured rate would be generator-bound and say nothing
+about the index; none of the usable runs was.
+
+<!-- results:index-scaling:begin -->
+| Experiment | Setting | Metric | Value | Mode | Source |
+|---|---|---|---|---|---|
+| index-scaling | 1 shard, 256 workers x 2,500 mutations/s each | mutations applied by the index | 640,126/s of 640,168/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T090609Z-cd1c555-1-2-83d917` |
+| index-scaling | 1 shard, 1,024 workers x 500 mutations/s each | mutations applied by the index | 379,825/s of 513,227/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T090720Z-cd1c555-1-3-62bf92` |
+| index-scaling | 4 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 1,899,472/s of 2,560,976/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T093526Z-cd1c555-1-16-dc068f` |
+| index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 2,558,970/s of 2,444,075/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T100106Z-cd1c555-1-28-53e689` |
+| index-scaling | 4 shards, 4,096 workers x 500 mutations/s each | mutations applied by the index | 663,559/s of 2,043,380/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T093735Z-cd1c555-1-17-43682c` |
+<!-- results:index-scaling:end -->
+
+Every usable run:
+
+<!-- results:index-scaling:all:begin -->
+| Experiment | Setting | Metric | Value | Mode | Source |
+|---|---|---|---|---|---|
+| index-scaling | 1 shard, 256 workers x 500 mutations/s each | mutations applied by the index | 128,432/s of 128,250/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T090459Z-cd1c555-1-1-b552fb` |
+| index-scaling | 1 shard, 256 workers x 2,500 mutations/s each | mutations applied by the index | 640,126/s of 640,168/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T090609Z-cd1c555-1-2-83d917` |
+| index-scaling | 1 shard, 1,024 workers x 500 mutations/s each | mutations applied by the index | 379,825/s of 513,227/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T090720Z-cd1c555-1-3-62bf92` |
+| index-scaling | 1 shard, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 852,775/s of 2,560,802/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T090854Z-cd1c555-1-4-0691be` |
+| index-scaling | 1 shard, 4,096 workers x 500 mutations/s each | mutations applied by the index | 468,669/s of 2,043,379/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T091203Z-cd1c555-1-5-e2b5cf` |
+| index-scaling | 1 shard, 4,096 workers x 2,500 mutations/s each | mutations applied by the index | 452,466/s of 10,238,202/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T091514Z-cd1c555-1-6-34ba28` |
+| index-scaling | 2 shards, 256 workers x 500 mutations/s each | mutations applied by the index | 128,227/s of 128,269/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T091826Z-cd1c555-1-7-3bfd7d` |
+| index-scaling | 2 shards, 256 workers x 2,500 mutations/s each | mutations applied by the index | 640,108/s of 639,759/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T091935Z-cd1c555-1-8-f7805d` |
+| index-scaling | 2 shards, 1,024 workers x 500 mutations/s each | mutations applied by the index | 501,284/s of 513,163/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T092044Z-cd1c555-1-9-1a7767` |
+| index-scaling | 2 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 1,339,986/s of 2,563,047/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T092201Z-cd1c555-1-10-cb7337` |
+| index-scaling | 2 shards, 4,096 workers x 500 mutations/s each | mutations applied by the index | 671,353/s of 2,045,108/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T092508Z-cd1c555-1-11-f50230` |
+| index-scaling | 2 shards, 4,096 workers x 2,500 mutations/s each | mutations applied by the index | 629,883/s of 10,073,319/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T092822Z-cd1c555-1-12-79273b` |
+| index-scaling | 4 shards, 256 workers x 500 mutations/s each | mutations applied by the index | 128,162/s of 128,252/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T093138Z-cd1c555-1-13-ecda9c` |
+| index-scaling | 4 shards, 256 workers x 2,500 mutations/s each | mutations applied by the index | 641,149/s of 640,171/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T093251Z-cd1c555-1-14-5e5424` |
+| index-scaling | 4 shards, 1,024 workers x 500 mutations/s each | mutations applied by the index | 512,069/s of 513,198/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T093413Z-cd1c555-1-15-f0a95d` |
+| index-scaling | 4 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 1,899,472/s of 2,560,976/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T093526Z-cd1c555-1-16-dc068f` |
+| index-scaling | 4 shards, 4,096 workers x 500 mutations/s each | mutations applied by the index | 663,559/s of 2,043,380/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T093735Z-cd1c555-1-17-43682c` |
+| index-scaling | 4 shards, 4,096 workers x 2,500 mutations/s each | mutations applied by the index | 846,976/s of 10,181,422/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T094058Z-cd1c555-1-18-5d728f` |
+| index-scaling | 8 shards, 256 workers x 500 mutations/s each | mutations applied by the index | 128,151/s of 128,289/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T094427Z-cd1c555-1-19-75663a` |
+| index-scaling | 8 shards, 256 workers x 2,500 mutations/s each | mutations applied by the index | 640,380/s of 640,101/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T094547Z-cd1c555-1-20-c2e2de` |
+| index-scaling | 8 shards, 1,024 workers x 500 mutations/s each | mutations applied by the index | 512,117/s of 513,395/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T094706Z-cd1c555-1-21-817230` |
+| index-scaling | 8 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 2,410,250/s of 2,560,920/s offered (falls behind) | live, every process on one 128-core machine, loopback | `20261024T094822Z-cd1c555-1-22-d7395f` |
+| index-scaling | 16 shards, 256 workers x 500 mutations/s each | mutations applied by the index | 128,238/s of 128,301/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T095657Z-cd1c555-1-25-05daca` |
+| index-scaling | 16 shards, 256 workers x 2,500 mutations/s each | mutations applied by the index | 640,107/s of 640,194/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T095815Z-cd1c555-1-26-7588d0` |
+| index-scaling | 16 shards, 1,024 workers x 500 mutations/s each | mutations applied by the index | 512,214/s of 508,956/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T095940Z-cd1c555-1-27-744188` |
+| index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each | mutations applied by the index | 2,558,970/s of 2,444,075/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261024T100106Z-cd1c555-1-28-53e689` |
+<!-- results:index-scaling:all:end -->
+
+What a replica can take depends on how many workers feed it, not only on the
+mutation rate: one shard keeps up with 256 workers at the higher rate but
+falls behind 1,024 workers at a lower total rate. Adding shards raises what the
+index applies, until it keeps up with 1,024 workers at the higher rate on 16
+shards. With 4,096 workers the index fell behind at 1, 2 and 4 shards. At 8 and
+16 shards the load generator, which shares the machine with every replica,
+recorded too few load samples in the window to measure a rate, so those
+points have no result (their runs fail `cairn-sim check` and are listed as
+excluded beside the figure). Each replica applies its batches on a single
+thread, as the deterministic core requires, so what one shard can apply is
+bounded by what that one loop can do, however many cores the machine has.
+
+What these runs do not show: rates across a real network (everything is on
+one machine, with no network latency), the index on its own (the load
+generator shares the machine's cores and memory bandwidth with every replica,
+and needs most of them at 4,096 workers), memory at a realistic cache size
+(4,096 blocks per worker keeps every replica on one machine), and run-to-run
+spread (one run per point).
+
 ## Real-engine checks
 
 - **vLLM's event stream.** A recording of vLLM 0.32.0's KV-event stream
@@ -248,7 +326,8 @@ workload with more per-conversation reuse and its timing intact.
 
 ## Not yet measured
 
-- Index throughput at scale: the live load generator on one laptop never
-  saturated the index, so no capacity is claimed.
+- Index throughput across machines: every throughput run put the index and the
+  load generator on one machine, and the largest fleet tried starved the load
+  generator before it saturated 8 or 16 shards.
 - A real fleet of vLLM engines routed through Cairn, to check that the
   simulator ranks policies as reality does.
