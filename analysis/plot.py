@@ -26,7 +26,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
 
-from runs import load_runs  # noqa: E402
+from runs import FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, load_runs, load_state  # noqa: E402
 
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
@@ -150,67 +150,71 @@ def plot_segment_length(experiment: str, runs, excluded, out_dir: Path) -> Path:
 
 
 def plot_index_scaling(experiment: str, runs, excluded, out_dir: Path) -> Path:
-    """Load-generator runs: ingest rate, per-replica load and memory against shards."""
-    by_s = {}
-    for r in runs:
-        by_s.setdefault(r["summary"]["extra"]["labels"]["shards"], []).append(r)
-    ss = sorted(by_s)
+    """Load-generator runs: the rate the index applied against shards, one
+    line per offered load, and each replica's rate and memory."""
+    loads = sorted({(r["summary"]["extra"]["labels"]["workers"], r["summary"]["extra"]["configured_per_s"]) for r in runs})
+    cmap = plt.get_cmap("viridis")
+    colors = {load: cmap(0.9 * i / max(1, len(loads) - 1)) for i, load in enumerate(loads)}
+    ss = sorted({r["summary"]["extra"]["labels"]["shards"] for r in runs})
     dirty = any(r["manifest"]["git_dirty"] for r in runs)
-    fig, axes = plt.subplots(1, 4, figsize=(17, 4))
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.6))
+    marker = {KEEPS_UP: dict(marker="o"), FALLS_BEHIND: dict(marker="o", facecolors="none"), GENERATOR_BOUND: dict(marker="x")}
+
+    def load_of(r):
+        return r["summary"]["extra"]["labels"]["workers"], r["summary"]["extra"]["configured_per_s"]
 
     ax = axes[0]
-    for key, label, color in [("offered_per_s", "offered", "tab:gray"), ("applied_per_s", "applied by the replicas", "tab:blue")]:
-        # A rate is None when the run did not measure it (no samples in the window).
-        vals = {s: [r["summary"][key] / 1e3 for r in by_s[s] if r["summary"][key] is not None] for s in ss}
-        for s, vs in vals.items():
-            ax.scatter([s] * len(vs), vs, color=color, s=16, zorder=3)
-        measured = [s for s in ss if vals[s]]
-        ax.plot(measured, [statistics.median(vals[s]) for s in measured], color=color, label=label)
-    configured = {r["summary"]["extra"]["configured_per_s"] for r in runs}
-    for c in configured:
-        ax.axhline(c / 1e3, color="tab:gray", linestyle=":", linewidth=1)
-    ax.set_ylabel("mutations per second (thousands)")
-    top = max([r["summary"][k] for r in runs for k in ("offered_per_s", "applied_per_s") if r["summary"][k] is not None],
-              default=0)
-    ax.set_ylim(0, 1.15 * max(top, *configured) / 1e3)
-    ax.legend(fontsize=8)
+    for load in loads:
+        rs = sorted((r for r in runs if load_of(r) == load), key=lambda r: r["summary"]["extra"]["labels"]["shards"])
+        workers, configured = load
+        xs = [r["summary"]["extra"]["labels"]["shards"] for r in rs]
+        ys = [r["summary"]["applied_per_s"] / 1e3 for r in rs]
+        ax.plot(xs, ys, color=colors[load], linewidth=1,
+                label=f"{workers:,} workers x {configured // workers:,}/s each")
+        for x, y, r in zip(xs, ys, rs):
+            m = marker[load_state(r["summary"])]
+            ax.scatter([x], [y], s=30, zorder=3, edgecolors=colors[load],
+                       **({"color": colors[load]} if "facecolors" not in m else {}), **m)
+        ax.axhline(configured / 1e3, color=colors[load], linestyle=":", linewidth=1)
+    ax.set_yscale("log")
+    ax.set_ylabel("mutations applied per second, all replicas (thousands)")
+    ax.legend(fontsize=7, title="offered load", title_fontsize=7)
 
     def per_replica(ax, key, scale, ylabel):
-        vals = {s: [rep[key] / scale for r in by_s[s] for rep in r["summary"]["replicas"] if rep[key] is not None]
-                for s in ss}
-        for s, vs in vals.items():
-            ax.scatter([s] * len(vs), vs, color="tab:blue", s=16, zorder=3)
-        measured = [s for s in ss if vals[s]]
-        ax.plot(measured, [statistics.median(vals[s]) for s in measured], color="tab:blue")
+        for load in loads:
+            vals = {s: [rep[key] / scale for r in runs if load_of(r) == load and r["summary"]["extra"]["labels"]["shards"] == s
+                        for rep in r["summary"]["replicas"] if rep[key] is not None] for s in ss}
+            measured = [s for s in ss if vals[s]]
+            for s in measured:
+                ax.scatter([s] * len(vals[s]), vals[s], color=colors[load], s=10, zorder=3)
+            ax.plot(measured, [statistics.median(vals[s]) for s in measured], color=colors[load], linewidth=1)
         ax.set_ylabel(ylabel)
         ax.set_ylim(bottom=0)
 
     per_replica(axes[1], "applied_per_s", 1e3, "applied per replica (thousands/s)")
-    per_replica(axes[2], "max_rss_bytes", 1e6, "peak resident memory per replica (MB)")
-    per_replica(axes[3], "entries_end", 1e6, "entries per replica at the end (millions)")
+    per_replica(axes[2], "max_rss_bytes", 1e9, "peak resident memory per replica (GB)")
     for ax in axes:
         ax.set_xscale("log", base=2)
         ax.set_xticks(ss, [str(s) for s in ss])
         ax.set_xlabel("shards (one replica each)")
         ax.grid(alpha=0.3)
 
-    labels = runs[0]["summary"]["extra"]["labels"]
     host = runs[0]["manifest"]["host"]
     seeds = sorted({r["manifest"]["seed"] for r in runs})
     notes = [f"{len(runs)} runs", f"seed{'s' if len(seeds) > 1 else ''} {', '.join(map(str, seeds))}",
-             f"{labels['workers']} agents fed synthetic cache events",
-             f"live: every process on one machine ({host['cores']} cores, {host['memory_gb']:.0f} GB)",
-             "points: replicas or runs; line: median; dotted: configured rate"]
+             f"live: every process on one machine ({host['cores']} cores, {host['memory_gb']:.0f} GB), loopback",
+             "filled: keeps up; hollow: falls behind; x: generator-bound; dotted: offered rate; lines: median"]
     if dirty:
         notes.append("INCLUDES DIRTY RUNS - NOT CITABLE")
-    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
+    fig.suptitle(f"{experiment} ({'; '.join(notes[:3])})\n{notes[3]}" + (f"; {notes[4]}" if dirty else ""), fontsize=10)
     fig.tight_layout()
     out_dir.mkdir(parents=True, exist_ok=True)
     png = out_dir / f"{experiment}_by_shards.png"
     fig.savefig(png, dpi=150)
     plt.close(fig)
     sidecar = {"figure": png.name, "script": "analysis/plot.py", "experiment": experiment,
-               "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes}
+               "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes,
+               "load_state": {r["manifest"]["run_id"]: load_state(r["summary"]) for r in runs}}
     png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
     return png
 
