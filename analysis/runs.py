@@ -33,3 +33,24 @@ def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_fa
         runs.append({"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text()),
                      "failed": failed})
     return runs, excluded
+
+
+# How a load-generator run ended, by rules fixed before the index-scaling
+# runs were made. The generator falling short of the configured rate means
+# the run measured the generator, not the index, so that is checked first.
+KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND = "keeps up", "falls behind", "generator-bound"
+
+
+def load_state(summary: dict) -> str:
+    """keeps up, falls behind (the index applied under 95% of what was
+    offered, or ended the window with more than 5% of it still queued), or
+    generator-bound (offered under 95% of the configured rate)."""
+    offered, applied = summary["offered_per_s"], summary["applied_per_s"]
+    if offered is None or applied is None:
+        raise ValueError("load_state: the run has no measured rate")
+    if offered < 0.95 * summary["extra"]["configured_per_s"]:
+        return GENERATOR_BOUND
+    window_s = (summary["window_end_ns"] - summary["window_start_ns"]) / 1e9
+    if applied < 0.95 * offered or summary["backlog_end"] > 0.05 * offered * window_s:
+        return FALLS_BEHIND
+    return KEEPS_UP
