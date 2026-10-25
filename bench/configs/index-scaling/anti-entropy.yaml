@@ -1,0 +1,20 @@
+# Does anti-entropy limit what one or two shards ingest? The same 1,024
+# workers as node.yaml, with agents offering digests every 30 s (the
+# default) or never, three seeds each. With a single replica per shard and
+# no faults, nothing is lost that replay cannot repair, so turning
+# anti-entropy off changes only its cost.
+experiment: index-scaling
+mode: live
+seed: 1
+duration_s: 60
+warmup_s: 20
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 4096, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+sweep:
+  index.shards: [1, 2]
+  workload.mutations.rate_per_worker: [500, 2500]
+  index.anti_entropy_interval_s: [30, 0]
+  seed: [1, 2, 3]
