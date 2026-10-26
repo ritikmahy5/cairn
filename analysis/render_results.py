@@ -26,7 +26,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from runs import load_runs, load_state
+from runs import FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, batch_limits, load_runs, load_state
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
@@ -141,11 +141,26 @@ def recovery_rows(results: Path) -> list:
     return lines
 
 
-# Index scaling: one run per point, so each row is one run, shown as what
-# the replicas applied against what was offered and how the run ended
-# (analysis/runs.py load_state). (shards, workers, mutations per worker per
-# second); README rows only, docs/results.md gets every usable run.
-SCALING = [(1, 256, 2500), (1, 1024, 500), (4, 1024, 2500), (16, 1024, 2500), (4, 4096, 500)]
+# Index scaling, shown as what the replicas applied against what was
+# offered and how each run ended (analysis/runs.py load_state); a point run
+# with several seeds shows the medians, how many runs ended which way and
+# the range of the applied rate. README rows only; docs/results.md gets
+# every point. (shards, workers, mutations per worker per second, most
+# mutations per batch, longest batch delay in ms)
+SCALING = [(1, 1024, 500, 256, 5), (1, 1024, 2500, 256, 5), (4, 1024, 2500, 256, 5), (8, 1024, 2500, 256, 5),
+           (4, 1024, 2500, 4096, 200), (4, 4096, 500, 256, 5)]
+
+
+def scaled(runs) -> str:
+    """One point's value: applied against offered, and how the runs ended."""
+    states = [load_state(r["summary"]) for r in runs]
+    applied = [r["summary"]["applied_per_s"] for r in runs]
+    offered = [r["summary"]["offered_per_s"] for r in runs]
+    if len(runs) == 1:
+        return f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered ({states[0]})"
+    ended = ", ".join(f"{s} in {states.count(s)}" for s in (KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND) if s in states)
+    return (f"{statistics.median(applied):,.0f}/s of {statistics.median(offered):,.0f}/s offered, medians of "
+            f"{len(runs)} runs ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
 
 
 def scaling_rows(results: Path, cairn_sim: str, points=SCALING) -> list:
@@ -153,23 +168,24 @@ def scaling_rows(results: Path, cairn_sim: str, points=SCALING) -> list:
 
     def point(r):
         labels = r["summary"]["extra"]["labels"]
-        return labels["shards"], labels["workers"], r["summary"]["extra"]["configured_per_s"] // labels["workers"]
+        workers = labels["workers"]
+        return (labels["shards"], workers, r["summary"]["extra"]["configured_per_s"] // workers) + batch_limits(r["dir"])
 
     by_point = {}
     for r in runs:
         by_point.setdefault(point(r), []).append(r)
     lines = []
     for p in (sorted(by_point) if points is None else points):
-        if len(by_point.get(p, [])) != 1:
-            raise SystemExit(f"render_results: {len(by_point.get(p, []))} usable index-scaling runs for {p}, want 1")
-        r = by_point[p][0]
-        s, host = r["summary"], r["manifest"]["host"]
-        shards, workers, rate = p
-        setting = f"{shards} shard{'s' if shards > 1 else ''}, {workers:,} workers x {rate:,} mutations/s each"
-        value = f"{s['applied_per_s']:,.0f}/s of {s['offered_per_s']:,.0f}/s offered ({load_state(s)})"
-        mode = f"live, every process on one {host['cores']}-core machine, loopback"
-        lines.append(("index-scaling", f"| index-scaling | {setting} | mutations applied by the index | {value} | {mode} | "
-                                       f"`{r['dir'].name}` |"))
+        rs = sorted(by_point.get(p, []), key=lambda r: r["manifest"]["seed"])
+        if not rs:
+            raise SystemExit(f"render_results: no usable index-scaling run for {p}")
+        shards, workers, rate, most, delay = p
+        setting = (f"{shards} shard{'s' if shards > 1 else ''}, {workers:,} workers x {rate:,} mutations/s each, "
+                   f"batches of up to {most:,} mutations or {delay} ms")
+        mode = f"live, every process on one {rs[0]['manifest']['host']['cores']}-core machine, loopback"
+        ids = ", ".join(f"`{r['dir'].name}`" for r in rs)
+        lines.append(("index-scaling", f"| index-scaling | {setting} | mutations applied by the index | {scaled(rs)} | "
+                                       f"{mode} | {ids} |"))
     return lines
 
 
@@ -217,7 +233,9 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
         shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
-    return out + (scaling_rows(results, cairn_sim) + recovery_rows(results) + trace_rows() if rows is None else [])
+    if rows is not None:
+        return out
+    return out + scaling_rows(results, cairn_sim) + recovery_rows(results) + trace_rows()
 
 
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]

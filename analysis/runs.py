@@ -6,6 +6,7 @@ from a modified source tree is usable only for debugging (include_dirty).
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -54,3 +55,14 @@ def load_state(summary: dict) -> str:
     if applied < 0.95 * offered or summary["backlog_end"] > 0.05 * offered * window_s:
         return FALLS_BEHIND
     return KEEPS_UP
+
+
+def batch_limits(run_dir: Path) -> tuple:
+    """The agents' batch limits in a run, (most mutations, longest delay in
+    ms), from the config.resolved.yaml cairn-sim writes into every run."""
+    path = run_dir / "config.resolved.yaml"
+    m = re.search(r"^index:\n(?:    .*\n)*?    batch:\n        max_mutations: (\d+)\n        max_delay_ms: (\d+)\n",
+                  path.read_text(), re.M)
+    if not m:
+        raise ValueError(f"batch_limits: no index.batch.max_mutations and max_delay_ms in {path}")
+    return int(m.group(1)), int(m.group(2))
