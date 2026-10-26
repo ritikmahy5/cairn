@@ -1,5 +1,11 @@
 # Build output and locally installed tool binaries
 /bin/
+# A plain `go build ./cmd/<name>` at the root writes the binary here
+/cairn-agent
+/cairn-index
+/cairn-router
+/cairn-sim
+/cairnctl
 /.tools/
 
 # Experiment output: only small reference runs are committed
