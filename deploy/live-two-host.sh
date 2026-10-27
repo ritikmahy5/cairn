@@ -4,10 +4,12 @@
 # generator) on this one. Each point gets a fresh etcd and fresh replicas,
 # all stopped before the next point.
 #
-# Run it on the load host, from a copy of the repository with linux bin/:
+# Run it on the load host, from a copy of the repository with linux bin/
+# (deploy/aws/ starts it on two EC2 instances, deploy/slurm/live-two-node.sbatch
+# on two nodes of one Slurm allocation):
 #
 #   INDEX_HOST=10.0.1.23 ETCD=/home/ec2-user/etcd CONFIG=bench/configs/index-scaling/node.yaml \
-#     deploy/aws/live-two-host.sh
+#     deploy/live-two-host.sh
 #
 # INDEX_HOST is the index host's private address; this machine must reach
 # it over ssh without a password, and the same repository copy must sit at
@@ -15,16 +17,24 @@
 # runs both roles on this machine, which is how the script is tested.
 # ETCD is the etcd v3.7 server binary on the index host.
 #
+# Inside a Slurm allocation, INDEX_NODE names the index host as one of the
+# allocation's nodes (INDEX_HOST still its address) and the index side is
+# started with srun instead of ssh. Slurm stops whatever a step started
+# once the step returns, so each point's etcd and replicas run in one step
+# that lasts until the point ends; INDEX_CPUS is the number of CPUs that
+# step gets (srun gives a step one CPU unless told otherwise).
+#
 # POINTS limits the run to some points (e.g. POINTS="1 4 7"); RESULTS
 # overrides where runs are written (default ./results); POINT_TIMEOUT
 # bounds each point's simulator run (default 20m); NOTE is added to each
 # run's notes (e.g. the instance types).
 #
 # The index host runs the same script with an internal subcommand
-# (index-info, index-etcd, index-replicas, index-stop, index-logs).
+# (index-info, index-etcd, index-replicas, index-serve, index-stop,
+# index-logs).
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 B="$PWD/bin"
 etcd_port=12379 grpc_base=17000 router_base=17500 metrics_base=18000 router_metrics_base=18500
 work=${WORK:-/tmp/cairn-two-host}
@@ -36,7 +46,7 @@ in_use() { ss -Hltn "( sport = :$1 )" | grep -q .; }
 host_info() {
 	local gb
 	gb=$(free -g | awk '/^Mem:/ {print $2}')
-	echo "$(hostname): $(nproc) CPUs, $gb GB"
+	echo "$(hostname): $(nproc) of $(nproc --all) CPUs usable, $gb GB"
 }
 
 # index-etcd ADDR: start a fresh etcd listening on ADDR, wait until healthy.
@@ -90,6 +100,21 @@ index_replicas() {
 	done
 }
 
+# index-serve ADDR CONFIG SHARDS REPLICAS ROUTERS: start etcd and the
+# point's replicas and routers (which wait for the shard map the load host
+# publishes), then stay until signalled, stopping them on the way out.
+index_serve() {
+	trap 'index_stop; exit 0' TERM INT
+	echo "index host $(host_info)"
+	index_etcd "$1"
+	if ! index_replicas "$@"; then
+		index_stop
+		return 1
+	fi
+	sleep infinity &
+	wait $!
+}
+
 # index-stop: stop everything this script started on the index host.
 index_stop() {
 	[ -f "$work/pids" ] || return 0
@@ -119,6 +144,7 @@ case "${1:-}" in
 index-info) echo "index host $(host_info)"; exit ;;
 index-etcd) shift; index_etcd "$@"; exit ;;
 index-replicas) shift; index_replicas "$@"; exit ;;
+index-serve) shift; index_serve "$@"; exit ;;
 index-stop) index_stop; exit ;;
 index-logs) index_logs; exit ;;
 "") ;;
@@ -132,9 +158,14 @@ esac
 command -v ss >/dev/null || { echo "this script needs ss (iproute2) to check ports" >&2; exit 1; }
 results=${RESULTS:-$PWD/results}
 index_dir=${INDEX_DIR:-$PWD}
-self="deploy/aws/live-two-host.sh"
+self="deploy/live-two-host.sh"
 
-if [ "$INDEX_HOST" = local ]; then
+if [ -n "${INDEX_NODE:-}" ]; then
+	: "${INDEX_CPUS:?set INDEX_CPUS to the number of CPUs of the index node}"
+	addr=$INDEX_HOST
+	srun_index=(srun --nodes=1 --ntasks=1 --overlap -w "$INDEX_NODE")
+	on_index() { WORK="$work.index" ETCD="${ETCD:-}" "${srun_index[@]}" --cpus-per-task=1 "$index_dir/$self" "$@"; }
+elif [ "$INDEX_HOST" = local ]; then
 	addr=127.0.0.1
 	on_index() { WORK="$work.index" ETCD="${ETCD:-}" "$PWD/$self" "$@"; }
 else
@@ -145,8 +176,19 @@ else
 	}
 fi
 etcd="$addr:$etcd_port"
-on_index index-stop # whatever an earlier, interrupted run left behind
-trap 'on_index index-stop || true' EXIT
+serve_pid=
+# Stop the point's index side: its index-serve step (under srun) or
+# whatever index-etcd and index-replicas started.
+stop_index() {
+	if [ -n "$serve_pid" ]; then
+		kill "$serve_pid" 2>/dev/null || true
+		wait "$serve_pid" 2>/dev/null || true
+		serve_pid=
+	fi
+	on_index index-stop
+}
+stop_index # whatever an earlier, interrupted run left behind
+trap 'stop_index || true' EXIT
 
 time_cmd=()
 if [ -x /usr/bin/time ]; then time_cmd=(/usr/bin/time -v -o "$work.usage"); fi
@@ -164,7 +206,25 @@ for point in $points; do
 		status=1
 		continue
 	fi
-	if ! on_index index-etcd "$addr"; then
+	if [ -n "${INDEX_NODE:-}" ]; then
+		# A plain command, so $! is srun itself and stopping it stops the step.
+		WORK="$work.index" ETCD="${ETCD:-}" "${srun_index[@]}" --cpus-per-task="$INDEX_CPUS" --mem=0 \
+			"$index_dir/$self" index-serve "$addr" "$CONFIG" "$shards" "$replicas" "$routers" &
+		serve_pid=$!
+		healthy=
+		for _ in $(seq 60); do
+			kill -0 "$serve_pid" 2>/dev/null || break
+			if curl -sf --noproxy '*' "http://$etcd/health" >/dev/null; then healthy=1; break; fi
+			sleep 1
+		done
+		if [ -z "$healthy" ]; then
+			echo "point $point: etcd on $addr never became healthy; stopping" >&2
+			stop_index
+			on_index index-logs || true
+			status=1
+			break
+		fi
+	elif ! on_index index-etcd "$addr"; then
 		on_index index-logs || true
 		status=1
 		break
@@ -172,7 +232,7 @@ for point in $points; do
 	addrs=()
 	for ((i = 0; i < shards * replicas; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
 	"$B/cairnctl" shardmap publish -etcd "$etcd" -config "$CONFIG" -point "$point" -addrs "$(IFS=,; echo "${addrs[*]}")"
-	if ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers"; then
+	if [ -z "${INDEX_NODE:-}" ] && ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers"; then
 		on_index index-logs || true
 		status=1
 		break
@@ -185,6 +245,7 @@ for point in $points; do
 	if [ -z "$ready" ]; then
 		"$B/cairnctl" status -etcd "$etcd" -routers "$routers" || true
 		echo "point $point: the cluster never became healthy; stopping" >&2
+		stop_index
 		on_index index-logs || true
 		status=1
 		break
@@ -194,11 +255,12 @@ for point in $points; do
 		-notes "two hosts (index on $INDEX_HOST, load on $(hostname))${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" \
 		"$CONFIG"; then
 		status=1
+		stop_index
 		on_index index-logs || true
 	fi
 	if [ ${#time_cmd[@]} -gt 0 ]; then
 		grep -E 'Maximum resident set size|Elapsed \(wall clock\)' "$work.usage" | sed 's/^\s*/  load generator: /' || true
 	fi
-	on_index index-stop
+	stop_index
 done
 exit "$status"

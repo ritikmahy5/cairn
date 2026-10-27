@@ -45,7 +45,7 @@ start)
 	shift 2
 	vars=$(printf '%q ' "$@")
 	on "$load_public" "cd cairn && nohup env INDEX_HOST=$index_private ETCD=/home/ec2-user/etcd CONFIG=$(printf %q "$config") \
-		$vars deploy/aws/live-two-host.sh > run.log 2>&1 < /dev/null & echo started on the load host"
+		$vars deploy/live-two-host.sh > run.log 2>&1 < /dev/null & echo started on the load host"
 	;;
 status) on "$load_public" 'tail -n 30 cairn/run.log; pgrep -f live-two-host.sh >/dev/null && echo "(running)" || echo "(not running)"' ;;
 fetch)
