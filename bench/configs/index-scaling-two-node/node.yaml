@@ -1,0 +1,23 @@
+# Index scaling across two nodes: etcd and the index replicas on one, the
+# load generator on the other (deploy/slurm/live-two-node.sbatch), so the
+# generator no longer competes with the replicas for cores. The same points
+# as index-scaling/node.yaml: agents for 256 to 4,096 workers feed cache
+# events at 500 or 2,500 mutations/s each against 1 to 16 shards with one
+# replica each. Agents reach the replicas over the cluster network, so
+# these runs include network costs that the one-node runs do not; compare
+# shard counts within this experiment. Workers hold 4,096 blocks each so
+# their caches fill within the warm-up.
+experiment: index-scaling-two-node
+mode: live
+seed: 1
+duration_s: 60
+warmup_s: 20
+fleet: { workers: 256 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 4096, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+sweep:
+  index.shards: [1, 2, 4, 8, 16]
+  fleet.workers: [256, 1024, 4096]
+  workload.mutations.rate_per_worker: [500, 2500]
