@@ -150,6 +150,11 @@ func (c *Config) validateFields() []error {
 	if q := r.Lookup.HedgeAfterQuantile; !(q > 0 && q <= 1) {
 		v.add("router.lookup.hedge_after_quantile", "must be in (0, 1]; got %g", q)
 	}
+	switch r.Lookup.ReplicaChoice {
+	case "", "fastest", "two_choices":
+	default:
+		v.add("router.lookup.replica_choice", `must be "fastest" or "two_choices"; got %q`, r.Lookup.ReplicaChoice)
+	}
 	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
 	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
 	v.positive("router.load_sample_ms", r.LoadSampleMs)

@@ -5,6 +5,7 @@
 package setup
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
@@ -83,14 +84,18 @@ func Policy(c *config.Config, rng *rand.Rand) (route.Source, route.Policy, error
 	return "", nil, fmt.Errorf("setup: router.policy %q has no router implementation", c.Router.Policy)
 }
 
-// Router returns a router configuration for the given workers, knowledge
-// source, policy and shard map. The oracle's TrueMatch and TrueLoad are
-// left for the caller, which alone can see the workers.
-func Router(c *config.Config, workers []sm.WorkerID, source route.Source, policy route.Policy, m *shardmap.Map) route.Config {
+// Router returns the configuration of router node for the given workers,
+// knowledge source, policy and shard map. The oracle's TrueMatch and
+// TrueLoad are left for the caller, which alone can see the workers.
+func Router(c *config.Config, node sm.NodeID, workers []sm.WorkerID, source route.Source, policy route.Policy, m *shardmap.Map) route.Config {
+	// Each router draws replicas from its own stream, seeded by the run's
+	// seed and its name, so routers do not all draw the same replicas.
+	h := sha256.Sum256([]byte("cairn/router/replica-choice/" + strconv.FormatUint(c.Seed, 10) + "/" + string(node)))
 	return route.Config{
 		Namespace: Namespace(c), Workers: workers, Source: source, Policy: policy,
 		SegmentLen: c.Index.SegmentLen, Parallelism: c.Router.Lookup.Parallelism,
 		Timeout: Ms(c.Router.Lookup.TimeoutMs), Map: m,
+		ReplicaChoice: route.ReplicaChoice(c.Router.Lookup.ReplicaChoice), ChoiceSeed: binary.LittleEndian.Uint64(h[:8]),
 		HedgeQuantile: c.Router.Lookup.HedgeAfterQuantile, MaxFreeze: Ms(c.Membership.MaxFreezeMs),
 		ApproxCapacity: c.Fleet.CapacityBlocks, Replica: Replica(c, 0, 1),
 	}

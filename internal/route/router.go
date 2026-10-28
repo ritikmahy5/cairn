@@ -58,12 +58,16 @@ type Config struct {
 	Policy    Policy
 
 	// For SourceIndex: segment length, lookups in flight per request,
-	// per-lookup timeout, and the replicas of each shard (the first one is
-	// asked).
+	// per-lookup timeout, and the replicas of each shard.
 	SegmentLen  int
 	Parallelism int
 	Timeout     time.Duration
 	Map         *shardmap.Map
+	// ReplicaChoice says which replica of a shard a lookup goes to; empty
+	// means ChooseFastest. ChoiceSeed seeds the draws of ChooseTwo and
+	// should differ between routers, or they draw the same replicas.
+	ReplicaChoice ReplicaChoice
+	ChoiceSeed    uint64
 	// MaxFreeze, if positive, is how long the router trusts its view of
 	// worker liveness after the last membership heartbeat. Past it the
 	// membership store has been unreachable too long, and the router routes
@@ -87,6 +91,21 @@ type Config struct {
 	TrueLoad  func(w sm.WorkerID) (outstanding, queuedTokens int64)
 }
 
+// ReplicaChoice is how a router picks the replica of a shard to ask.
+type ReplicaChoice string
+
+const (
+	// ChooseFastest asks the replica with the lowest recent mean latency.
+	// Every router sees much the same latencies, so they all tend to ask
+	// the same replica of a shard and leave its other replicas idle.
+	ChooseFastest ReplicaChoice = "fastest"
+	// ChooseTwo draws two replicas at random and asks the one with fewer
+	// of this router's lookups in flight ("power of two choices"), which
+	// spreads lookups over every replica while still steering away from a
+	// loaded one.
+	ChooseTwo ReplicaChoice = "two_choices"
+)
+
 // Validate reports invalid settings.
 func (c Config) Validate() error {
 	if len(c.Workers) == 0 || c.Policy == nil {
@@ -101,6 +120,11 @@ func (c Config) Validate() error {
 	case SourceIndex:
 		if c.SegmentLen < 1 || c.Parallelism < 1 || c.Timeout <= 0 || c.Map == nil {
 			return fmt.Errorf("route: index source needs segment length, parallelism, timeout and a shard map")
+		}
+		switch c.ReplicaChoice {
+		case "", ChooseFastest, ChooseTwo:
+		default:
+			return fmt.Errorf("route: unknown replica choice %q", c.ReplicaChoice)
 		}
 	case SourceOracle:
 		if c.TrueMatch == nil || c.TrueLoad == nil {
@@ -258,9 +282,13 @@ type Router struct {
 	live     map[sm.WorkerID]*liveness
 	latency  map[sm.NodeID]*latencyWindow
 	// outstanding are lookups sent and not yet answered, kept until their
-	// deadline whether or not their segment is still open, for measuring.
+	// deadline whether or not their segment is still open, for measuring;
+	// inflight counts them by replica.
 	outstanding map[uint64]sent
-	stats       Stats
+	inflight    map[sm.NodeID]int
+	// draws is the state of the generator behind ChooseTwo.
+	draws uint64
+	stats Stats
 	// next is the shard map the fleet is moving to, if any; cold holds the
 	// replicas of a map that have not yet said they are warm, and replicas
 	// that answered as cold. warm holds warm notices for epochs newer than
@@ -284,7 +312,7 @@ func New(cfg Config) *Router {
 		cfg: cfg, ns: cfg.Namespace.ID(), bs: int(cfg.Namespace.BlockSize),
 		loads: map[sm.WorkerID]*load{}, pending: map[uint64]*pendingRequest{}, lookups: map[uint64]*lookup{},
 		live: map[sm.WorkerID]*liveness{}, latency: map[sm.NodeID]*latencyWindow{}, outstanding: map[uint64]sent{},
-		cold: map[epochNode]bool{}, warm: map[epochNode]bool{},
+		inflight: map[sm.NodeID]int{}, draws: cfg.ChoiceSeed, cold: map[epochNode]bool{}, warm: map[epochNode]bool{},
 	}
 	// Configured workers count as alive until membership says otherwise.
 	for _, w := range cfg.Workers {
@@ -357,7 +385,7 @@ func (r *Router) issue(now sm.Time, p *pendingRequest) []sm.Envelope {
 	var out []sm.Envelope
 	for p.inflight < r.cfg.Parallelism && p.issued < len(p.segs) {
 		replicas := p.m.Owner(p.segs[p.issued].Keys[0]).Replicas
-		primary := r.fastest(p.m.Epoch(), replicas, "")
+		primary := r.choose(p.m.Epoch(), replicas)
 		l := &lookup{request: p.req.ID, segment: p.issued, deadline: now.Add(r.cfg.Timeout)}
 		if r.cfg.HedgeQuantile > 0 && len(replicas) > 1 {
 			l.hedgeable, l.hedgeAt = true, now.Add(r.hedgeDelay(primary))
@@ -375,6 +403,7 @@ func (r *Router) send(now sm.Time, p *pendingRequest, l *lookup, replica sm.Node
 	l.replica, l.sentAt = replica, now
 	r.lookups[r.lookupID] = l
 	r.outstanding[r.lookupID] = sent{replica: replica, at: now, expires: l.deadline}
+	r.inflight[replica]++
 	p.lookups[l.segment] = append(p.lookups[l.segment], r.lookupID)
 	r.stats.LookupsSent++
 	seg := p.segs[l.segment]
@@ -387,6 +416,14 @@ func (r *Router) send(now sm.Time, p *pendingRequest, l *lookup, replica sm.Node
 type sent struct {
 	replica     sm.NodeID
 	at, expires sm.Time
+}
+
+// answered forgets outstanding lookup id, answered or past its deadline.
+func (r *Router) answered(id uint64, s sent) {
+	delete(r.outstanding, id)
+	if r.inflight[s.replica]--; r.inflight[s.replica] <= 0 {
+		delete(r.inflight, s.replica)
+	}
 }
 
 // measure records one round trip to replica.
@@ -421,6 +458,68 @@ func (r *Router) fastest(epoch uint64, replicas []sm.NodeID, skip sm.NodeID) sm.
 		}
 	}
 	return best
+}
+
+// choose returns the replica of map epoch to send a segment lookup to.
+func (r *Router) choose(epoch uint64, replicas []sm.NodeID) sm.NodeID {
+	if r.cfg.ReplicaChoice == ChooseTwo {
+		return r.twoChoices(epoch, replicas)
+	}
+	return r.fastest(epoch, replicas, "")
+}
+
+// twoChoices draws two of the warm replicas of map epoch (or of all of
+// them, if none is warm) and returns the one with fewer of this router's
+// lookups in flight, then the one with the lower recent mean latency, then
+// the first drawn.
+func (r *Router) twoChoices(epoch uint64, replicas []sm.NodeID) sm.NodeID {
+	cands := make([]sm.NodeID, 0, len(replicas))
+	for _, rep := range replicas {
+		if !r.cold[epochNode{epoch, rep}] {
+			cands = append(cands, rep)
+		}
+	}
+	if len(cands) == 0 {
+		cands = replicas
+	}
+	if len(cands) == 1 {
+		return cands[0]
+	}
+	i := r.draw(len(cands))
+	j := r.draw(len(cands) - 1)
+	if j >= i {
+		j++
+	}
+	a, b := cands[i], cands[j]
+	if na, nb := r.inflight[a], r.inflight[b]; na != nb {
+		if nb < na {
+			return b
+		}
+		return a
+	}
+	if r.meanLatency(b) < r.meanLatency(a) {
+		return b
+	}
+	return a
+}
+
+// draw returns a number in [0, n) from the router's seeded generator
+// (splitmix64; the slight bias of the modulo is irrelevant for a handful
+// of replicas).
+func (r *Router) draw(n int) int {
+	r.draws += 0x9e3779b97f4a7c15
+	z := r.draws
+	z = (z ^ z>>30) * 0xbf58476d1ce4e5b9
+	z = (z ^ z>>27) * 0x94d049bb133111eb
+	return int((z ^ z>>31) % uint64(n))
+}
+
+// meanLatency is the replica's recent mean latency, 0 if unmeasured.
+func (r *Router) meanLatency(replica sm.NodeID) time.Duration {
+	if w := r.latency[replica]; w != nil {
+		return w.mean()
+	}
+	return 0
 }
 
 // hedgeDelay is how long to wait for a replica before asking another one.
@@ -562,7 +661,7 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 		// otherwise a replica whose answers always lose to a hedge would
 		// never be measured, and would keep looking fastest.
 		if s, ok := r.outstanding[m.ID]; ok {
-			delete(r.outstanding, m.ID)
+			r.answered(m.ID, s)
 			r.measure(s.replica, now.Sub(s.at))
 		}
 		l, ok := r.lookups[m.ID]
@@ -743,7 +842,7 @@ func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 	// timeout, so a replica that stops answering stops being chosen first.
 	for _, id := range slices.SortedFunc(maps.Keys(r.outstanding), cmp.Compare[uint64]) {
 		if s := r.outstanding[id]; s.expires <= now {
-			delete(r.outstanding, id)
+			r.answered(id, s)
 			r.measure(s.replica, r.cfg.Timeout)
 		}
 	}

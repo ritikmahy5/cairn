@@ -38,7 +38,7 @@ router:
   replicas: 3
   policy: full_replica
   score: { alpha: 2.0, beta: 0.5, epsilon: 0.1 }
-  lookup: { parallelism: 2, hedge_after_quantile: 0.9, timeout_ms: 20 }
+  lookup: { parallelism: 2, hedge_after_quantile: 0.9, timeout_ms: 20, replica_choice: two_choices }
   load_sample_ms: 50
   cells: 3
 membership: { lease_ttl_ms: 2000, renew_ms: 500, grace_ms: 300, max_freeze_ms: 20000 }
