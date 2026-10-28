@@ -43,6 +43,9 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := sameConfig(ctx, rc, smap.Map.Epoch(), nil); err != nil {
+		return nil, err
+	}
 	clock := NewClock()
 	// Seconds are fine-grained enough: a run against the same replicas
 	// cannot start in the same second the previous one did, since every

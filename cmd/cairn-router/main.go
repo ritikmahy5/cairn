@@ -35,6 +35,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/live"
 	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/obs"
+	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/route"
 	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/sm"
@@ -50,6 +51,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("cairn-router", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "run configuration whose router, index and fleet sections configure the router (required)")
+	point := fs.Int("point", 0, "for a configuration with a sweep, the point (1-based) this router serves")
 	node := fs.String("node", "", "this router's node name, e.g. router-1 (required)")
 	listen := fs.String("listen", ":7100", "gRPC listen address")
 	advertise := fs.String("advertise", "", "address other components reach this router at (required)")
@@ -69,7 +71,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
-	err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *advertise, *metrics, *metricsAdvertise, *redisAddr, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait)
+	err := serve(ctx, log, *cfgPath, *point, sm.NodeID(*node), *listen, *advertise, *metrics, *metricsAdvertise, *redisAddr, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait)
 	if err != nil {
 		log.Error("cairn-router failed", "err", err)
 		return 1
@@ -78,11 +80,18 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, advertise, metrics, metricsAdvertise, redisAddr string, endpoints []string,
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, node sm.NodeID, listen, advertise, metrics, metricsAdvertise, redisAddr string, endpoints []string,
 	prefix string, announceTTL, mapWait time.Duration) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("%s: invalid configuration: %w", cfgPath, err)
+	}
+	if cfg, err = cfg.Point(point); err != nil {
+		return fmt.Errorf("%s: %w; choose one with -point", cfgPath, err)
+	}
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		return err
 	}
 	// The random policy draws from a stream seeded by the run's seed and
 	// this router's name, so each router draws differently but every run
@@ -148,7 +157,8 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
 
-	ann := membership.Announcement{Kind: "router", Node: node, Addr: advertise, MapEpoch: first.Map.Epoch()}
+	ann := membership.Announcement{Kind: "router", Node: node, Addr: advertise, MapEpoch: first.Map.Epoch(),
+		ConfigTag: results.ConfigTag(resolved)}
 	if metrics != "" {
 		reg := obs.NewRegistry()
 		reg.MustRegister(srv.RouterCollector(prometheus.Labels{"node": string(node)}))

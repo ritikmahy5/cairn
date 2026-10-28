@@ -50,6 +50,10 @@ type Announcement struct {
 	MapEpoch uint64    `json:"map_epoch,omitempty"` // the shard map it serves, if any
 	// MetricsAddr is where it serves Prometheus metrics at /metrics, if it does.
 	MetricsAddr string `json:"metrics_addr,omitempty"`
+	// ConfigTag identifies the configuration it runs (the tag of the
+	// resolved configuration, as in run ids), so a run can refuse
+	// components configured for another run or another sweep point.
+	ConfigTag string `json:"config_tag,omitempty"`
 }
 
 // Key layout under a prefix (by default /cairn):

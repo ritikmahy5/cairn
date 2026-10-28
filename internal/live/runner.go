@@ -53,6 +53,10 @@ type RunConfig struct {
 	// the end of the run. Nil disables scraping.
 	Scrape      func(node string, at time.Time, body []byte) error
 	ScrapeEvery time.Duration
+	// ConfigTag, if set, is the tag of the run's resolved configuration
+	// (as in its run id); then every announced replica of the run's shard
+	// map, and every router the run uses, must announce the same tag.
+	ConfigTag string
 }
 
 // RunOutput summarizes a live run.
@@ -165,6 +169,10 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 		r.pool.Close()
 		return nil, err
 	}
+	if err := sameConfig(ctx, rc, smap.Map.Epoch(), r.routers); err != nil {
+		r.pool.Close()
+		return nil, err
+	}
 	src, err := setup.Workload(c, detrand.NewStreams(c.Seed), rc.Trace)
 	if err != nil {
 		r.pool.Close()
@@ -206,6 +214,35 @@ func (r *liveRun) findRouters(ctx context.Context) error {
 		return err
 	}
 	r.routers, r.rclients = names, RouterClientsAt(r.pool, addrs)
+	return nil
+}
+
+// sameConfig refuses replicas and routers that announce another
+// configuration than the run's: a router cutting requests into segments
+// of another length, for one, would look up the wrong shards without any
+// error, and the run's labels would describe something else. Only the
+// routers the run uses are checked; replicas that have not announced yet
+// cannot be.
+func sameConfig(ctx context.Context, rc RunConfig, epoch uint64, routers []sm.NodeID) error {
+	if rc.ConfigTag == "" {
+		return nil
+	}
+	anns, err := rc.Members.Announcements(ctx)
+	if err != nil {
+		return err
+	}
+	var other []string
+	for _, a := range anns {
+		used := a.Kind == "replica" || a.Kind == "router" && slices.Contains(routers, a.Node)
+		if used && a.MapEpoch == epoch && a.ConfigTag != rc.ConfigTag {
+			other = append(other, fmt.Sprintf("%s (tag %q)", a.Node, a.ConfigTag))
+		}
+	}
+	if len(other) > 0 {
+		slices.Sort(other)
+		return fmt.Errorf("live: %s run another configuration than this run (tag %s); start them with the run's configuration and sweep point (-point)",
+			strings.Join(other, ", "), rc.ConfigTag)
+	}
 	return nil
 }
 

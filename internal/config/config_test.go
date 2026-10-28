@@ -590,3 +590,34 @@ func TestSweepCanVaryAFaultField(t *testing.T) {
 		t.Fatal("a sweep past the end of the fault list was accepted")
 	}
 }
+
+func TestPointOfASweep(t *testing.T) {
+	cfg, err := Load("../../testdata/synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Point(0); err == nil {
+		t.Fatal("a sweep without a point was accepted")
+	}
+	p, err := cfg.Point(2)
+	if err != nil || p.Index.SegmentLen != 1 || p.Seed != 2 || len(p.Sweep) != 0 {
+		t.Fatalf("point 2: segment_len %d, seed %d, sweep %v, %v", p.Index.SegmentLen, p.Seed, p.Sweep, err)
+	}
+	if _, err := cfg.Point(26); err == nil {
+		t.Fatal("point beyond the sweep accepted")
+	}
+	plain, err := Parse([]byte("experiment: smoke\nmode: des\nseed: 1\nworkload:\n  kind: synthetic\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := plain.Point(0); err != nil || p != plain {
+		t.Fatalf("a configuration without a sweep: %v, %v", p, err)
+	}
+	// Without a sweep a configuration is its own only point, as for cairn-sim.
+	if p, err := plain.Point(1); err != nil || p.Seed != 1 {
+		t.Fatalf("point 1 of a configuration without a sweep: %v, %v", p, err)
+	}
+	if _, err := plain.Point(2); err == nil {
+		t.Fatal("point 2 of a configuration without a sweep accepted")
+	}
+}

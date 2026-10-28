@@ -228,8 +228,8 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "%s: invalid configuration: %v\n", *cfgPath, err)
 		return 1
 	}
-	if cfg, err = sweepPoint(cfg, *point); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
+	if cfg, err = cfg.Point(*point); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl: %v; choose one with -point\n", err)
 		return 2
 	}
 	var smap membership.ShardMap
@@ -288,24 +288,6 @@ func sameShardMap(a, b membership.ShardMap) bool {
 	x, err1 := membership.EncodeShardMap(a)
 	y, err2 := membership.EncodeShardMap(b)
 	return err1 == nil && err2 == nil && string(x) == string(y)
-}
-
-// sweepPoint returns point n (1-based) of cfg's sweep. A configuration
-// with a sweep has no single shard layout, so n is required for one.
-func sweepPoint(cfg *config.Config, n int) (*config.Config, error) {
-	points, err := cfg.Expand()
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case n == 0 && len(cfg.Sweep) == 0:
-		return cfg, nil
-	case n == 0:
-		return nil, fmt.Errorf("the configuration has a sweep of %d points; choose one with -point", len(points))
-	case n < 1 || n > len(points):
-		return nil, fmt.Errorf("-point %d, the configuration has %d points", n, len(points))
-	}
-	return &points[n-1], nil
 }
 
 // shardMapAt is shardMapFor with explicit addresses: addrs[s*replicas+r]

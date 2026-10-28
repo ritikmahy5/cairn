@@ -53,6 +53,7 @@ func main() {
 type options struct {
 	config, events, replay, metrics, prefix string
 	worker                                  uint
+	point                                   int
 	endpoints                               []string
 	mapWait, replayTimeout                  time.Duration
 }
@@ -63,6 +64,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	var o options
 	fs.StringVar(&o.config, "config", "", "run configuration whose namespace, index, agent and membership settings apply (required)")
 	fs.UintVar(&o.worker, "worker", 0, "this worker's id, from 1 (required)")
+	fs.IntVar(&o.point, "point", 0, "for a configuration with a sweep, the point (1-based) this agent serves")
 	fs.StringVar(&o.events, "vllm-events", "", "the vLLM engine's KV-event PUB endpoint, e.g. tcp://host:5557 (required)")
 	fs.StringVar(&o.replay, "vllm-replay", "", "the engine's replay endpoint, e.g. tcp://host:5558 (without one, missed events cannot be recovered)")
 	fs.StringVar(&o.metrics, "vllm-metrics", "", "the vLLM server's /metrics URL, for load reports and restart detection")
@@ -92,6 +94,9 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 	cfg, err := config.Load(o.config)
 	if err != nil {
 		return fmt.Errorf("%s: invalid configuration: %w", o.config, err)
+	}
+	if cfg, err = cfg.Point(o.point); err != nil {
+		return fmt.Errorf("%s: %w; choose one with -point", o.config, err)
 	}
 	if cfg.Mode != config.ModeLive {
 		return fmt.Errorf("%s: mode is %q; a deployed agent needs mode live", o.config, cfg.Mode)

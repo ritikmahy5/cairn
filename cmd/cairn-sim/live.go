@@ -38,10 +38,14 @@ func runLive(ctx context.Context, cfg *config.Config, run *results.Run, trace io
 	if store != nil {
 		defer func() { _ = store.Close() }()
 	}
+	tag, err := configTag(cfg)
+	if err != nil {
+		return run.Dir(), "", err
+	}
 	out, runErr := live.Run(ctx, live.RunConfig{
 		Config: cfg, Members: m, Trace: trace, Store: store, Sink: results.Tee{records, summarizer}, Log: log,
 		Wait: lo.wait, Drain: lo.drain, ScrapeEvery: lo.scrapeEvery,
-		Scrape: scrapeWriter(run),
+		Scrape: scrapeWriter(run), ConfigTag: tag,
 	})
 	if err := records.Close(); err != nil && runErr == nil {
 		runErr = err
@@ -108,6 +112,16 @@ func scrapeWriter(run *results.Run) func(node string, at time.Time, body []byte)
 	}
 }
 
+// configTag is the tag of cfg's resolved configuration, which the run's
+// replicas and routers must announce.
+func configTag(cfg *config.Config) (string, error) {
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		return "", err
+	}
+	return results.ConfigTag(resolved), nil
+}
+
 // connect opens the etcd connection a live run uses.
 func connect(cfg *config.Config, lo liveOptions, stderr io.Writer) (*membership.Etcd, *slog.Logger, error) {
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -131,8 +145,12 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	if store != nil {
 		defer func() { _ = store.Close() }()
 	}
+	tag, err := configTag(cfg)
+	if err != nil {
+		return run.Dir(), "", err
+	}
 	out, err := live.LoadGen(ctx, live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain, Store: store,
-		ScrapeEvery: lo.scrapeEvery, Scrape: scrapeWriter(run)})
+		ScrapeEvery: lo.scrapeEvery, Scrape: scrapeWriter(run), ConfigTag: tag})
 	if err != nil {
 		return run.Dir(), "", fmt.Errorf("%s: %w (directory left without summary.json)", run.Dir(), err)
 	}

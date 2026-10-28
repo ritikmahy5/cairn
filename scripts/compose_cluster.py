@@ -80,6 +80,7 @@ def generate(shards, replicas, routers, toxiproxy, config, point=0, redis=False)
         "      etcd: { condition: service_healthy }",
         "",
     ]
+    pt = f", \"-point={point}\"" if point else ""
     for s in range(shards):
         for r in range(replicas):
             node = f"replica-{s}-{r}"
@@ -87,7 +88,7 @@ def generate(shards, replicas, routers, toxiproxy, config, point=0, redis=False)
                 f"  {node}:",
                 "    <<: *cairn",
                 "    restart: unless-stopped",
-                f"    command: [\"cairn-index\", \"-etcd=etcd:2379\", \"-config=/etc/cairn/cluster.yaml\", \"-node={node}\", \"-listen=:{REPLICA_PORT}\", \"-metrics=:{METRICS_PORT}\", \"-metrics-advertise={node}:{METRICS_PORT}\"]",
+                f"    command: [\"cairn-index\", \"-etcd=etcd:2379\", \"-config=/etc/cairn/cluster.yaml\", \"-node={node}\", \"-listen=:{REPLICA_PORT}\", \"-metrics=:{METRICS_PORT}\", \"-metrics-advertise={node}:{METRICS_PORT}\"" + pt + "]",
                 "    depends_on:",
                 "      shardmap: { condition: service_completed_successfully }",
                 "",
@@ -113,7 +114,7 @@ def generate(shards, replicas, routers, toxiproxy, config, point=0, redis=False)
             "    <<: *cairn",
             "    restart: unless-stopped",
             f"    command: [\"cairn-router\", \"-etcd=etcd:2379\", \"-config=/etc/cairn/cluster.yaml\", \"-node={node}\", \"-listen=:{ROUTER_PORT}\", \"-advertise={node}:{ROUTER_PORT}\", \"-metrics=:{METRICS_PORT}\""
-            + (", \"-redis=redis:6379\"" if redis else "") + "]",
+            + (", \"-redis=redis:6379\"" if redis else "") + pt + "]",
             "    depends_on:",
             "      shardmap: { condition: service_completed_successfully }",
             "",
@@ -151,7 +152,7 @@ def main():
     p.add_argument("--no-toxiproxy", action="store_true", help="connect directly to replicas")
     p.add_argument("--config", default="./cluster.yaml", help="run configuration, relative to --out (default ./cluster.yaml)")
     p.add_argument("--redis", action="store_true", help="add Redis for the shared-store baseline")
-    p.add_argument("--point", type=int, default=0, help="for a configuration with a sweep, the point whose shard map to publish")
+    p.add_argument("--point", type=int, default=0, help="for a configuration with a sweep, the point the cluster serves")
     p.add_argument("--check", action="store_true", help="compare with the files in --out instead of writing")
     a = p.parse_args()
     if a.shards < 1 or a.replicas < 1 or a.routers < 0:

@@ -74,10 +74,10 @@ index_etcd() {
 	return 1
 }
 
-# index-replicas ADDR CONFIG SHARDS REPLICAS ROUTERS: start the point's
-# replicas and routers, listening on ADDR.
+# index-replicas ADDR CONFIG SHARDS REPLICAS ROUTERS POINT: start the
+# replicas and routers of point POINT of CONFIG, listening on ADDR.
 index_replicas() {
-	local addr=$1 config=$2 shards=$3 replicas=$4 routers=$5 etcd="$1:$etcd_port" s r i
+	local addr=$1 config=$2 shards=$3 replicas=$4 routers=$5 point=$6 etcd="$1:$etcd_port" s r i
 	for ((i = 0; i < shards * replicas; i++)); do
 		for p in "$((grpc_base + i))" "$((metrics_base + i))"; do
 			if in_use "$p"; then echo "port $p already in use on $(hostname)" >&2; return 1; fi
@@ -86,21 +86,21 @@ index_replicas() {
 	for ((s = 0; s < shards; s++)); do
 		for ((r = 0; r < replicas; r++)); do
 			i=$((s * replicas + r))
-			"$B/cairn-index" -etcd "$etcd" -config "$config" -node "replica-$s-$r" -listen "$addr:$((grpc_base + i))" \
+			"$B/cairn-index" -etcd "$etcd" -config "$config" -point "$point" -node "replica-$s-$r" -listen "$addr:$((grpc_base + i))" \
 				-metrics "$addr:$((metrics_base + i))" -metrics-advertise "$addr:$((metrics_base + i))" \
 				>"$work/replica-$s-$r.log" 2>&1 &
 			echo $! >>"$work/pids"
 		done
 	done
 	for ((i = 0; i < routers; i++)); do
-		"$B/cairn-router" -etcd "$etcd" -config "$config" -node "router-$((i + 1))" -listen "$addr:$((router_base + i))" \
+		"$B/cairn-router" -etcd "$etcd" -config "$config" -point "$point" -node "router-$((i + 1))" -listen "$addr:$((router_base + i))" \
 			-advertise "$addr:$((router_base + i))" -metrics "$addr:$((router_metrics_base + i))" \
 			-metrics-advertise "$addr:$((router_metrics_base + i))" >"$work/router-$i.log" 2>&1 &
 		echo $! >>"$work/pids"
 	done
 }
 
-# index-serve ADDR CONFIG SHARDS REPLICAS ROUTERS: start etcd and the
+# index-serve ADDR CONFIG SHARDS REPLICAS ROUTERS POINT: start etcd and the
 # point's replicas and routers (which wait for the shard map the load host
 # publishes), then stay until signalled, stopping them on the way out.
 index_serve() {
@@ -209,7 +209,7 @@ for point in $points; do
 	if [ -n "${INDEX_NODE:-}" ]; then
 		# A plain command, so $! is srun itself and stopping it stops the step.
 		WORK="$work.index" ETCD="${ETCD:-}" "${srun_index[@]}" --cpus-per-task="$INDEX_CPUS" --mem=0 \
-			"$index_dir/$self" index-serve "$addr" "$CONFIG" "$shards" "$replicas" "$routers" &
+			"$index_dir/$self" index-serve "$addr" "$CONFIG" "$shards" "$replicas" "$routers" "$point" &
 		serve_pid=$!
 		healthy=
 		for _ in $(seq 60); do
@@ -232,7 +232,7 @@ for point in $points; do
 	addrs=()
 	for ((i = 0; i < shards * replicas; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
 	"$B/cairnctl" shardmap publish -etcd "$etcd" -config "$CONFIG" -point "$point" -addrs "$(IFS=,; echo "${addrs[*]}")"
-	if [ -z "${INDEX_NODE:-}" ] && ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers"; then
+	if [ -z "${INDEX_NODE:-}" ] && ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers" "$point"; then
 		on_index index-logs || true
 		status=1
 		break
