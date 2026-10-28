@@ -1,0 +1,37 @@
+# Segment length, live, on the synthetic workload at three system-prompt
+# skews. The same fleet and index as mooncake.yaml, at about the same
+# request rate: 716 conversations a second of 3 turns on average. A run
+# lasts 60 s and is measured after 30 s, once conversations started
+# before it have reached their later turns. Other workload settings are
+# those of the simulated segment-length runs.
+experiment: segment-length-live
+mode: live
+seed: 1
+duration_s: 60
+warmup_s: 30
+fleet:
+  workers: 256
+  capacity_blocks: 30000
+  max_concurrency: 16
+  cost_model: { kind: linear_attn, a_ms: 8.2863, b_us_per_tok: 17.5354, c_ns_per_tok2: 0.965593, d_us_per_ctx_tok: 0.895826, t_decode_ms: 5.3808, provenance: "calibrated:20261021T131012Z-vllm-calibration" }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: { process: poisson, rate_per_s: 716 }
+    system_prompts: { count: 50, zipf_s: 1.0, tokens: 1024 }
+    documents: { count: 500, zipf_s: 0.8, tokens: 2048, probability: 0.3 }
+    conversations: { mean_turns: 3, user_tokens_min: 64, user_tokens_max: 512, output_tokens_min: 64, output_tokens_max: 512, think_time_s: 10 }
+index:
+  shards: 8
+  replicas: 2
+  segment_len: 16
+router:
+  replicas: 2
+  policy: cairn
+  lookup: { parallelism: 4 }
+sweep:
+  workload.synthetic.system_prompts.zipf_s: [0.8, 1.0, 1.2]
+  index.segment_len: [1, 4, 16, 64, 256]
+  router.lookup.parallelism: [1, 4, 1000000]
+  seed: [1, 2, 3]

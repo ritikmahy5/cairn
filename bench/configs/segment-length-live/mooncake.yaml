@@ -1,0 +1,38 @@
+# Segment length, live: lookup fan-out against shard hot spots on the
+# Mooncake trace, with real replicas and routers (two nodes:
+# deploy/slurm/live-two-node.sbatch), so lookup latency includes the
+# network and any queueing at a busy replica. The fleet and load are those
+# of routing-quality/n256.yaml: 256 workers with the calibrated cost model,
+# the trace replayed at 70% of the fleet's capacity (about 2,150 requests
+# a second, the whole trace in 11 s). Sweeps the segment length and the
+# number of segment lookups a router keeps in flight per request
+# (1,000,000 means all at once: no request has that many segments).
+# Short runs: use SCRAPE_EVERY=1s so each replica is scraped several times
+# in the measurement window.
+experiment: segment-length-live
+mode: live
+seed: 1
+duration_s: 10.9888
+warmup_s: 2.1978
+fleet:
+  workers: 256
+  capacity_blocks: 30000
+  max_concurrency: 16
+  cost_model: { kind: linear_attn, a_ms: 8.2863, b_us_per_tok: 17.5354, c_ns_per_tok2: 0.965593, d_us_per_ctx_tok: 0.895826, t_decode_ms: 5.3808, provenance: "calibrated:20261021T131012Z-vllm-calibration" }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: mooncake
+  path: traces/mooncake/mooncake_trace.jsonl
+  time_scale: 0.00305245
+index:
+  shards: 8
+  replicas: 2
+  segment_len: 16
+router:
+  replicas: 2
+  policy: cairn
+  lookup: { parallelism: 4 }
+sweep:
+  index.segment_len: [1, 4, 16, 64, 256]
+  router.lookup.parallelism: [1, 4, 1000000]
+  seed: [1, 2, 3]
