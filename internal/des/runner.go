@@ -368,7 +368,7 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	}
 	for ri, name := range routerIDs {
 		ci := ri / c.Router.Replicas
-		rc := setup.Router(c, r.cells[ci].workers, source, policy, cellMaps[ci])
+		rc := setup.Router(c, name, r.cells[ci].workers, source, policy, cellMaps[ci])
 		rc.TrueMatch = func(w sm.WorkerID, chain []keys.BlockKey) int { return r.workers[w-1].PrefixMatch(chain, len(chain)) }
 		rc.TrueLoad = func(w sm.WorkerID) (int64, int64) {
 			l := r.workers[w-1].Load()

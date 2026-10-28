@@ -227,6 +227,7 @@ func TestValidationRules(t *testing.T) {
 		{base + "index:\n  anti_entropy_interval_s: -1\n", "index.anti_entropy_interval_s"},
 		{base + "router:\n  replicas: 0\n", "router.replicas"},
 		{base + "router:\n  policy: smart\n", "router.policy"},
+		{base + "router:\n  lookup:\n    replica_choice: random\n", "router.lookup.replica_choice"},
 		{base + "router:\n  policy: shared_store\n", "router.policy"},
 		{base + "router:\n  score:\n    alpha: -1\n", "router.score.alpha"},
 		{base + "router:\n  score:\n    epsilon: -0.1\n", "router.score.epsilon"},

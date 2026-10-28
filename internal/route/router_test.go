@@ -673,3 +673,106 @@ func TestFullReplicaRouterIgnoresAReplacedIncarnation(t *testing.T) {
 		t.Fatalf("decision %+v stats %+v", d[0], r.Stats())
 	}
 }
+
+// spreadRig is a router with one shard on four replicas, choosing by
+// choice, and a prompt of one segment.
+func spreadRig(t *testing.T, choice ReplicaChoice, seed uint64) (*Router, []uint32) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 64, Parallelism: 1, Timeout: 40 * time.Millisecond,
+		Map: shardmap.Single(1, "r0", "r1", "r2", "r3"), ReplicaChoice: choice, ChoiceSeed: seed})
+	return r, toks(0, 4*bs+1)
+}
+
+// asked submits n requests whose lookups are never answered and returns
+// how many lookups each replica was sent.
+func asked(r *Router, prompt []uint32, n int) map[sm.NodeID]int {
+	counts := map[sm.NodeID]int{}
+	for i := range uint64(n) {
+		_, out := r.Submit(sm.Time(i), Request{ID: i + 1, Tokens: prompt})
+		for _, e := range out {
+			counts[e.To]++
+		}
+	}
+	return counts
+}
+
+// With no latency measured yet every replica looks equally fast, and
+// "fastest" sends everything to the first: the herding that two choices
+// avoids.
+func TestFastestSendsEveryLookupToOneReplicaUntilItMeasures(t *testing.T) {
+	r, prompt := spreadRig(t, ChooseFastest, 0)
+	if got := asked(r, prompt, 40); got["r0"] != 40 {
+		t.Fatalf("lookups per replica %v, want all 40 on r0", got)
+	}
+}
+
+// Two choices asks the less busy of two drawn replicas, so lookups left
+// in flight spread over every replica, within a few of each other.
+func TestTwoChoicesSpreadsLookupsOverEveryReplica(t *testing.T) {
+	r, prompt := spreadRig(t, ChooseTwo, 1)
+	got := asked(r, prompt, 400)
+	lo, hi := 400, 0
+	for _, rep := range []sm.NodeID{"r0", "r1", "r2", "r3"} {
+		lo, hi = min(lo, got[rep]), max(hi, got[rep])
+	}
+	if lo == 0 || hi-lo > 3 {
+		t.Fatalf("lookups per replica %v: some replica unused or the spread exceeds 3", got)
+	}
+}
+
+// Of two replicas, two choices always draws both and picks the one with
+// fewer lookups in flight; answering a replica's lookups frees it again.
+func TestTwoChoicesPrefersTheReplicaWithFewerLookupsInFlight(t *testing.T) {
+	r := newRouter(t, Config{Source: SourceIndex, SegmentLen: 64, Parallelism: 1, Timeout: 40 * time.Millisecond,
+		Map: shardmap.Single(1, "a", "b"), ReplicaChoice: ChooseTwo, ChoiceSeed: 9})
+	prompt := toks(0, 4*bs+1)
+	var toA []sm.Envelope
+	for i := range uint64(6) {
+		_, out := r.Submit(sm.Time(i), Request{ID: i + 1, Tokens: prompt})
+		if out[0].To == "a" {
+			toA = append(toA, out[0])
+		}
+	}
+	if len(toA) != 3 {
+		t.Fatalf("%d of 6 unanswered lookups went to a, want 3", len(toA))
+	}
+	// a answers all of its lookups; b's stay in flight, so a is chosen next.
+	for _, e := range toA {
+		respond(r, sm.Time(time.Millisecond), e)
+	}
+	for i := range uint64(3) {
+		if _, out := r.Submit(sm.Time(2*time.Millisecond)+sm.Time(i), Request{ID: 100 + i, Tokens: prompt}); out[0].To != "a" {
+			t.Fatalf("lookup %d went to %s while b had more in flight", i, out[0].To)
+		}
+	}
+}
+
+// Routers seeded differently draw different replicas; the same seed draws
+// the same ones, so simulation runs stay reproducible.
+func TestTwoChoicesDrawsFollowTheSeed(t *testing.T) {
+	order := func(seed uint64) []sm.NodeID {
+		r, prompt := spreadRig(t, ChooseTwo, seed)
+		var to []sm.NodeID
+		for i := range uint64(32) {
+			_, out := r.Submit(sm.Time(i), Request{ID: i + 1, Tokens: prompt})
+			to = append(to, out[0].To)
+			respond(r, sm.Time(i), out[0]) // nothing stays in flight: draws alone decide
+		}
+		return to
+	}
+	if !slices.Equal(order(5), order(5)) {
+		t.Fatal("the same seed drew different replicas")
+	}
+	if slices.Equal(order(5), order(6)) {
+		t.Fatal("two seeds drew the same 32 replicas")
+	}
+}
+
+func TestTwoChoicesSkipsColdReplicasWhileAWarmOneExists(t *testing.T) {
+	r, prompt := spreadRig(t, ChooseTwo, 3)
+	for _, rep := range []sm.NodeID{"r0", "r1", "r2"} {
+		r.cold[epochNode{1, rep}] = true
+	}
+	if got := asked(r, prompt, 20); got["r3"] != 20 {
+		t.Fatalf("lookups per replica %v, want all 20 on r3, the only warm one", got)
+	}
+}

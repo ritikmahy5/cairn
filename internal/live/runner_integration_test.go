@@ -137,7 +137,7 @@ func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool, tag str
 		}
 		pool := NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
 		t.Cleanup(pool.Close)
-		rsrv := NewRouterServer(route.New(setup.Router(cfg, setup.Workers(cfg), source, policy, smap)), setup.Namespace(cfg).ID(),
+		rsrv := NewRouterServer(route.New(setup.Router(cfg, "router-1", setup.Workers(cfg), source, policy, smap)), setup.Namespace(cfg).ID(),
 			NewClock(), IndexClientsAt(pool, addrs), setup.Ms(cfg.Router.Lookup.TimeoutMs))
 		rl := listenLoopback(t)
 		rgs := grpc.NewServer()

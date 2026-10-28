@@ -141,7 +141,7 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 		clients = live.IndexClientsAt(pool, first.Addrs)
 		mapFailed = live.StopOnError(following, cancel)
 	}
-	rc := setup.Router(cfg, setup.Workers(cfg), source, policy, first.Map)
+	rc := setup.Router(cfg, node, setup.Workers(cfg), source, policy, first.Map)
 	if err := rc.Validate(); err != nil {
 		return err
 	}

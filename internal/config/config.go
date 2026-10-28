@@ -274,6 +274,10 @@ type Lookup struct {
 	// TimeoutMs is how long a router waits for a segment lookup before
 	// treating the segment as unmatched.
 	TimeoutMs float64 `yaml:"timeout_ms"`
+	// ReplicaChoice is which replica of a shard a lookup goes to:
+	// "fastest" (lowest recent mean latency; also when left out) or
+	// "two_choices" (the less busy of two drawn at random).
+	ReplicaChoice string `yaml:"replica_choice,omitempty"`
 }
 
 // Membership configures the leases that tell routers which workers are
