@@ -26,8 +26,10 @@
 #
 # POINTS limits the run to some points (e.g. POINTS="1 4 7"); RESULTS
 # overrides where runs are written (default ./results); POINT_TIMEOUT
-# bounds each point's simulator run (default 20m); NOTE is added to each
-# run's notes (e.g. the instance types).
+# bounds each point's simulator run (default 20m); SCRAPE_EVERY is the
+# interval between metrics scrapes (default 5s; short runs need a shorter
+# one to have two scrapes in the measurement window); NOTE is added to
+# each run's notes (e.g. the instance types).
 #
 # The index host runs the same script with an internal subcommand
 # (index-info, index-etcd, index-replicas, index-serve, index-stop,
@@ -251,7 +253,7 @@ for point in $points; do
 		break
 	fi
 	if ! "${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run -point "$point" -etcd "$etcd" \
-		-results "$results" -drain 120s \
+		-results "$results" -drain 120s -scrape-every "${SCRAPE_EVERY:-5s}" \
 		-notes "two hosts (index on $INDEX_HOST, load on $(hostname))${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" \
 		"$CONFIG"; then
 		status=1

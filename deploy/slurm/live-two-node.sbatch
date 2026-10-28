@@ -10,7 +10,7 @@
 #   CAIRN=$PWD ETCD=/path/to/etcd CONFIG=bench/configs/index-scaling-two-node/node.yaml \
 #     sbatch deploy/slurm/live-two-node.sbatch
 #
-# POINTS, RESULTS (default $CAIRN/results) and POINT_TIMEOUT as in
+# POINTS, RESULTS (default $CAIRN/results), POINT_TIMEOUT and SCRAPE_EVERY as in
 # deploy/live-two-host.sh. Both nodes must be large (at least 128 CPUs):
 # the load generator needs a big machine of its own, and partitions often
 # mix node sizes. Override with sbatch --mincpus.
