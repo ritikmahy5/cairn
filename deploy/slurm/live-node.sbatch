@@ -76,6 +76,12 @@ points=${POINTS:-$(seq "$("$B/cairn-sim" points "$CONFIG" | wc -l)")}
 status=0
 for point in $points; do
 	read -r _ shards replicas routers policy kind < <("$B/cairn-sim" points "$CONFIG" | sed -n "${point}p")
+	case $replicas in *,*)
+		echo "point $point: hot shards (per-shard replica counts) need deploy/live-two-host.sh" >&2
+		status=1
+		continue
+		;;
+	esac
 	[ "$kind" = mutations ] && routers=0
 	echo "== point $point: $shards shards x $replicas replicas, $routers routers"
 	ports=("$etcd_port" "$((etcd_port + 1))")

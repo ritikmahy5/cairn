@@ -96,6 +96,15 @@ func Router(c *config.Config, workers []sm.WorkerID, source route.Source, policy
 	}
 }
 
+// ReplicaCounts returns the number of replicas of each of n shards.
+func ReplicaCounts(c *config.Config, n int) []int {
+	counts := make([]int, n)
+	for s := range counts {
+		counts[s] = c.Index.ReplicasOf(s)
+	}
+	return counts
+}
+
 // Ms converts configured milliseconds to a duration.
 func Ms(ms float64) time.Duration { return time.Duration(ms * float64(time.Millisecond)) }
 

@@ -96,6 +96,21 @@ func (c *Config) validateFields() []error {
 	ix := c.Index
 	v.atLeast("index.shards", ix.Shards, 1)
 	v.atLeast("index.replicas", ix.Replicas, 1)
+	if len(ix.HotShards) > 0 || ix.HotReplicas != 0 {
+		v.atLeast("index.hot_replicas", ix.HotReplicas, 1)
+		if len(ix.HotShards) == 0 {
+			v.add("index.hot_shards", "must list at least one shard when index.hot_replicas is set")
+		}
+	}
+	for i, s := range ix.HotShards {
+		field := fmt.Sprintf("index.hot_shards[%d]", i)
+		if s < 0 || s >= ix.Shards {
+			v.add(field, "shard %d is not one of the %d shards", s, ix.Shards)
+		}
+		if slices.Contains(ix.HotShards[:i], s) {
+			v.add(field, "shard %d is listed twice", s)
+		}
+	}
 	v.atLeast("index.segment_len", ix.SegmentLen, 1)
 	v.atLeast("index.vnodes_per_node", ix.VnodesPerNode, 1)
 	v.atLeast("index.batch.max_mutations", ix.Batch.MaxMutations, 1)

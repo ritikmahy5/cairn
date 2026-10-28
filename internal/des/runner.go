@@ -319,13 +319,14 @@ func (r *runner) build(streams *detrand.Streams, trace io.Reader) error {
 	switch source {
 	case route.SourceIndex:
 		r.feed = true
-		shards, err = shardmap.Uniform(1, c.Index.Shards, c.Index.Replicas, c.Index.VnodesPerNode, replicaNode)
+		counts := setup.ReplicaCounts(c, c.Index.Shards)
+		shards, err = shardmap.PerShard(1, counts, c.Index.VnodesPerNode, replicaNode)
 		if err != nil {
 			return err
 		}
 		for s := range c.Index.Shards {
 			var reps []*index.Replica
-			for range c.Index.Replicas {
+			for range counts[s] {
 				reps = append(reps, index.NewReplica(setup.Replica(c, uint32(s), 1)))
 			}
 			r.replicas = append(r.replicas, reps)

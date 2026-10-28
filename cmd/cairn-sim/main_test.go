@@ -61,8 +61,9 @@ func TestPointsListsEveryDeployment(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	// The fixture sweeps five segment lengths and five seeds.
-	if len(lines) != 25 || lines[0] != "1\t4\t3\t3\tfull_replica\tsynthetic" || !strings.HasPrefix(lines[24], "25\t") {
+	// The fixture sweeps five segment lengths and five seeds; its shard 2
+	// is hot, with five replicas instead of three.
+	if len(lines) != 25 || lines[0] != "1\t4\t3,3,5,3\t3\tfull_replica\tsynthetic" || !strings.HasPrefix(lines[24], "25\t") {
 		t.Fatalf("points output:\n%s", out)
 	}
 	if code, _, _ := runCLI("run", "-point", "26", "../../testdata/synthetic_config_full.yaml"); code != 2 {

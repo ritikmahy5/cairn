@@ -51,6 +51,18 @@ host_info() {
 	echo "$(hostname): $(nproc) of $(nproc --all) CPUs usable, $gb GB"
 }
 
+# replica_list SHARDS REPLICAS: "shard replica" for every replica, in
+# shard-then-replica order. REPLICAS is one count for every shard or, as
+# `cairn-sim points` prints it when some shards are hot, a comma-separated
+# count per shard.
+replica_list() {
+	local shards=$1 s r counts
+	IFS=, read -ra counts <<<"$2"
+	for ((s = 0; s < shards; s++)); do
+		for ((r = 0; r < ${counts[s]:-${counts[0]}}; r++)); do echo "$s $r"; done
+	done
+}
+
 # index-etcd ADDR: start a fresh etcd listening on ADDR, wait until healthy.
 index_etcd() {
 	local addr=$1
@@ -79,21 +91,21 @@ index_etcd() {
 # index-replicas ADDR CONFIG SHARDS REPLICAS ROUTERS POINT: start the
 # replicas and routers of point POINT of CONFIG, listening on ADDR.
 index_replicas() {
-	local addr=$1 config=$2 shards=$3 replicas=$4 routers=$5 point=$6 etcd="$1:$etcd_port" s r i
-	for ((i = 0; i < shards * replicas; i++)); do
+	local addr=$1 config=$2 shards=$3 replicas=$4 routers=$5 point=$6 etcd="$1:$etcd_port" s r i total
+	total=$(replica_list "$shards" "$replicas" | wc -l)
+	for ((i = 0; i < total; i++)); do
 		for p in "$((grpc_base + i))" "$((metrics_base + i))"; do
 			if in_use "$p"; then echo "port $p already in use on $(hostname)" >&2; return 1; fi
 		done
 	done
-	for ((s = 0; s < shards; s++)); do
-		for ((r = 0; r < replicas; r++)); do
-			i=$((s * replicas + r))
-			"$B/cairn-index" -etcd "$etcd" -config "$config" -point "$point" -node "replica-$s-$r" -listen "$addr:$((grpc_base + i))" \
-				-metrics "$addr:$((metrics_base + i))" -metrics-advertise "$addr:$((metrics_base + i))" \
-				>"$work/replica-$s-$r.log" 2>&1 &
-			echo $! >>"$work/pids"
-		done
-	done
+	i=0
+	while read -r s r; do
+		"$B/cairn-index" -etcd "$etcd" -config "$config" -point "$point" -node "replica-$s-$r" -listen "$addr:$((grpc_base + i))" \
+			-metrics "$addr:$((metrics_base + i))" -metrics-advertise "$addr:$((metrics_base + i))" \
+			>"$work/replica-$s-$r.log" 2>&1 &
+		echo $! >>"$work/pids"
+		i=$((i + 1))
+	done < <(replica_list "$shards" "$replicas")
 	for ((i = 0; i < routers; i++)); do
 		"$B/cairn-router" -etcd "$etcd" -config "$config" -point "$point" -node "router-$((i + 1))" -listen "$addr:$((router_base + i))" \
 			-advertise "$addr:$((router_base + i))" -metrics "$addr:$((router_metrics_base + i))" \
@@ -232,7 +244,8 @@ for point in $points; do
 		break
 	fi
 	addrs=()
-	for ((i = 0; i < shards * replicas; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
+	total=$(replica_list "$shards" "$replicas" | wc -l)
+	for ((i = 0; i < total; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
 	"$B/cairnctl" shardmap publish -etcd "$etcd" -config "$CONFIG" -point "$point" -addrs "$(IFS=,; echo "${addrs[*]}")"
 	if [ -z "${INDEX_NODE:-}" ] && ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers" "$point"; then
 		on_index index-logs || true
