@@ -182,6 +182,16 @@ func ValidateDir(dir string) error {
 		if _, err := os.Stat(filepath.Join(dir, "metrics")); err != nil {
 			fail("live run without metrics/")
 		}
+		switch ok, err := hasLookups(dir); {
+		case err != nil:
+			fail("%v", err)
+		case ok:
+			if scrapes, err := ReadScrapes(dir); err != nil {
+				fail("metrics: %v", err)
+			} else if err := validateLookups(dir, scrapes, cfg); err != nil {
+				fail("%v", err)
+			}
+		}
 	}
 	return errors.Join(errs...)
 }
