@@ -155,6 +155,14 @@ func (c *Config) validateFields() []error {
 	default:
 		v.add("router.lookup.replica_choice", `must be "fastest" or "two_choices"; got %q`, r.Lookup.ReplicaChoice)
 	}
+	v.nonNegative("router.lookup.cache_ttl_ms", r.Lookup.CacheTTLMs) // 0: no cache
+	v.fitsNanos("router.lookup.cache_ttl_ms", r.Lookup.CacheTTLMs, 1e6)
+	switch {
+	case r.Lookup.CacheTTLMs > 0:
+		v.atLeast("router.lookup.cache_entries", r.Lookup.CacheEntries, 1)
+	case r.Lookup.CacheEntries != 0:
+		v.add("router.lookup.cache_entries", "has no effect without router.lookup.cache_ttl_ms; got %d", r.Lookup.CacheEntries)
+	}
 	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
 	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
 	v.positive("router.load_sample_ms", r.LoadSampleMs)

@@ -61,7 +61,11 @@ type RouterLookups struct {
 	Timeouts  *float64 `json:"lookup_timeouts"`
 	Hedges    *float64 `json:"hedges"`
 	Errors    *float64 `json:"lookup_errors"`
-	Scrapes   int      `json:"scrapes"`
+	// CacheHits and CacheMisses are the segment cache's counts (zero
+	// without a cache).
+	CacheHits   *float64 `json:"cache_hits"`
+	CacheMisses *float64 `json:"cache_misses"`
+	Scrapes     int      `json:"scrapes"`
 }
 
 var replicaNode = regexp.MustCompile(`^replica-(\d+)-\d+$`)
@@ -134,6 +138,7 @@ func ComputeLookupLoad(scrapes []Scrape, cfg *config.Config, startUnixNs int64) 
 			r.Responses, r.Late = count("cairn_router_lookup_responses_total"), count("cairn_router_lookup_late_total")
 			r.Timeouts, r.Hedges = count("cairn_router_lookup_timeouts_total"), count("cairn_router_hedges_total")
 			r.Errors = count("cairn_router_lookup_errors_total")
+			r.CacheHits, r.CacheMisses = count("cairn_router_cache_hits_total"), count("cairn_router_cache_misses_total")
 		}
 		ll.Routers = append(ll.Routers, r)
 	}

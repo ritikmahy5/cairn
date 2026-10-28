@@ -68,6 +68,11 @@ type Config struct {
 	// should differ between routers, or they draw the same replicas.
 	ReplicaChoice ReplicaChoice
 	ChoiceSeed    uint64
+	// CacheTTL, if positive, keeps each segment's index answer for that
+	// long and answers later lookups of the same segment from it, without
+	// asking the index; at most CacheEntries answers are kept.
+	CacheTTL     time.Duration
+	CacheEntries int
 	// MaxFreeze, if positive, is how long the router trusts its view of
 	// worker liveness after the last membership heartbeat. Past it the
 	// membership store has been unreachable too long, and the router routes
@@ -126,6 +131,9 @@ func (c Config) Validate() error {
 		default:
 			return fmt.Errorf("route: unknown replica choice %q", c.ReplicaChoice)
 		}
+		if c.CacheTTL < 0 || c.CacheTTL > 0 && c.CacheEntries < 1 {
+			return fmt.Errorf("route: a segment cache needs a non-negative time to live and, if positive, room for an entry")
+		}
 	case SourceOracle:
 		if c.TrueMatch == nil || c.TrueLoad == nil {
 			return fmt.Errorf("route: oracle source needs TrueMatch and TrueLoad")
@@ -180,6 +188,9 @@ type Stats struct {
 	// ColdAnswers counts answers from replicas still being rebuilt, and
 	// ColdRetries those passed over for a warm peer's answer.
 	ColdAnswers, ColdRetries uint64
+	// CacheHits counts segments answered from the segment cache, and
+	// CacheMisses segments looked up in the index while the cache is on.
+	CacheHits, CacheMisses uint64
 }
 
 type load struct {
@@ -209,7 +220,8 @@ type pendingRequest struct {
 	ask       Ask
 	segs      []keys.Segment
 	results   []segment
-	issued    int // segments sent so far, in order
+	issued    int // segments sent so far, in order, or answered from the cache
+	cached    int // segments answered from the cache
 	inflight  int
 	merged    int // segments folded into matched
 	alive     map[sm.WorkerID]bool
@@ -288,6 +300,7 @@ type Router struct {
 	inflight    map[sm.NodeID]int
 	// draws is the state of the generator behind ChooseTwo.
 	draws uint64
+	cache *segmentCache // nil without a cache
 	stats Stats
 	// next is the shard map the fleet is moving to, if any; cold holds the
 	// replicas of a map that have not yet said they are warm, and replicas
@@ -324,6 +337,10 @@ func New(cfg Config) *Router {
 		r.approx = newApproxIndex(cfg.ApproxCapacity)
 	case SourceFullReplica:
 		r.replica = index.NewReplica(cfg.Replica)
+	case SourceIndex:
+		if cfg.CacheTTL > 0 {
+			r.cache = newSegmentCache(cfg.CacheTTL, cfg.CacheEntries)
+		}
 	}
 	return r
 }
@@ -368,7 +385,7 @@ func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 	p.results = make([]segment, len(p.segs))
 	p.lookups = make([][]uint64, len(p.segs))
 	r.pending[req.ID] = p
-	return nil, r.issue(now, p)
+	return r.advance(now, p)
 }
 
 func fromMatches(ms []sm.WorkerMatch) map[sm.WorkerID]int {
@@ -380,10 +397,23 @@ func fromMatches(ms []sm.WorkerMatch) map[sm.WorkerID]int {
 }
 
 // issue sends lookups for further segments, in order, up to the parallelism
-// limit.
-func (r *Router) issue(now sm.Time, p *pendingRequest) []sm.Envelope {
+// limit, and answers from the segment cache those it can; it returns the
+// lookups and how many segments the cache answered.
+func (r *Router) issue(now sm.Time, p *pendingRequest) ([]sm.Envelope, int) {
 	var out []sm.Envelope
+	hits := 0
 	for p.inflight < r.cfg.Parallelism && p.issued < len(p.segs) {
+		if r.cache != nil {
+			if ms, ok := r.cache.get(now, p.m.Epoch(), p.segs[p.issued]); ok {
+				p.results[p.issued] = segment{done: true, matches: r.current(ms)}
+				p.issued++
+				p.cached++
+				hits++
+				r.stats.CacheHits++
+				continue
+			}
+			r.stats.CacheMisses++
+		}
 		replicas := p.m.Owner(p.segs[p.issued].Keys[0]).Replicas
 		primary := r.choose(p.m.Epoch(), replicas)
 		l := &lookup{request: p.req.ID, segment: p.issued, deadline: now.Add(r.cfg.Timeout)}
@@ -394,7 +424,7 @@ func (r *Router) issue(now sm.Time, p *pendingRequest) []sm.Envelope {
 		p.issued++
 		p.inflight++
 	}
-	return out
+	return out, hits
 }
 
 // send records lookup l to replica and returns its message.
@@ -679,6 +709,11 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 			}
 		}
 		res := segment{done: true, matches: r.current(m.Matches)}
+		if r.cache != nil && m.ServedMapEpoch == p.m.Epoch() && !m.Cold {
+			// Kept as answered: whether a match belongs to a replaced
+			// incarnation is decided when it is used.
+			r.cache.put(now, p.m.Epoch(), p.segs[l.segment], m.Matches)
+		}
 		if r.next != nil && m.ServedMapEpoch == r.next.Epoch() {
 			// The replica has moved on to the next map: so must the router,
 			// for requests from now on.
@@ -744,6 +779,38 @@ func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, 
 // advance folds answered segments into the per-worker match, in order, and
 // decides once nothing more can change the outcome.
 func (r *Router) advance(now sm.Time, p *pendingRequest) ([]Decision, []sm.Envelope) {
+	var out []sm.Envelope
+	for {
+		r.merge(p)
+		// Keep going while segments remain and either nothing has been
+		// merged yet (answers so far are for later segments) or some worker
+		// still matches every merged segment.
+		if p.merged >= len(p.segs) || p.merged > 0 && len(p.alive) == 0 {
+			break
+		}
+		envs, hits := r.issue(now, p)
+		out = append(out, envs...)
+		if hits == 0 {
+			return nil, out
+		}
+		// The cache answered some segments at once: merge them, which may
+		// settle the request.
+	}
+	// Decided: forget lookups still in flight.
+	for _, ids := range p.lookups {
+		for _, id := range ids {
+			delete(r.lookups, id)
+		}
+	}
+	delete(r.pending, p.req.ID)
+	d := r.decide(p.submitted, now, p.req, p.ask, p.matched, p.issued-p.cached, p.failed)
+	d.Hedged = p.hedged
+	return []Decision{d}, out
+}
+
+// merge folds answered segments into the per-worker match, in order, up to
+// the first unanswered one or until no worker can match further.
+func (r *Router) merge(p *pendingRequest) {
 	for p.merged < len(p.segs) && p.results[p.merged].done {
 		j := p.merged
 		res := p.results[j]
@@ -767,22 +834,6 @@ func (r *Router) advance(now sm.Time, p *pendingRequest) ([]Decision, []sm.Envel
 			break
 		}
 	}
-	// Keep going while segments remain and either nothing has been merged
-	// yet (answers so far are for later segments) or some worker still
-	// matches every merged segment.
-	if p.merged < len(p.segs) && (p.merged == 0 || len(p.alive) > 0) {
-		return nil, r.issue(now, p)
-	}
-	// Decided: forget lookups still in flight.
-	for _, ids := range p.lookups {
-		for _, id := range ids {
-			delete(r.lookups, id)
-		}
-	}
-	delete(r.pending, p.req.ID)
-	d := r.decide(p.submitted, now, p.req, p.ask, p.matched, p.issued, p.failed)
-	d.Hedged = p.hedged
-	return []Decision{d}, nil
 }
 
 // decide applies the policy and records the routed load.

@@ -56,6 +56,9 @@ type RunOutput struct {
 	MapSwitches, ForcedSwitches uint64
 	// ColdAnswers counts lookup answers from replicas still being rebuilt.
 	ColdAnswers uint64
+	// CacheHits and CacheMisses count segments the routers answered from
+	// their segment caches and those they looked up with the cache on.
+	CacheHits, CacheMisses uint64
 	// FrozenDecisions were made by load alone while routers had heard no
 	// membership heartbeat for longer than their maximum freeze.
 	FrozenDecisions uint64
@@ -232,6 +235,8 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 		r.out.MapSwitches += rt.Stats().MapSwitches
 		r.out.ForcedSwitches += rt.Stats().ForcedSwitches
 		r.out.ColdAnswers += rt.Stats().ColdAnswers
+		r.out.CacheHits += rt.Stats().CacheHits
+		r.out.CacheMisses += rt.Stats().CacheMisses
 	}
 	r.out.ReplicaLookups, r.out.ReplicaSnapshots = map[sm.NodeID]uint64{}, map[sm.NodeID]uint64{}
 	for s, reps := range r.replicas {
