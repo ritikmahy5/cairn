@@ -16,14 +16,21 @@ const commit = "848f4a3bd1e2c0ffee848f4a3bd1e2c0ffee8484"
 // writeRun builds a complete run directory the way the simulator does.
 func writeRun(t *testing.T) string {
 	t.Helper()
-	cfg, err := config.Parse([]byte("experiment: smoke\nmode: des\nseed: 3\nduration_s: 10\nwarmup_s: 1\nworkload:\n  kind: synthetic\n"))
+	return writeRunIn(t, "des", nil)
+}
+
+// writeRunIn builds a complete run directory of the given mode; before
+// it finishes the run, extra adds files (a live run's scrapes).
+func writeRunIn(t *testing.T, mode string, extra func(run *Run, cfg *config.Config)) string {
+	t.Helper()
+	cfg, err := config.Parse([]byte("experiment: smoke\nmode: " + mode + "\nseed: 3\nduration_s: 10\nwarmup_s: 1\nworkload:\n  kind: synthetic\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	started := time.Date(2026, 10, 20, 1, 2, 3, 0, time.UTC)
 	resolved, _ := cfg.Marshal()
 	run, err := Create(t.TempDir(), Manifest{
-		RunID: RunID(started, commit, 3) + "-" + ConfigTag(resolved), Experiment: "smoke", Mode: "des", Seed: 3, GitCommit: commit,
+		RunID: RunID(started, commit, 3) + "-" + ConfigTag(resolved), Experiment: "smoke", Mode: mode, Seed: 3, GitCommit: commit,
 		GoVersion: "go1.27.3", Host: LocalHost(), StartedAt: started.Format(time.RFC3339),
 		Workload: WorkloadInfo{Kind: "synthetic"}, CostModelProvenance: "synthetic",
 	})
@@ -52,7 +59,14 @@ func writeRun(t *testing.T) string {
 	}
 	_ = ts.Close()
 	_ = run.WriteJSON("invariants.json", []Invariant{{Name: "convergence", Passed: true}})
-	s := sum.Summary("virtual")
+	if extra != nil {
+		extra(run, cfg)
+	}
+	unit := "virtual"
+	if mode == "live" {
+		unit = "wall"
+	}
+	s := sum.Summary(unit)
 	s.Extra["policy"] = "cairn"
 	if err := run.Finish(started.Add(time.Minute), s); err != nil {
 		t.Fatal(err)

@@ -236,7 +236,7 @@ func ComputeLoadSummary(series []LoadBucket, scrapes []Scrape, cfg *config.Confi
 			r.MaxHeapInUse = maxPtr(r.MaxHeapInUse, ss[i].Value, "go_memstats_heap_inuse_bytes")
 		}
 		if a != nil && b != a {
-			v := appliedBetween(inWindow) / (float64(b.AtNs-a.AtNs) / 1e9)
+			v := counterBetween(inWindow, "cairn_replica_mutations_applied_total") / (float64(b.AtNs-a.AtNs) / 1e9)
 			r.AppliedPerS = &v
 			total += v
 		} else {
@@ -324,12 +324,11 @@ func validateLoadGen(dir string, m Manifest, cfg *config.Config) error {
 	return errors.Join(errs...)
 }
 
-// appliedBetween is how many mutations a replica applied between the first
-// and last of its scrapes ss. A counter that went down means the replica
-// restarted and counted again from zero, so its count after the restart
-// is all new.
-func appliedBetween(ss []*Scrape) float64 {
-	const name = "cairn_replica_mutations_applied_total"
+// counterBetween is how much counter name rose between the first and last
+// of a component's scrapes ss. A counter that went down means the
+// component restarted and counted again from zero, so its count after the
+// restart is all new.
+func counterBetween(ss []*Scrape, name string) float64 {
 	restarted := false
 	for i := 1; i < len(ss); i++ {
 		restarted = restarted || ss[i].Value[name] < ss[i-1].Value[name]

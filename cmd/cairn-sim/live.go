@@ -64,6 +64,13 @@ func runLive(ctx context.Context, cfg *config.Config, run *results.Run, trace io
 	if err := ts.Close(); err != nil {
 		return "", "", err
 	}
+	scrapes, err := results.ReadScrapes(run.Dir())
+	if err != nil {
+		return run.Dir(), "", fmt.Errorf("%s: reading the metrics scrapes: %w", run.Dir(), err)
+	}
+	if err := run.WriteJSON("lookups.json", results.ComputeLookupLoad(scrapes, cfg, out.StartUnixNs)); err != nil {
+		return "", "", err
+	}
 	summary := summarizer.Summary("wall")
 	summary.Extra["policy"] = cfg.Router.Policy
 	summary.Extra["labels"] = labels(cfg)
