@@ -179,6 +179,9 @@ func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes strin
 	}
 	summary.Extra["retries"] = out.Retries
 	summary.Extra["hedges"] = out.Hedges
+	if cfg.Router.Lookup.CacheTTLMs > 0 {
+		summary.Extra["cache_hits"], summary.Extra["cache_misses"] = out.CacheHits, out.CacheMisses
+	}
 	// What the protocol had to do: replays, overflows, digests, snapshots,
 	// new incarnations, and what the injected faults did.
 	summary.Extra["agent_stats"] = out.AgentStats

@@ -110,6 +110,8 @@ func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Coll
 		counter("cairn_router_lookup_late_total", "Lookup answers that arrived after their segment was settled.", labels, u(func() uint64 { return st.LateResponses })),
 		counter("cairn_router_lookup_timeouts_total", "Segments counted as unmatched because no answer came in time.", labels, u(func() uint64 { return st.LookupTimeouts })),
 		counter("cairn_router_hedges_total", "Second lookups sent to another replica of a slow segment.", labels, u(func() uint64 { return st.Hedges })),
+		counter("cairn_router_cache_hits_total", "Segments answered from the segment cache.", labels, u(func() uint64 { return st.CacheHits })),
+		counter("cairn_router_cache_misses_total", "Segments looked up in the index while the segment cache is on.", labels, u(func() uint64 { return st.CacheMisses })),
 		counter("cairn_router_wrong_epoch_responses_total", "Lookup answers under another shard map.", labels, u(func() uint64 { return st.WrongEpochResponses })),
 		counter("cairn_router_lookup_errors_total", "Lookup calls that failed in transport.", labels, func() float64 { return float64(s.LookupErrors.Load()) }),
 		counter("cairn_router_stale_load_samples_total", "Load samples older than the last one seen.", labels, u(func() uint64 { return st.StaleLoadSamples })),

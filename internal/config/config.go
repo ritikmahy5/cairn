@@ -278,6 +278,12 @@ type Lookup struct {
 	// "fastest" (lowest recent mean latency; also when left out) or
 	// "two_choices" (the less busy of two drawn at random).
 	ReplicaChoice string `yaml:"replica_choice,omitempty"`
+	// CacheTTLMs, if positive, turns on the router's segment cache: each
+	// segment's index answer is reused for that long, for at most
+	// CacheEntries segments. Both are left out of a resolved configuration
+	// when the cache is off.
+	CacheTTLMs   float64 `yaml:"cache_ttl_ms,omitempty"`
+	CacheEntries int     `yaml:"cache_entries,omitempty"`
 }
 
 // Membership configures the leases that tell routers which workers are

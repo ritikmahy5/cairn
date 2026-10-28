@@ -325,3 +325,41 @@ func TestHotShardReplicasHoldTheWholeShard(t *testing.T) {
 		}
 	}
 }
+
+// A segment cache whose answers expire at once is consulted on every
+// lookup but never answers one, and must leave the run exactly as it is
+// without a cache: same events, same records.
+func TestSegmentCacheThatNeverHitsChangesNothing(t *testing.T) {
+	plain := smallConfig(t, "cairn")
+	cached := smallConfig(t, "cairn")
+	cached.Router.Lookup.CacheTTLMs, cached.Router.Lookup.CacheEntries = 1e-6, 1024 // 1 ns
+	if err := cached.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a, recsA := runCollect(t, plain, nil)
+	b, recsB := runCollect(t, cached, nil)
+	if b.CacheHits != 0 || b.CacheMisses == 0 {
+		t.Fatalf("cache hits %d, misses %d; want none and some", b.CacheHits, b.CacheMisses)
+	}
+	if a.EventLogSHA256 != b.EventLogSHA256 || a.Events != b.Events || fmt.Sprint(recsA) != fmt.Sprint(recsB) {
+		t.Fatalf("seed %d: a cache that never answers changed the run (events %d vs %d)", plain.Seed, a.Events, b.Events)
+	}
+}
+
+func TestSegmentCacheAnswersRepeatedPrefixes(t *testing.T) {
+	cfg := smallConfig(t, "cairn")
+	cfg.Router.Lookup.CacheTTLMs, cfg.Router.Lookup.CacheEntries = 1000, 1024
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out, recs := runCollect(t, cfg, nil)
+	queried := 0
+	for _, r := range recs {
+		queried += r.SegmentsQueried
+	}
+	// Shared system prompts repeat their first segments across requests.
+	if out.CacheHits == 0 || queried == 0 {
+		t.Fatalf("seed %d: %d cache hits, %d segments looked up", cfg.Seed, out.CacheHits, queried)
+	}
+	t.Logf("%d requests, %d segments looked up, %d answered from the cache", len(recs), queried, out.CacheHits)
+}
