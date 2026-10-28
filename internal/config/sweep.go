@@ -266,3 +266,23 @@ func (c *Config) detached() Config {
 	}
 	return d
 }
+
+// Point returns point n (1-based) of c's sweep, or c itself if n is 0 and
+// c has no sweep. A configuration with a sweep describes several runs and
+// its base values none of them, so a component configured from one must be
+// told which point it serves.
+func (c *Config) Point(n int) (*Config, error) {
+	points, err := c.Expand()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case n == 0 && len(c.Sweep) == 0:
+		return c, nil
+	case n == 0:
+		return nil, fmt.Errorf("the configuration has a sweep of %d points and no point was chosen", len(points))
+	case n < 1 || n > len(points):
+		return nil, fmt.Errorf("point %d, the configuration has %d points", n, len(points))
+	}
+	return &points[n-1], nil
+}

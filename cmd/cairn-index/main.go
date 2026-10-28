@@ -34,6 +34,7 @@ import (
 	"github.com/ritikmahy5/cairn/internal/live"
 	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/obs"
+	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
@@ -48,6 +49,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("cairn-index", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "run configuration whose index section configures the replica (required)")
+	point := fs.Int("point", 0, "for a configuration with a sweep, the point (1-based) this replica serves")
 	node := fs.String("node", "", "this replica's node name in the shard map, e.g. replica-0-1 (required)")
 	listen := fs.String("listen", ":7000", "gRPC listen address")
 	endpoints := fs.String("etcd", "localhost:2379", "comma-separated etcd endpoints")
@@ -65,7 +67,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
-	if err := serve(ctx, log, *cfgPath, sm.NodeID(*node), *listen, *metrics, *metricsAdvertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
+	if err := serve(ctx, log, *cfgPath, *point, sm.NodeID(*node), *listen, *metrics, *metricsAdvertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
 		log.Error("cairn-index failed", "err", err)
 		return 1
 	}
@@ -73,11 +75,18 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID, listen, metrics, metricsAdvertise string, endpoints []string,
+func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, node sm.NodeID, listen, metrics, metricsAdvertise string, endpoints []string,
 	prefix string, announceTTL, mapWait time.Duration) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("%s: invalid configuration: %w", cfgPath, err)
+	}
+	if cfg, err = cfg.Point(point); err != nil {
+		return fmt.Errorf("%s: %w; choose one with -point", cfgPath, err)
+	}
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		return err
 	}
 	m, err := membership.Connect(endpoints, membership.EtcdConfig{Prefix: prefix,
 		WorkerTTL: setup.Ms(cfg.Membership.LeaseTTLMs), CallTimeout: 5 * time.Second}, log)
@@ -126,7 +135,8 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, node sm.NodeID
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
 
-	ann := membership.Announcement{Kind: "replica", Node: node, Addr: first.Addrs[node], MapEpoch: first.Map.Epoch()}
+	ann := membership.Announcement{Kind: "replica", Node: node, Addr: first.Addrs[node], MapEpoch: first.Map.Epoch(),
+		ConfigTag: results.ConfigTag(resolved)}
 	if metrics != "" {
 		reg := obs.NewRegistry()
 		reg.MustRegister(srv.ReplicaCollector(prometheus.Labels{"node": string(node), "shard": strconv.FormatUint(uint64(*shard), 10)}))

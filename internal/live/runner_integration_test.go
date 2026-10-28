@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,6 +50,16 @@ func liveConfig(t *testing.T) *config.Config {
 	return &c
 }
 
+// tagOf is the tag of cfg's resolved configuration.
+func tagOf(t *testing.T, cfg *config.Config) string {
+	t.Helper()
+	resolved, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return results.ConfigTag(resolved)
+}
+
 type memorySink struct {
 	mu   sync.Mutex
 	recs []results.RequestRecord
@@ -78,7 +89,8 @@ type testCluster struct {
 	ctx context.Context
 }
 
-func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool) *testCluster {
+// Its replicas and router announce configuration tag tag.
+func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool, tag string) *testCluster {
 	t.Helper()
 	e := etcdtest.Start(t)
 	log := slog.New(slog.DiscardHandler)
@@ -113,7 +125,7 @@ func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool) *testCl
 		reg := obs.NewRegistry()
 		reg.MustRegister(srv.ReplicaCollector(prometheus.Labels{"node": string(node)}))
 		ml := listenLoopback(t)
-		ann := membership.Announcement{Kind: "replica", Node: node, Addr: addrs[node], MapEpoch: 1, MetricsAddr: ml.Addr().String()}
+		ann := membership.Announcement{Kind: "replica", Node: node, Addr: addrs[node], MapEpoch: 1, MetricsAddr: ml.Addr().String(), ConfigTag: tag}
 		wg.Go(func() { _ = obs.Serve(ctx, ml, reg) })
 		wg.Go(func() { srv.Run(ctx) })
 		wg.Go(func() { _ = ServeAnnounced(ctx, gs, lis[s], m, ann, 2*time.Second) })
@@ -132,7 +144,7 @@ func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool) *testCl
 		cairnv1.RegisterRouterServiceServer(rgs, rsrv)
 		wg.Go(func() { _ = rsrv.Run(ctx, m) })
 		wg.Go(func() {
-			_ = ServeAnnounced(ctx, rgs, rl, m, membership.Announcement{Kind: "router", Node: "router-1", Addr: rl.Addr().String(), MapEpoch: 1}, 2*time.Second)
+			_ = ServeAnnounced(ctx, rgs, rl, m, membership.Announcement{Kind: "router", Node: "router-1", Addr: rl.Addr().String(), MapEpoch: 1, ConfigTag: tag}, 2*time.Second)
 		})
 	}
 	return &testCluster{m: m, ctx: ctx}
@@ -143,13 +155,13 @@ func startTestCluster(t *testing.T, cfg *config.Config, withRouter bool) *testCl
 // discovery through a real etcd.
 func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
 	cfg := liveConfig(t)
-	cl := startTestCluster(t, cfg, true)
+	cl := startTestCluster(t, cfg, true, tagOf(t, cfg))
 	m, ctx, log := cl.m, cl.ctx, slog.New(slog.DiscardHandler)
 	sink := &memorySink{}
 	var mu sync.Mutex
 	scrapes := map[string]int{}
 	out, err := Run(ctx, RunConfig{Config: cfg, Members: m, Sink: sink, Log: log, Wait: 10 * time.Second, Drain: 20 * time.Second,
-		ScrapeEvery: time.Second, Scrape: func(node string, _ time.Time, body []byte) error {
+		ConfigTag: tagOf(t, cfg), ScrapeEvery: time.Second, Scrape: func(node string, _ time.Time, body []byte) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if len(body) > 0 {
@@ -188,6 +200,26 @@ func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
 	t.Logf("%d requests, %d blocks claimed, %d reused, transport %+v, scrapes %v", out.Requests, claimed, reused, out.Transport, scrapes)
 }
 
+// A router configured for another sweep point (here, another segment
+// length) would look up the wrong shards without any error, so the run
+// refuses to start.
+func TestIntegrationLiveRunRefusesComponentsOfAnotherConfiguration(t *testing.T) {
+	cfg := liveConfig(t)
+	other := *cfg
+	other.Index.SegmentLen = 16
+	cl := startTestCluster(t, cfg, true, tagOf(t, &other))
+	_, err := Run(cl.ctx, RunConfig{Config: cfg, Members: cl.m, Sink: &memorySink{}, Log: slog.New(slog.DiscardHandler),
+		Wait: 10 * time.Second, Drain: time.Second, ConfigTag: tagOf(t, cfg), ScrapeEvery: time.Second})
+	if err == nil {
+		t.Fatal("a run started against components of another configuration")
+	}
+	// The run waits for the router's announcement, so the router is always
+	// named; replicas only if they had announced by then.
+	if !strings.Contains(err.Error(), "router-1") {
+		t.Errorf("error does not name router-1: %v", err)
+	}
+}
+
 type scrapeStore struct {
 	mu      sync.Mutex
 	scrapes []results.Scrape
@@ -217,10 +249,10 @@ func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	cl := startTestCluster(t, &c, false)
+	cl := startTestCluster(t, &c, false, tagOf(t, &c))
 	store := &scrapeStore{}
 	out, err := LoadGen(cl.ctx, RunConfig{Config: &c, Members: cl.m, Log: slog.New(slog.DiscardHandler), Wait: 10 * time.Second,
-		Drain: 20 * time.Second, ScrapeEvery: 500 * time.Millisecond, Scrape: store.add})
+		ConfigTag: tagOf(t, &c), Drain: 20 * time.Second, ScrapeEvery: 500 * time.Millisecond, Scrape: store.add})
 	if err != nil {
 		t.Fatal(err)
 	}

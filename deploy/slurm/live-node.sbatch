@@ -116,13 +116,13 @@ for point in $points; do
 	for ((s = 0; s < shards; s++)); do
 		for ((r = 0; r < replicas; r++)); do
 			i=$((s * replicas + r))
-			"$B/cairn-index" -etcd "$etcd" -config "$CONFIG" -node "replica-$s-$r" -listen "127.0.0.1:$((grpc_base + i))" \
+			"$B/cairn-index" -etcd "$etcd" -config "$CONFIG" -point "$point" -node "replica-$s-$r" -listen "127.0.0.1:$((grpc_base + i))" \
 				-metrics "127.0.0.1:$((metrics_base + i))" -metrics-advertise "127.0.0.1:$((metrics_base + i))" >"$work/replica-$s-$r.log" 2>&1 &
 			pids+=($!)
 		done
 	done
 	for ((i = 0; i < routers; i++)); do
-		"$B/cairn-router" -etcd "$etcd" -config "$CONFIG" -node "router-$((i + 1))" -listen "127.0.0.1:$((router_base + i))" \
+		"$B/cairn-router" -etcd "$etcd" -config "$CONFIG" -point "$point" -node "router-$((i + 1))" -listen "127.0.0.1:$((router_base + i))" \
 			-advertise "127.0.0.1:$((router_base + i))" -metrics "127.0.0.1:$((router_metrics_base + i))" \
 			-metrics-advertise "127.0.0.1:$((router_metrics_base + i))" >"$work/router-$i.log" 2>&1 &
 		pids+=($!)

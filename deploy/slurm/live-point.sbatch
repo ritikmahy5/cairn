@@ -63,14 +63,14 @@ for ((i = 0; i < shards * replicas; i++)); do addrs+=("${nodes[$((1 + i))]}:7000
 for ((s = 0; s < shards; s++)); do
 	for ((r = 0; r < replicas; r++)); do
 		host=${nodes[$((1 + s * replicas + r))]}
-		srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-index" -etcd "$etcd" -config "$CONFIG" \
+		srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-index" -etcd "$etcd" -config "$CONFIG" -point "$POINT" \
 			-node "replica-$s-$r" -listen :7000 -metrics :18000 -metrics-advertise "$host:18000" &
 		pids+=($!)
 	done
 done
 for ((i = 0; i < routers; i++)); do
 	host=${nodes[$((1 + shards * replicas + i))]}
-	srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-router" -etcd "$etcd" -config "$CONFIG" \
+	srun --nodes=1 --ntasks=1 -w "$host" "$B/cairn-router" -etcd "$etcd" -config "$CONFIG" -point "$POINT" \
 		-node "router-$((i + 1))" -listen :7100 -advertise "$host:7100" -metrics :18000 \
 		-metrics-advertise "$host:18000" &
 	pids+=($!)
