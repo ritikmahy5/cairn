@@ -70,6 +70,19 @@ type RunOutput struct {
 	StartUnixNs int64 // when the run's clock read zero; record times count from it
 	Routers     []string
 	Transport   TransportStats
+	Dispatch    DispatchStats
+}
+
+// DispatchStats says whether the simulator issued requests when the
+// workload said to: a load generator short of CPU issues them late, and
+// the run then measures less load than configured.
+type DispatchStats struct {
+	// Due counts requests whose arrival time fell in the measurement
+	// window, and Issued those the simulator issued in it.
+	Due    int `json:"due_in_window"`
+	Issued int `json:"issued_in_window"`
+	// LateNs is how long after its arrival time each request was issued.
+	LateNs results.Quantiles `json:"late_ns"`
 }
 
 // TransportStats counts what the network layer lost or retried.
@@ -131,6 +144,7 @@ type liveRun struct {
 	ctx         context.Context  // the run's; ends when the run stops
 	issuing     sync.WaitGroup   // requests being routed and admitted
 	inflight    atomic.Int64
+	dispatched  DispatchStats // written by the dispatcher only
 	routeErrors atomic.Int64
 	retries     atomic.Uint64
 	unfinished  int64 // requests in flight when dispatching stopped
@@ -453,6 +467,9 @@ func (r *liveRun) dispatch(ctx context.Context) error {
 	next, more := r.src.Next()
 	fu, followUps := r.src.(sim.FollowUps)
 	var drain <-chan time.Time
+	ws, we := int64(r.cfg.Warmup()), int64(r.cfg.Duration())
+	var late []int64
+	defer func() { r.dispatched.LateNs = results.QuantilesOf(late) }()
 	for {
 		// The earliest request, from the source or a queued follow-up.
 		var due *sim.Request
@@ -494,6 +511,14 @@ func (r *liveRun) dispatch(ctx context.Context) error {
 				heap.Pop(&queue)
 			} else {
 				next, more = r.src.Next()
+			}
+			at := r.rel(r.clock.Now())
+			late = append(late, max(0, at-int64(due.Arrival)))
+			if a := int64(due.Arrival); a >= ws && a <= we {
+				r.dispatched.Due++
+			}
+			if at >= ws && at <= we {
+				r.dispatched.Issued++
 			}
 			r.inflight.Add(1)
 			r.issuing.Go(func() { r.issue(ctx, due) })
@@ -602,6 +627,7 @@ func (r *liveRun) output() *RunOutput {
 		out.Transport.LeaseRenewalErrors += lw.host.RenewalErrors.Load()
 	}
 	out.Transport.RouteRetries = r.retries.Load()
+	out.Dispatch = r.dispatched
 	out.Invariants = r.audit()
 	return out
 }

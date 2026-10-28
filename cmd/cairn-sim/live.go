@@ -82,6 +82,7 @@ func runLive(ctx context.Context, cfg *config.Config, run *results.Run, trace io
 	summary.Extra["start_unix_ns"] = out.StartUnixNs
 	summary.Extra["routers"] = out.Routers
 	summary.Extra["transport"] = out.Transport
+	summary.Extra["dispatch"] = out.Dispatch
 	summary.Extra["unfinished"] = out.Unfinished
 	summary.Extra["route_errors"] = out.RouteErrors
 	summary.Extra["rejected"] = out.Rejected
