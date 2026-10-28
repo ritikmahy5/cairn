@@ -1,6 +1,7 @@
 package results
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,6 +132,26 @@ func TestEditedLookupsFail(t *testing.T) {
 		tamper(dir)
 		if err := ValidateDir(dir); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The validator recomputes lookups.json and compares it byte for byte, so
+// the computation must not depend on map iteration order, even in the last
+// bit of a float sum.
+func TestLookupLoadIsTheSameEveryTime(t *testing.T) {
+	var scrapes []Scrape
+	for s := range 8 {
+		for r := range 2 {
+			// Rates whose sum depends on the order it is taken in.
+			v := 0.1*float64(s+1) + 1e-9*float64(r) + 1e7*float64(s%3)
+			scrapes = append(scrapes, replicaLookups(fmt.Sprintf("replica-%d-%d", s, r), []int64{2 * sec, 10 * sec}, []float64{0, v * 8})...)
+		}
+	}
+	first, _ := marshal(ComputeLookupLoad(scrapes, loadConfig(t), 0))
+	for range 200 {
+		if again, _ := marshal(ComputeLookupLoad(scrapes, loadConfig(t), 0)); !bytes.Equal(first, again) {
+			t.Fatalf("two computations of the same scrapes differ:\n%s\n%s", first, again)
 		}
 	}
 }
