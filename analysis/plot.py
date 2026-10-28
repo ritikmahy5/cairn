@@ -26,7 +26,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
 
-from runs import FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, batch_limits, load_runs, load_state  # noqa: E402
+from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, batch_limits, dispatch_shortfall, hot_shards,  # noqa: E402
+                  load_runs, load_state, lookup_load, worst_segment_len)
 
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
@@ -146,6 +147,78 @@ def plot_segment_length(experiment: str, runs, excluded, out_dir: Path) -> Path:
     sidecar = {"figure": png.name, "script": "analysis/plot.py", "experiment": experiment,
                "runs": [r["manifest"]["run_id"] for r in runs], "excluded": excluded, "labels": notes}
     png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    return png
+
+
+def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Live segment-length runs: lookup time, replica imbalance and fan-out
+    against g, one row per workload and one line per lookup parallelism.
+    Also chooses the segment length and hot shards for the hot-segment
+    runs, by the rules in runs.py, and records them in the sidecar."""
+    usable = []
+    for r in runs:
+        why = dispatch_shortfall(r["summary"])
+        if why:
+            excluded.append({"run_id": r["manifest"]["run_id"], "reason": "did not offer its load: " + why})
+        else:
+            usable.append(r)
+    runs = usable
+    if not runs:
+        raise SystemExit("plot: every run fell short of its configured load")
+
+    def workload(r):
+        l = r["summary"]["extra"]["labels"]
+        return "Mooncake trace" if l["workload"] == "mooncake" else f"synthetic, system prompts Zipf s={l['system_prompt_zipf']}"
+
+    rows = sorted({workload(r) for r in runs}, key=lambda w: (not w.startswith("Mooncake"), w))
+    ps = sorted({r["summary"]["extra"]["labels"]["parallelism"] for r in runs})
+    gs = sorted({r["summary"]["extra"]["labels"]["segment_len"] for r in runs})
+    panels = [
+        ("lookup time p99 (ms)", lambda r: r["summary"]["lookup_ns"]["p99"] / 1e6, True),
+        ("lookup time p50 (ms)", lambda r: r["summary"]["lookup_ns"]["p50"] / 1e6, True),
+        ("replica imbalance (max/mean lookups/s)", lambda r: lookup_load(r)["imbalance"], False),
+        ("segments looked up per request", lambda r: r["summary"]["segments_per_request"], True),
+    ]
+    colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
+    fig, axes = plt.subplots(len(rows), len(panels), figsize=(4.2 * len(panels), 3.2 * len(rows)), squeeze=False)
+    for i, w in enumerate(rows):
+        for j, (label, metric, logy) in enumerate(panels):
+            ax = axes[i][j]
+            for p, color in zip(ps, colors):
+                xs, meds = [], []
+                for g in gs:
+                    vs = [metric(r) for r in runs if workload(r) == w and r["summary"]["extra"]["labels"]["parallelism"] == p
+                          and r["summary"]["extra"]["labels"]["segment_len"] == g]
+                    vs = [v for v in vs if v is not None]
+                    if vs:
+                        ax.scatter([g] * len(vs), vs, color=color, s=10, zorder=3)
+                        xs.append(g)
+                        meds.append(statistics.median(vs))
+                ax.plot(xs, meds, color=color, label=f"parallelism {'all' if p >= 1000 else p}")
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(gs, [str(g) for g in gs])
+            if logy:
+                ax.set_yscale("log")
+            ax.grid(alpha=0.3)
+            ax.set_title(w if j == 0 else "", fontsize=9, loc="left")
+            if i == len(rows) - 1:
+                ax.set_xlabel("segment length g (blocks per segment)")
+            ax.set_ylabel(label, fontsize=8)
+    axes[0][0].legend(fontsize=8)
+    notes = common_notes(runs) + ["live: real replicas and routers, wall time", "points: runs; line: median"]
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
+    png = save(fig, experiment, "by_segment_len", runs, excluded, notes, out_dir)
+
+    choice = worst_segment_len(runs)
+    at_worst = [r for r in runs if r["summary"]["extra"]["labels"]["workload"] == "mooncake"
+                and r["summary"]["extra"]["labels"]["parallelism"] == 4
+                and r["summary"]["extra"]["labels"]["segment_len"] == choice["segment_len"]]
+    choice["hot_shards"] = hot_shards(at_worst)
+    choice["hot_shard_runs"] = [r["manifest"]["run_id"] for r in at_worst]
+    sidecar = json.loads(png.with_suffix(".json").read_text())
+    sidecar["hot_segment_choice"] = choice
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
+    print(f"worst segment length {choice['segment_len']} ({choice['rule']}); hot shards {choice['hot_shards']}")
     return png
 
 
@@ -501,6 +574,8 @@ def main() -> int:
         png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment in ("routing-quality", "routing-quality-sensitivity"):
         png = plot_routing_quality(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif args.experiment == "segment-length-live":
+        png = plot_segment_length_live(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "fault-recovery":
         png = plot_fault_recovery(args.experiment, runs, excluded, experiment_dir / "figures")
     elif all("offered_per_s" in r["summary"] for r in runs):

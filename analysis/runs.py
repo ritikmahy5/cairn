@@ -7,6 +7,7 @@ from a modified source tree is usable only for debugging (include_dirty).
 
 import json
 import re
+import statistics
 import subprocess
 from pathlib import Path
 
@@ -66,3 +67,73 @@ def batch_limits(run_dir: Path) -> tuple:
     if not m:
         raise ValueError(f"batch_limits: no index.batch.max_mutations and max_delay_ms in {path}")
     return int(m.group(1)), int(m.group(2))
+
+
+# Rules for live segment-length runs, fixed before those runs were made.
+
+
+def dispatch_shortfall(summary: dict):
+    """Why a live request run did not offer its configured load, or None:
+    fewer than 95% of the requests due in the measurement window were
+    issued in it, or some request was never routed or never finished."""
+    extra = summary["extra"]
+    d = extra.get("dispatch")
+    if d is None:
+        return "no dispatch record (run made before it existed)"
+    if d["issued_in_window"] < 0.95 * d["due_in_window"]:
+        return f"issued {d['issued_in_window']} of {d['due_in_window']} requests due in the window"
+    if extra.get("unfinished", 0) or extra.get("route_errors", 0):
+        return f"{extra.get('unfinished', 0)} unfinished, {extra.get('route_errors', 0)} unrouted requests"
+    return None
+
+
+def lookup_load(run: dict) -> dict:
+    """The run's lookups.json (how lookups spread over the replicas)."""
+    return json.loads((run["dir"] / "lookups.json").read_text())
+
+
+def median_or_none(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def worst_segment_len(runs) -> dict:
+    """The segment length at which hot-segment mitigations are tested: among
+    Mooncake runs at lookup parallelism 4, the g with the largest median
+    lookup p99 among those whose median replica lookup imbalance exceeds
+    1.5; if none exceeds 1.5, the g with the largest median imbalance.
+    Returns the choice with the per-g medians it was made from."""
+    by_g = {}
+    for r in runs:
+        labels = r["summary"]["extra"]["labels"]
+        if labels["workload"] == "mooncake" and labels["parallelism"] == 4:
+            by_g.setdefault(labels["segment_len"], []).append(r)
+    if not by_g:
+        raise ValueError("worst_segment_len: no Mooncake runs at parallelism 4")
+    medians = {g: {"runs": len(rs),
+                   "lookup_p99_ns": median_or_none([r["summary"]["lookup_ns"]["p99"] for r in rs]),
+                   "imbalance": median_or_none([lookup_load(r)["imbalance"] for r in rs])}
+               for g, rs in sorted(by_g.items())}
+    hot = [g for g, m in medians.items() if m["imbalance"] is not None and m["imbalance"] > 1.5]
+    if hot:
+        worst, rule = max(hot, key=lambda g: medians[g]["lookup_p99_ns"]), "largest p99 among imbalance > 1.5"
+    else:
+        worst, rule = max((g for g in medians if medians[g]["imbalance"] is not None),
+                          key=lambda g: medians[g]["imbalance"]), "no g with imbalance > 1.5: largest imbalance"
+    return {"segment_len": worst, "rule": rule, "per_segment_len": medians}
+
+
+def hot_shards(runs) -> list:
+    """Shards whose median share of lookups (over the runs, each normally
+    a seed of one point) exceeds 1.5 times the mean shard's."""
+    shares = {}
+    for r in runs:
+        per_shard = {}
+        for rep in lookup_load(r)["replicas"]:
+            if rep["shard"] is None or rep["lookups_per_s"] is None:
+                raise ValueError(f"hot_shards: {r['manifest']['run_id']} lacks a per-shard lookup rate")
+            per_shard[rep["shard"]] = per_shard.get(rep["shard"], 0.0) + rep["lookups_per_s"]
+        total = sum(per_shard.values())
+        for s, v in per_shard.items():
+            shares.setdefault(s, []).append(v / total * len(per_shard))  # share relative to the mean shard
+    return sorted(s for s, rel in shares.items() if statistics.median(rel) > 1.5)
