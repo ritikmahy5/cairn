@@ -298,3 +298,30 @@ func TestCellsRouteWithinTheCellOfTheFirstBlock(t *testing.T) {
 		t.Fatalf("requests reached only cells %v", used)
 	}
 }
+
+// A hot shard's extra replicas are full copies: agents send them every
+// mutation of the shard, so they hold what its other replicas hold, and
+// routers can ask any of them.
+func TestHotShardReplicasHoldTheWholeShard(t *testing.T) {
+	cfg := smallConfig(t, "cairn")
+	cfg.Index.HotShards, cfg.Index.HotReplicas = []int{1}, 4
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runCollect(t, cfg, nil)
+	perShard := map[int][]ShardStats{}
+	for _, s := range out.Shards {
+		perShard[s.Shard] = append(perShard[s.Shard], s)
+	}
+	if len(perShard[0]) != 2 || len(perShard[1]) != 4 {
+		t.Fatalf("shard 0 has %d replicas, shard 1 %d; want 2 and 4", len(perShard[0]), len(perShard[1]))
+	}
+	for s, reps := range perShard {
+		for _, r := range reps {
+			if r.Applied == 0 || r.Applied != reps[0].Applied || r.Entries != reps[0].Entries || r.Keys != reps[0].Keys {
+				t.Errorf("shard %d replica %d applied %d, holds %d entries of %d keys; replica 0 applied %d, holds %d of %d",
+					s, r.Replica, r.Applied, r.Entries, r.Keys, reps[0].Applied, reps[0].Entries, reps[0].Keys)
+			}
+		}
+	}
+}

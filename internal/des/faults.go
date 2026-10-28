@@ -361,7 +361,9 @@ func (in *injector) reshard(now sm.Time, f config.Fault) {
 	r := in.r
 	c := r.cfg
 	old := r.mapNow
-	m, err := shardmap.Uniform(old.Epoch()+1, f.Shards, c.Index.Replicas, c.Index.VnodesPerNode, replicaNode)
+	// Hot shards keep their extra replicas under the new map's shard ids.
+	counts := setup.ReplicaCounts(c, f.Shards)
+	m, err := shardmap.PerShard(old.Epoch()+1, counts, c.Index.VnodesPerNode, replicaNode)
 	if err != nil {
 		r.fail(err)
 		return
@@ -369,7 +371,7 @@ func (in *injector) reshard(now sm.Time, f config.Fault) {
 	in.stats.Reshards++
 	grid := make([][]*index.Replica, f.Shards)
 	for s := range f.Shards {
-		for i := range c.Index.Replicas {
+		for i := range counts[s] {
 			rc := setup.Replica(c, uint32(s), m.Epoch())
 			// Warm no earlier than one digest period from now, when every
 			// agent has offered the new owners its keys.

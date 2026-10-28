@@ -7,12 +7,15 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ritikmahy5/cairn/internal/config"
 	"github.com/ritikmahy5/cairn/internal/des"
 	"github.com/ritikmahy5/cairn/internal/results"
+	"github.com/ritikmahy5/cairn/internal/setup"
 )
 
 // runCmd runs every point of a configuration's sweep and writes one run
@@ -219,18 +222,23 @@ func labels(cfg *config.Config) map[string]any {
 			"probability": f.Probability, "delay_ms": f.DelayMs, "from": f.From, "to": f.To, "node": f.Node,
 			"count": f.Count, "workers": len(f.Workers), "shards": f.Shards})
 	}
-	return map[string]any{
+	l := map[string]any{
 		"segment_len": cfg.Index.SegmentLen, "shards": cfg.Index.Shards, "replicas": cfg.Index.Replicas,
 		"workers": cfg.Fleet.Workers, "parallelism": cfg.Router.Lookup.Parallelism,
 		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
 		"anti_entropy_interval_s": cfg.Index.AntiEntropyIntervalS, "faults": faults,
 	}
+	if len(cfg.Index.HotShards) > 0 {
+		l["hot_shards"], l["hot_replicas"] = cfg.Index.HotShards, cfg.Index.HotReplicas
+	}
+	return l
 }
 
 // pointsCmd lists a configuration's sweep points with the deployment each
 // needs, one per line: point, shards, replicas per shard, routers, routing
-// policy, workload kind. A script that brings up a cluster per point reads
-// it.
+// policy, workload kind. Replicas per shard is one number when every shard
+// has the same, otherwise a comma-separated count for each shard in order.
+// A script that brings up a cluster per point reads it.
 func pointsCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		_, _ = fmt.Fprintln(stderr, "usage: cairn-sim points <config.yaml>")
@@ -247,7 +255,15 @@ func pointsCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for i, p := range points {
-		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%d\t%d\t%s\t%s\n", i+1, p.Index.Shards, p.Index.Replicas, p.Router.Replicas, p.Router.Policy, p.Workload.Kind)
+		replicas := strconv.Itoa(p.Index.Replicas)
+		if len(p.Index.HotShards) > 0 {
+			var counts []string
+			for _, n := range setup.ReplicaCounts(&p, p.Index.Shards) {
+				counts = append(counts, strconv.Itoa(n))
+			}
+			replicas = strings.Join(counts, ",")
+		}
+		_, _ = fmt.Fprintf(stdout, "%d\t%d\t%s\t%d\t%s\t%s\n", i+1, p.Index.Shards, replicas, p.Router.Replicas, p.Router.Policy, p.Workload.Kind)
 	}
 	return 0
 }

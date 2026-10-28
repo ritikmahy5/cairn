@@ -79,10 +79,20 @@ func New(epoch uint64, shards []Shard, vnodes int) (*Map, error) {
 // Uniform returns a map of shards 0..n-1 whose replicas are named by
 // replicaName(shard, r) for r in 0..replicas-1.
 func Uniform(epoch uint64, n, replicas, vnodes int, replicaName func(shard, replica int) sm.NodeID) (*Map, error) {
-	shards := make([]Shard, n)
+	counts := make([]int, n)
+	for s := range counts {
+		counts[s] = replicas
+	}
+	return PerShard(epoch, counts, vnodes, replicaName)
+}
+
+// PerShard returns a map of shards 0..len(replicas)-1 where shard s has
+// replicas[s] replicas, named by replicaName(s, r).
+func PerShard(epoch uint64, replicas []int, vnodes int, replicaName func(shard, replica int) sm.NodeID) (*Map, error) {
+	shards := make([]Shard, len(replicas))
 	for s := range shards {
 		shards[s].ID = uint32(s)
-		for r := range replicas {
+		for r := range replicas[s] {
 			shards[s].Replicas = append(shards[s].Replicas, replicaName(s, r))
 		}
 	}

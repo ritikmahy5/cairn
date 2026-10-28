@@ -9,6 +9,7 @@
 package config
 
 import (
+	"slices"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -188,6 +189,12 @@ type Conversations struct {
 type Index struct {
 	Shards   int `yaml:"shards"`
 	Replicas int `yaml:"replicas"`
+	// HotShards lists shards that get HotReplicas replicas instead of
+	// Replicas, so that lookups of popular segments spread over more
+	// copies; every copy also receives all of its shard's mutations.
+	// Both are left out of a resolved configuration when unused.
+	HotShards   []int `yaml:"hot_shards,omitempty"`
+	HotReplicas int   `yaml:"hot_replicas,omitempty"`
 	// SegmentLen is the number of consecutive blocks of a chain stored
 	// together on one shard.
 	SegmentLen    int   `yaml:"segment_len"`
@@ -217,6 +224,14 @@ type Index struct {
 	// old one is still served and written to, so routers and agents can
 	// move over; then its replicas drop it.
 	ReshardGraceS float64 `yaml:"reshard_grace_s"`
+}
+
+// ReplicasOf returns the number of replicas of shard s.
+func (x Index) ReplicasOf(s int) int {
+	if slices.Contains(x.HotShards, s) {
+		return x.HotReplicas
+	}
+	return x.Replicas
 }
 
 // Batch says when an agent flushes buffered mutations: when MaxMutations are

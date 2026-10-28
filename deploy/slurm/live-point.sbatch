@@ -32,6 +32,11 @@ work=${TMPDIR:-/tmp}/cairn-$SLURM_JOB_ID
 
 mapfile -t nodes < <(scontrol show hostnames "$SLURM_JOB_NODELIST")
 read -r _ shards replicas routers policy kind < <("$B/cairn-sim" points "$CONFIG" | sed -n "${POINT}p")
+case $replicas in *,*)
+	echo "point $POINT: hot shards (per-shard replica counts) need deploy/live-two-host.sh" >&2
+	exit 1
+	;;
+esac
 if [ "$policy" = shared_store ]; then
 	echo "this template does not start Redis for the shared-store baseline" >&2
 	exit 1

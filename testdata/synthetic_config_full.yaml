@@ -21,6 +21,8 @@ workload:
 index:
   shards: 4
   replicas: 3
+  hot_shards: [2]
+  hot_replicas: 5
   segment_len: 64
   vnodes_per_node: 32
   batch: { max_mutations: 128, max_delay_ms: 2 }

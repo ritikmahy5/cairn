@@ -195,8 +195,8 @@ func MatchesConfig(s membership.ShardMap, c *config.Config) error {
 		return fmt.Errorf("live: shard map epoch %d has %d shards, the config says index.shards %d", s.Map.Epoch(), len(shards), c.Index.Shards)
 	}
 	for _, sh := range shards {
-		if len(sh.Replicas) != c.Index.Replicas {
-			return fmt.Errorf("live: shard %d has %d replicas, the config says index.replicas %d", sh.ID, len(sh.Replicas), c.Index.Replicas)
+		if want := c.Index.ReplicasOf(int(sh.ID)); len(sh.Replicas) != want {
+			return fmt.Errorf("live: shard %d has %d replicas, the config says %d (index.replicas, index.hot_shards)", sh.ID, len(sh.Replicas), want)
 		}
 	}
 	if s.Map.VNodes() != c.Index.VnodesPerNode {

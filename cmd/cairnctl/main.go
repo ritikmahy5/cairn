@@ -261,8 +261,8 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "published shard map epoch %d: %d shards x %d replicas, %d virtual nodes per shard\n",
-		*epoch, cfg.Index.Shards, cfg.Index.Replicas, cfg.Index.VnodesPerNode)
+	_, _ = fmt.Fprintf(stdout, "published shard map epoch %d: %d shards, %d replicas, %d virtual nodes per shard\n",
+		*epoch, cfg.Index.Shards, len(smap.Addrs), cfg.Index.VnodesPerNode)
 	return 0
 }
 
@@ -270,13 +270,13 @@ func shardMapFor(cfg *config.Config, epoch uint64, addrTemplate string) (members
 	if !strings.Contains(addrTemplate, "{shard}") || !strings.Contains(addrTemplate, "{replica}") {
 		return membership.ShardMap{}, fmt.Errorf("-addr %q must contain {shard} and {replica}", addrTemplate)
 	}
-	m, err := shardmap.Uniform(epoch, cfg.Index.Shards, cfg.Index.Replicas, cfg.Index.VnodesPerNode, setup.ReplicaNode)
+	m, err := shardmap.PerShard(epoch, setup.ReplicaCounts(cfg, cfg.Index.Shards), cfg.Index.VnodesPerNode, setup.ReplicaNode)
 	if err != nil {
 		return membership.ShardMap{}, err
 	}
 	addrs := map[sm.NodeID]string{}
 	for s := range cfg.Index.Shards {
-		for r := range cfg.Index.Replicas {
+		for r := range cfg.Index.ReplicasOf(s) {
 			a := strings.NewReplacer("{shard}", strconv.Itoa(s), "{replica}", strconv.Itoa(r)).Replace(addrTemplate)
 			addrs[setup.ReplicaNode(s, r)] = a
 		}
@@ -290,26 +290,28 @@ func sameShardMap(a, b membership.ShardMap) bool {
 	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
-// shardMapAt is shardMapFor with explicit addresses: addrs[s*replicas+r]
-// is replica r of shard s. Batch schedulers hand out hosts by name, which
-// no template can produce.
+// shardMapAt is shardMapFor with explicit addresses, one per replica in
+// shard-then-replica order (all of shard 0's replicas, then shard 1's, and
+// so on). Batch schedulers hand out hosts by name, which no template can
+// produce.
 func shardMapAt(cfg *config.Config, epoch uint64, addrs []string) (membership.ShardMap, error) {
-	want := cfg.Index.Shards * cfg.Index.Replicas
-	if len(addrs) != want {
-		return membership.ShardMap{}, fmt.Errorf("-addrs has %d addresses, the configuration has %d shards x %d replicas = %d",
-			len(addrs), cfg.Index.Shards, cfg.Index.Replicas, want)
-	}
 	smap, err := shardMapFor(cfg, epoch, "{shard}-{replica}")
 	if err != nil {
 		return membership.ShardMap{}, err
 	}
+	if len(addrs) != len(smap.Addrs) {
+		return membership.ShardMap{}, fmt.Errorf("-addrs has %d addresses, the configuration has %d replicas over %d shards",
+			len(addrs), len(smap.Addrs), cfg.Index.Shards)
+	}
+	i := 0
 	for s := range cfg.Index.Shards {
-		for r := range cfg.Index.Replicas {
-			a := strings.TrimSpace(addrs[s*cfg.Index.Replicas+r])
+		for r := range cfg.Index.ReplicasOf(s) {
+			a := strings.TrimSpace(addrs[i])
 			if a == "" {
-				return membership.ShardMap{}, fmt.Errorf("-addrs: address %d is empty", s*cfg.Index.Replicas+r)
+				return membership.ShardMap{}, fmt.Errorf("-addrs: address %d is empty", i)
 			}
 			smap.Addrs[setup.ReplicaNode(s, r)] = a
+			i++
 		}
 	}
 	return smap, nil

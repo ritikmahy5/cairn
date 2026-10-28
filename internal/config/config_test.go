@@ -215,6 +215,10 @@ func TestValidationRules(t *testing.T) {
 		{base + "  time_scale: 0\n", "workload.time_scale"},
 		{base + "index:\n  shards: 0\n", "index.shards"},
 		{base + "index:\n  replicas: 0\n", "index.replicas"},
+		{base + "index:\n  hot_shards: [1]\n", "index.hot_replicas"},
+		{base + "index:\n  hot_replicas: 4\n", "index.hot_shards"},
+		{base + "index:\n  shards: 4\n  hot_shards: [4]\n  hot_replicas: 4\n", "index.hot_shards[0]"},
+		{base + "index:\n  shards: 4\n  hot_shards: [1, 1]\n  hot_replicas: 4\n", "index.hot_shards[1]"},
 		{base + "index:\n  segment_len: 0\n", "index.segment_len"},
 		{base + "index:\n  vnodes_per_node: 0\n", "index.vnodes_per_node"},
 		{base + "index:\n  batch:\n    max_mutations: 0\n", "index.batch.max_mutations"},
@@ -619,5 +623,33 @@ func TestPointOfASweep(t *testing.T) {
 	}
 	if _, err := plain.Point(2); err == nil {
 		t.Fatal("point 2 of a configuration without a sweep accepted")
+	}
+}
+
+func TestHotShardsHaveTheirOwnReplicaCount(t *testing.T) {
+	ix := Index{Shards: 4, Replicas: 2, HotShards: []int{1, 3}, HotReplicas: 5}
+	for s, want := range []int{2, 5, 2, 5} {
+		if got := ix.ReplicasOf(s); got != want {
+			t.Errorf("shard %d has %d replicas, want %d", s, got, want)
+		}
+	}
+	if got := (Index{Shards: 4, Replicas: 2}).ReplicasOf(1); got != 2 {
+		t.Errorf("without hot shards shard 1 has %d replicas, want 2", got)
+	}
+}
+
+// Unused hot-shard settings stay out of a resolved configuration, so the
+// configurations (and run-id tags) of runs without them do not change.
+func TestUnusedHotShardsAreLeftOutOfAResolvedConfig(t *testing.T) {
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "hot_") {
+		t.Fatalf("resolved configuration mentions hot shards:\n%s", out)
 	}
 }
