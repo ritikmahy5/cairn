@@ -123,7 +123,13 @@ func ComputeLookupLoad(scrapes []Scrape, cfg *config.Config, startUnixNs int64) 
 	if measured {
 		ll.Imbalance = maxOverMean(rates)
 		if named {
-			ll.ShardImbalance = maxOverMean(slices.Collect(maps.Values(byShard)))
+			// In shard order: a float sum depends on its order, and the
+			// validator must get exactly the same value.
+			var perShard []float64
+			for _, s := range slices.Sorted(maps.Keys(byShard)) {
+				perShard = append(perShard, byShard[s])
+			}
+			ll.ShardImbalance = maxOverMean(perShard)
 		}
 	}
 
