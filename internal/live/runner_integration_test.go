@@ -180,6 +180,10 @@ func TestIntegrationLiveRunRoutesThroughTheDeployedIndex(t *testing.T) {
 	if out.Requests == 0 || out.Requests != len(sink.recs) || out.Unfinished != 0 || out.RouteErrors != 0 {
 		t.Fatalf("output %+v with %d records", out, len(sink.recs))
 	}
+	// Every completed request was issued, and the window saw arrivals.
+	if d := out.Dispatch; d.Due == 0 || d.Issued == 0 || d.LateNs.N < out.Requests {
+		t.Fatalf("dispatch %+v for %d requests", d, out.Requests)
+	}
 	claimed, reused, queried := 0, 0, 0
 	for _, r := range sink.recs {
 		claimed += r.ClaimedBlocks

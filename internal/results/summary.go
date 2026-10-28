@@ -126,6 +126,9 @@ func ratio(num, den int64) *float64 {
 	return &v
 }
 
+// QuantilesOf summarizes xs as the summary does its own distributions.
+func QuantilesOf(xs []int64) Quantiles { return quantiles(xs) }
+
 func quantiles(xs []int64) Quantiles {
 	q := Quantiles{N: len(xs)}
 	if len(xs) == 0 {
