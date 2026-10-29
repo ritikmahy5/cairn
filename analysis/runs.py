@@ -177,3 +177,70 @@ def hot_shards(runs) -> list:
         for s, v in per_shard.items():
             shares.setdefault(s, []).append(v / total * len(per_shard))  # share relative to the mean shard
     return sorted(s for s, rel in shares.items() if statistics.median(rel) > 1.5)
+
+
+def _scrape(path: Path):
+    """(unix ns, {metric name: value}) of one scrape file; labels dropped."""
+    lines = path.read_text().splitlines()
+    at = int(lines[0].split()[4])
+    values = {}
+    for line in lines[1:]:
+        if line and not line.startswith("#"):
+            name = line.split("{")[0].split(" ")[0]
+            values[name] = float(line.rsplit(" ", 1)[1])
+    return at, values
+
+
+def applied_per_s(run: dict) -> dict:
+    """Mutations each replica applied per second over the measurement
+    window, from its metrics scrapes (first and last scrape in the window),
+    by node; a replica with fewer than two scrapes there is left out."""
+    load = lookup_load(run)
+    start, ws, we = load["start_unix_ns"], load["window_start_ns"], load["window_end_ns"]
+    by_node = {}
+    for f in sorted((run["dir"] / "metrics").glob("replica-*.prom")):
+        node = f.name.rsplit(".", 2)[0]
+        at, values = _scrape(f)
+        if ws <= at - start <= we and "cairn_replica_mutations_applied_total" in values:
+            by_node.setdefault(node, []).append((at, values["cairn_replica_mutations_applied_total"]))
+    rates = {}
+    for node, points in by_node.items():
+        points.sort()
+        if len(points) >= 2 and points[-1][0] > points[0][0] and points[-1][1] >= points[0][1]:
+            rates[node] = (points[-1][1] - points[0][1]) / ((points[-1][0] - points[0][0]) / 1e9)
+    return rates
+
+
+def bootstrap_ci(values, stat=statistics.median, resamples=10000, seed=1):
+    """Percentile bootstrap 95% interval of stat over values, or None for
+    fewer than five values, where resampling says little more than the
+    range does."""
+    if len(values) < 5:
+        return None
+    import random
+    rng = random.Random(seed)
+    stats = sorted(stat([rng.choice(values) for _ in values]) for _ in range(resamples))
+    return stats[int(0.025 * resamples)], stats[int(0.975 * resamples) - 1]
+
+
+# A point where more than this share of requests had a segment lookup time
+# out is timeout-bound: a timed-out segment counts as unmatched and ends
+# the request's walk, so its lookup times measure when walks were cut short,
+# not what lookups cost.
+TIMEOUT_BOUND = 0.10
+
+
+def timeout_share(run: dict) -> float:
+    """Share of the measurement window's requests with at least one segment
+    whose lookup timed out, from the request records."""
+    import gzip
+    s = run["summary"]
+    ws, we = s["window_start_ns"], s["window_end_ns"]
+    n = cut = 0
+    with gzip.open(run["dir"] / "requests.jsonl.gz", "rt") as f:
+        for line in f:
+            r = json.loads(line)
+            if ws <= r["arrive_ns"] <= we:
+                n += 1
+                cut += r["segments_failed"] > 0
+    return cut / n if n else 0.0

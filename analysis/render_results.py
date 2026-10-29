@@ -26,7 +26,9 @@ import statistics
 import sys
 from pathlib import Path
 
-from runs import FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, batch_limits, load_runs, load_state
+from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_BOUND, applied_per_s,
+                  batch_limits, bootstrap_ci, dispatch_shortfall, load_runs, load_state, lookup_load,
+                  only_lost_requests, timeout_share, unrouted_fraction)
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
@@ -152,15 +154,25 @@ SCALING = [(1, 1024, 500, 256, 5), (1, 1024, 2500, 256, 5), (4, 1024, 2500, 256,
 
 
 def scaled(runs) -> str:
-    """One point's value: applied against offered, and how the runs ended."""
+    """One point's value: applied against offered, and how the runs ended.
+    A generator-bound run measured the load generator, not the index, so it
+    is counted but left out of the medians and the range."""
     states = [load_state(r["summary"]) for r in runs]
-    applied = [r["summary"]["applied_per_s"] for r in runs]
-    offered = [r["summary"]["offered_per_s"] for r in runs]
     if len(runs) == 1:
-        return f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered ({states[0]})"
+        s = runs[0]["summary"]
+        return f"{s['applied_per_s']:,.0f}/s of {s['offered_per_s']:,.0f}/s offered ({states[0]})"
     ended = ", ".join(f"{s} in {states.count(s)}" for s in (KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND) if s in states)
+    measured = [r["summary"] for r, st in zip(runs, states) if st != GENERATOR_BOUND]
+    if not measured:
+        return f"not measured: generator-bound in all {len(runs)} runs"
+    applied = [s["applied_per_s"] for s in measured]
+    offered = [s["offered_per_s"] for s in measured]
+    if len(measured) == 1:
+        return (f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered in the one run not generator-bound "
+                f"of {len(runs)} ({ended})")
+    which = f"{len(runs)} runs" if len(measured) == len(runs) else f"the {len(measured)} runs not generator-bound"
     return (f"{statistics.median(applied):,.0f}/s of {statistics.median(offered):,.0f}/s offered, medians of "
-            f"{len(runs)} runs ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
+            f"{which} ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
 
 
 def scaling_rows(results: Path, cairn_sim: str, points=SCALING) -> list:
@@ -238,6 +250,141 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
     return out + scaling_rows(results, cairn_sim) + recovery_rows(results) + trace_rows()
 
 
+# Live segment-length and hot-segment runs, for
+# docs/segment-length-and-hot-segments.md. Runs that issued under 95% of
+# the requests due are set aside (they measured the load generator); runs
+# that lost requests are kept, and a point losing over 1% is marked
+# overloaded. Each cell is the median over the runs used, then every run's
+# value in run-id order; a 95% bootstrap interval is given only with five
+# or more runs.
+
+
+def live_runs(results: Path, experiment: str, cairn_sim: str):
+    runs, _ = load_runs(results / experiment, False, cairn_sim, keep_failed=frozenset({"worker-accounting"}))
+    used, set_aside = [], []
+    for r in sorted(runs, key=lambda r: r["dir"].name):
+        if dispatch_shortfall(r["summary"]) or (r["failed"] and not only_lost_requests(r["dir"])):
+            set_aside.append(r)
+        else:
+            used.append(r)
+    return used, set_aside
+
+
+def spread(values, fmt="{:,.0f}") -> str:
+    """Median, then each value, then the interval when there are enough."""
+    med = statistics.median(values)
+    text = fmt.format(med) + " (" + "; ".join(fmt.format(v) for v in values) + ")"
+    ci = bootstrap_ci(values)
+    return text + (f", 95% CI {fmt.format(ci[0])}-{fmt.format(ci[1])}" if ci else "")
+
+
+def ids_of(runs) -> str:
+    return ", ".join(f"`{r['dir'].name}`" for r in runs)
+
+
+def seglen_live_rows(results: Path, cairn_sim: str) -> list:
+    used, aside = live_runs(results, "segment-length-live", cairn_sim)
+    lines = ["| Segment length | Lookups in flight | Lookup p99 (ms) | Lookup p50 (ms) | Lookups per request | "
+             "Replica imbalance | Requests cut short by a timeout | Requests lost | Runs used (set aside) | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    def key(r):
+        l = r["summary"]["extra"]["labels"]
+        return l["segment_len"], l["parallelism"]
+    for g, p in sorted({key(r) for r in used + aside}):
+        rs = [r for r in used if key(r) == (g, p)]
+        n_aside = sum(1 for r in aside if key(r) == (g, p))
+        flight = "all" if p >= 1000 else str(p)
+        if not rs:
+            lines.append(f"| {g} | {flight} | not measured | | | | | | 0 ({n_aside}) | |")
+            continue
+        lost = statistics.median(unrouted_fraction(r["summary"]) for r in rs)
+        cut = statistics.median(timeout_share(r) for r in rs)
+        mark = " (overloaded)" if lost > OVERLOADED else " (timeout-bound)" if cut > TIMEOUT_BOUND else ""
+        lines.append(f"| {g} | {flight} | {spread([r['summary']['lookup_ns']['p99'] / 1e6 for r in rs])}{mark} | "
+                     f"{spread([r['summary']['lookup_ns']['p50'] / 1e6 for r in rs], '{:,.1f}')} | "
+                     f"{spread([r['summary']['segments_per_request'] for r in rs], '{:,.1f}')} | "
+                     f"{spread([lookup_load(r)['imbalance'] for r in rs if lookup_load(r)['imbalance'] is not None], '{:.2f}')} | "
+                     f"{cut:.0%} | {lost:.1%} | {len(rs)} ({n_aside}) | {ids_of(rs)} |")
+    return lines
+
+
+HOT_ORDER = [("baseline", "no mitigation"), ("replicas-fastest", "4 replicas for hot shards, fastest"),
+             ("replicas-two-choices", "4 replicas for hot shards, two choices"), ("cache-100ms", "cache 100 ms"),
+             ("cache-1s", "cache 1 s"), ("both", "4 replicas (two choices) and cache 1 s")]
+
+
+def hot_setup(r) -> str:
+    cfg = (r["dir"] / "config.resolved.yaml").read_text()
+    hot, two = "hot_shards:" in cfg, "replica_choice: two_choices" in cfg
+    ttl = re.search(r"cache_ttl_ms: (\d+)", cfg)
+    if hot and ttl:
+        return "both"
+    if hot:
+        return "replicas-two-choices" if two else "replicas-fastest"
+    if ttl:
+        return "cache-1s" if ttl.group(1) == "1000" else f"cache-{ttl.group(1)}ms"
+    return "baseline"
+
+
+def hot_rows(results: Path, cairn_sim: str) -> list:
+    used, aside = live_runs(results, "hot-segments", cairn_sim)
+    lines = ["| Segment length | Setup | Lookup p99 (ms) | Change in median p99 | Lookup p50 (ms) | Requests cut short "
+             "by a timeout | Replica imbalance | Segments from cache | Mutations applied by all replicas (per s) | "
+             "Runs used (set aside) | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for g in sorted({r["summary"]["extra"]["labels"]["segment_len"] for r in used}):
+        base = None
+        for name, label in HOT_ORDER:
+            rs = [r for r in used if r["summary"]["extra"]["labels"]["segment_len"] == g and hot_setup(r) == name]
+            n_aside = sum(1 for r in aside if r["summary"]["extra"]["labels"]["segment_len"] == g and hot_setup(r) == name)
+            p99 = [r["summary"]["lookup_ns"]["p99"] / 1e6 for r in rs]
+            med = statistics.median(p99)
+            if name == "baseline":
+                base = med
+            hits = []
+            for r in rs:
+                rt = lookup_load(r)["routers"]
+                h, m = sum(x["cache_hits"] or 0 for x in rt), sum(x["cache_misses"] or 0 for x in rt)
+                hits.append(h / (h + m) if h + m else 0.0)
+            applied = [sum(applied_per_s(r).values()) for r in rs]
+            change = "—" if name == "baseline" else f"{(med - base) / base:+.0%}"
+            cut = statistics.median(timeout_share(r) for r in rs)
+            mark = " (timeout-bound)" if cut > TIMEOUT_BOUND else ""
+            lines.append(f"| {g} | {label} | {spread(p99)}{mark} | {change} | "
+                         f"{spread([r['summary']['lookup_ns']['p50'] / 1e6 for r in rs], '{:,.1f}')} | {cut:.0%} | "
+                         f"{spread([lookup_load(r)['imbalance'] for r in rs], '{:.2f}')} | {statistics.median(hits):.0%} | "
+                         f"{spread(applied)} | {len(rs)} ({n_aside}) | {ids_of(rs)} |")
+    return lines
+
+
+def cache_cost_rows(results: Path, cairn_sim: str) -> list:
+    runs, _ = load_runs(results / "hot-segments-cache-cost", False, cairn_sim)
+    def ttl(r):
+        m = re.search(r"cache_ttl_ms: (\d+)", (r["dir"] / "config.resolved.yaml").read_text())
+        return int(m.group(1)) if m else 0
+    lines = ["| Workload | Segment length | Cache | Reuse ratio | Change in median | Change per seed | Source |",
+             "|---|---|---|---|---|---|---|"]
+    for wl in ("mooncake", "synthetic"):
+        for g in (1, 256):
+            group = {t: sorted([r for r in runs if r["summary"]["extra"]["labels"]["workload"] == wl
+                                and r["summary"]["extra"]["labels"]["segment_len"] == g and ttl(r) == t],
+                               key=lambda r: r["manifest"]["seed"]) for t in (0, 100, 1000)}
+            base = {r["manifest"]["seed"]: r["summary"]["reuse_ratio"] for r in group[0]}
+            b = statistics.median(base.values())
+            for t, rs in group.items():
+                reuse = [r["summary"]["reuse_ratio"] for r in rs]
+                med = statistics.median(reuse)
+                per_seed = "—" if t == 0 else "; ".join(
+                    f"{(r['summary']['reuse_ratio'] - base[r['manifest']['seed']]) / base[r['manifest']['seed']]:+.2%}" for r in rs)
+                lines.append(f"| {wl} | {g} | {'none' if t == 0 else f'{t} ms'} | {spread(reuse, '{:.4f}')} | "
+                             f"{'—' if t == 0 else f'{(med - b) / b:+.2%}'} | {per_seed} | {ids_of(rs)} |")
+    return lines
+
+
+LIVE_DOC = ROOT / "docs" / "segment-length-and-hot-segments.md"
+LIVE_TABLES = {"segment-length-live": seglen_live_rows, "hot-segments": hot_rows, "hot-segments-cache-cost": cache_cost_rows}
+
+
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
 
 
@@ -275,6 +422,15 @@ def main() -> int:
             if b in text:
                 text = fill(text, b, e, [line for x, line in detail if x == experiment], "docs/results.md")
         files[doc] = text
+    if LIVE_DOC.exists():
+        text = LIVE_DOC.read_text()
+        for name, rows_of in LIVE_TABLES.items():
+            b, e = f"<!-- table:{name}:begin -->", f"<!-- table:{name}:end -->"
+            if b in text:
+                head, rest = text.split(b)
+                _, tail = rest.split(e)
+                text = head + b + "\n" + "\n".join(rows_of(Path(args.results), args.cairn_sim)) + "\n" + e + tail
+        files[LIVE_DOC] = text
     for f, text in files.items():
         if f.read_text() != text:
             stale.append(f)

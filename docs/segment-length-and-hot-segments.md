@@ -1,38 +1,57 @@
 # Segment length and hot segments, measured live
 
-Two experiments on the same question: how long should the segments be in
-which the index stores chains of block keys, and what can be done about the
-shards that popular segments overload? Both ran live (real index replicas,
-routers and gRPC, real time) on two AWS `c7i.16xlarge` hosts (64 vCPUs,
-123 GB each) in one availability zone of us-east-2: etcd, the 16 replicas and
-both routers on one host, the simulator (256 simulated workers and their
-agents) on the other. Every number below comes from run directories under
-`results/`, each checked by `cairn-sim check`, and names the runs it comes
-from.
+Two experiments on one question: how long should the segments be in which
+the index stores chains of block keys, and what helps with the shards that
+popular segments overload? Both ran live (real index replicas, routers and
+gRPC, real time) on two AWS `c7i.16xlarge` hosts (64 vCPUs, 123 GB each) in
+one availability zone of us-east-2: etcd, the 16 replicas and both routers on
+one host, the simulator (256 simulated workers and their agents) on the
+other.
+
+The tables below are written by `analysis/render_results.py` from the run
+directories under `results/`, every one of which passes `cairn-sim check`;
+numbers in the text are quoted from them. Each cell is the median over the
+runs used, followed by every run's value; a 95% bootstrap interval appears
+only where a point has five or more runs, which none here has, so the spread
+of the runs is the uncertainty shown.
+
+**What these runs support, and what they do not.** At one load (about 2,150
+requests a second) on one real trace, the cost that dominates is the number
+of lookups each request makes, not contention on hot shards; a router segment
+cache removes most of those lookups for under 1% of routing quality, and extra
+replicas for hot shards do not shorten lookups much where lookups are many.
+They do not show how the index behaves at higher load, where hot-shard
+queueing would be expected, nor how large the cache's gain is at segment
+length 1, where most requests end at a lookup timeout (see below).
 
 ## Setup common to both
 
 - **Workload**: the Mooncake trace (23,608 requests, `traces/mooncake/`,
   SHA-256 `b434f181…`), replayed at 70% of the 256-worker fleet's capacity
-  (time scale 0.00305245, about 2,150 requests a second, the whole trace in
-  11 s, measured from 2.2 s to 11 s). Fleet: 256 workers, 30,000 blocks
-  each, 16 requests at once, the cost model fitted to vLLM on an H200.
+  (time scale 0.00305245; the whole trace in 11 s, measured from 2.2 s to
+  11 s). Fleet: 256 workers, 30,000 blocks each, 16 requests at once, the cost
+  model fitted to vLLM on an H200.
 - **Index**: 8 shards × 2 replicas, 64 virtual nodes per shard; 2 routers,
-  policy `cairn`, lookup timeout 50 ms, hedging after the 95th percentile.
-- **Measured**: lookup time per request (from the router's submit to its
-  decision; requests that were routed), lookups per request, how lookups
-  spread over replicas (each replica's lookups/s from its metrics, scraped
-  every second), requests lost (the simulator's route call gave up after
-  three 10 s attempts, or never finished), and whether the simulator issued
-  requests on time.
-- **Rules fixed before the runs**: a run is set aside as *generator-bound*
-  if the simulator issued fewer than 95% of the requests due in its window
-  (it then measured less load than configured). Requests lost to an index
-  that cannot keep up are a result, not a reason to set a run aside; a point
-  losing more than 1% of its requests is marked *overloaded*, because its
-  lookup times cover only the requests that got through.
-- **Seeds**: 3 per point. Medians are over the seeds that were not
-  generator-bound.
+  policy `cairn`, hedging after the 95th percentile.
+- **Lookup timeout: 50 ms.** A segment whose lookup is not answered in time
+  counts as unmatched, which ends the request's walk along its chain. Lookup
+  time (from the router's submit to its decision) therefore cannot show a tail
+  much beyond the timeout, and where many lookups time out it measures when
+  walks were cut short rather than what lookups cost.
+- **Measured**: lookup time per routed request; lookups per request; how
+  lookups spread over replicas (each replica's lookups per second, scraped
+  every second); mutations every replica applied (the write load); requests
+  cut short by a timeout; requests lost (the route call gave up, or never
+  finished); and whether the simulator issued requests on time.
+- **Rules fixed before the runs**: a run is set aside as generator-bound if
+  the simulator issued fewer than 95% of the requests due in its window. Lost
+  requests are a result, not a reason to set a run aside; a point losing more
+  than 1% of its requests is marked *overloaded*. Added after the runs, when it
+  was found that most requests at segment length 1 end at a timeout: a point
+  where over 10% of requests are cut short by a timeout is marked
+  *timeout-bound*.
+- **Seeds**: 3 per point, short of the five the project's own method asks
+  for.
 
 Calibration: one point (segment length 16, 4 lookups in flight) passed every
 check before the sweep: 99.9% of the requests due were issued
@@ -47,153 +66,145 @@ one shard owning its first segment. The prediction, written before any run:
 lookup p99 is U-shaped in segment length, lowest at 16–64 blocks, with fan-out
 dominating at 1 and hot-shard queueing at 256 and beyond.
 
-**Runs.** `bench/configs/segment-length-live/mooncake.yaml`: segment length
-{1, 4, 16, 64, 256} × lookups in flight per request {1, 4, all} × 3 seeds, 45
-runs (`20261029T035637Z-1c4eb66-*` to `20261029T043451Z-1c4eb66-*`). All pass
-`cairn-sim check`. Six are generator-bound: at segment length 1 with 1 and 4
-lookups in flight (four runs), at 4 with 4 in flight (one), and at 16 with all
-in flight (one).
+**Runs.** `bench/configs/segment-length-live/mooncake.yaml`, 45 runs at build
+`1c4eb66`. Figure:
+`results/segment-length-live/figures/segment-length-live_by_segment_len.png`.
 
-**Results** at 4 lookups in flight (figure:
-`results/segment-length-live/figures/segment-length-live_by_segment_len.png`):
-
-| Segment length (blocks) | 1 | 4 | 16 | 64 | 256 |
-|---|---|---|---|---|---|
-| Lookup time p99 (ms) | 1,601 | 968 | 79 | 50 | 50 |
-| Lookup time p50 (ms) | 253 | 198 | 6.3 | 5.4 | 3.8 |
-| Lookups per request | 32.3 | 44.6 | 17.1 | 7.0 | 2.4 |
-| Replica imbalance (busiest / mean lookups per second) | 1.74 | 1.85 | 1.87 | 1.94 | 2.28 |
-| Runs used | 1 | 2 | 3 | 3 | 3 |
-
-Runs: length 1 `20261029T035857Z-1c4eb66-1-4-b48032`; 4
-`…T040952Z-1c4eb66-2-14-03b831`, `…T041039Z-1c4eb66-3-15-c72ca5`; 16
-`…T041616Z-1c4eb66-1-22-51f871`, `…T041701Z-1c4eb66-2-23-df6253`,
-`…T041750Z-1c4eb66-3-24-04579a`; 64 `…T042324Z-1c4eb66-1-31-447e09`,
-`…T042412Z-1c4eb66-2-32-b2f6f6`, `…T042500Z-1c4eb66-3-33-1ccd89`; 256
-`…T043040Z-1c4eb66-1-40-382f4d`, `…T043132Z-1c4eb66-2-41-0cdf77`,
-`…T043221Z-1c4eb66-3-42-dd2d29` (all 20261029).
-
-With every lookup of a request sent at once, segment length 1 lost 88% of
-its requests (median of `20261029T040123Z-1c4eb66-1-7-d7f598`,
-`…T040340Z-1c4eb66-2-8-d8063c`, `…T040557Z-1c4eb66-3-9-cf65ea`): the index
-host ran at up to 88% of its CPUs (vmstat, 5 s samples) while the simulator's
-host stayed under 11%.
+<!-- table:segment-length-live:begin -->
+| Segment length | Lookups in flight | Lookup p99 (ms) | Lookup p50 (ms) | Lookups per request | Replica imbalance | Requests cut short by a timeout | Requests lost | Runs used (set aside) | Source |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | 8,564 (8,564) (timeout-bound) | 652.6 (652.6) | 43.0 (43.0) | 1.60 (1.60) | 78% | 0.0% | 1 (2) | `20261029T035721Z-1c4eb66-2-2-b22bfc` |
+| 1 | 4 | 1,601 (1,601) (timeout-bound) | 252.7 (252.7) | 32.3 (32.3) | 1.74 (1.74) | 84% | 0.0% | 1 (2) | `20261029T035857Z-1c4eb66-1-4-b48032` |
+| 1 | all | 57 (58; 57; 53) (overloaded) | 50.3 (50.6; 50.3; 50.3) | 169.7 (191.1; 143.5; 169.7) | 2.57 (2.59; 2.57; 2.55) | 100% | 88.4% | 3 (0) | `20261029T040123Z-1c4eb66-1-7-d7f598`, `20261029T040340Z-1c4eb66-2-8-d8063c`, `20261029T040557Z-1c4eb66-3-9-cf65ea` |
+| 4 | 1 | 2,813 (2,693; 2,813; 2,927) (timeout-bound) | 337.4 (410.9; 317.5; 337.4) | 44.1 (44.2; 44.1; 43.2) | 1.74 (1.73; 1.74; 1.84) | 18% | 0.0% | 3 (0) | `20261029T040647Z-1c4eb66-1-10-7c5c6f`, `20261029T040733Z-1c4eb66-2-11-09d931`, `20261029T040820Z-1c4eb66-3-12-c9ddf5` |
+| 4 | 4 | 968 (960; 976) (timeout-bound) | 198.3 (190.3; 206.4) | 44.6 (46.9; 42.3) | 1.85 (1.72; 1.98) | 23% | 0.0% | 2 (1) | `20261029T040952Z-1c4eb66-2-14-03b831`, `20261029T041039Z-1c4eb66-3-15-c72ca5` |
+| 4 | all | 124 (119; 124; 175) (timeout-bound) | 50.4 (50.5; 50.4; 50.4) | 131.9 (131.9; 131.9; 131.9) | 2.30 (2.30) | 100% | 0.0% | 3 (0) | `20261029T041128Z-1c4eb66-1-16-177c3a`, `20261029T041212Z-1c4eb66-2-17-7c9d07`, `20261029T041257Z-1c4eb66-3-18-fb5016` |
+| 16 | 1 | 185 (52; 205; 185) | 12.2 (8.8; 12.2; 12.3) | 13.8 (13.9; 13.6; 13.8) | 1.92 (1.92; 1.99; 1.92) | 0% | 0.0% | 3 (0) | `20261029T041348Z-1c4eb66-1-19-350cad`, `20261029T041433Z-1c4eb66-2-20-e79c8c`, `20261029T041524Z-1c4eb66-3-21-10e60c` |
+| 16 | 4 | 79 (79; 140; 63) | 6.3 (6.0; 6.3; 7.3) | 17.1 (17.1; 15.6; 17.3) | 1.87 (1.86; 1.87; 1.90) | 0% | 0.0% | 3 (0) | `20261029T041616Z-1c4eb66-1-22-51f871`, `20261029T041701Z-1c4eb66-2-23-df6253`, `20261029T041750Z-1c4eb66-3-24-04579a` |
+| 16 | all | 54 (52; 55) (timeout-bound) | 11.6 (11.3; 12.0) | 33.5 (33.5; 33.6) | 1.57 (1.56; 1.58) | 13% | 0.0% | 2 (1) | `20261029T041923Z-1c4eb66-2-26-3a458d`, `20261029T042016Z-1c4eb66-3-27-d0548f` |
+| 64 | 1 | 74 (74; 41; 93) (timeout-bound) | 6.7 (6.7; 5.7; 7.5) | 3.6 (3.6; 3.9; 3.5) | 2.31 (2.19; 2.31; 2.39) | 15% | 0.0% | 3 (0) | `20261029T042100Z-1c4eb66-1-28-0b5463`, `20261029T042149Z-1c4eb66-2-29-764015`, `20261029T042235Z-1c4eb66-3-30-861278` |
+| 64 | 4 | 50 (36; 50; 50) | 5.4 (5.2; 5.4; 5.5) | 7.0 (7.0; 7.0; 7.0) | 1.94 (1.86; 1.94; 2.03) | 6% | 0.0% | 3 (0) | `20261029T042324Z-1c4eb66-1-31-447e09`, `20261029T042412Z-1c4eb66-2-32-b2f6f6`, `20261029T042500Z-1c4eb66-3-33-1ccd89` |
+| 64 | all | 50 (45; 50; 50) | 5.2 (5.2; 5.2; 5.7) | 8.8 (8.8; 8.8; 8.8) | 1.80 (1.80; 1.77; 1.86) | 2% | 0.0% | 3 (0) | `20261029T042546Z-1c4eb66-1-34-102dde`, `20261029T042635Z-1c4eb66-2-35-650f29`, `20261029T042721Z-1c4eb66-3-36-ab92af` |
+| 256 | 1 | 45 (28; 45; 50) | 3.7 (3.7; 4.0; 3.5) | 1.4 (1.5; 1.4; 1.4) | 2.92 (2.88; 2.92; 3.04) | 1% | 0.0% | 3 (0) | `20261029T042812Z-1c4eb66-1-37-d814a7`, `20261029T042903Z-1c4eb66-2-38-719ed5`, `20261029T042950Z-1c4eb66-3-39-2767e7` |
+| 256 | 4 | 50 (50; 45; 50) | 3.8 (3.1; 3.8; 4.4) | 2.4 (2.4; 2.4; 2.4) | 2.28 (2.28; 2.22; 2.50) | 2% | 0.0% | 3 (0) | `20261029T043040Z-1c4eb66-1-40-382f4d`, `20261029T043132Z-1c4eb66-2-41-0cdf77`, `20261029T043221Z-1c4eb66-3-42-dd2d29` |
+| 256 | all | 50 (44; 50; 50) | 3.9 (3.9; 3.9; 3.3) | 2.5 (2.5; 2.5; 2.5) | 2.22 (2.29; 2.18; 2.22) | 3% | 0.0% | 3 (0) | `20261029T043306Z-1c4eb66-1-43-384513`, `20261029T043401Z-1c4eb66-2-44-0958b4`, `20261029T043451Z-1c4eb66-3-45-f458b3` |
+<!-- table:segment-length-live:end -->
 
 **Analysis.** Lookup time falls steeply from segment length 1 to 16 and then
-stays flat: there is no U. Fan-out costs what was predicted, and more: at
-segment length 1 a request takes over 1.6 s at p99, and sending all lookups
-at once overloads the index. The hot-shard side did not appear. Lookups do
-concentrate as segments grow (imbalance 1.74 to 2.28), but at this load even
-the busiest replica answers without queueing long enough to show. The
-prediction is **refuted at this load**: the shortest lookup times are at the
-longest segments, not in the middle.
+stays flat: there is no U at this load. Fan-out costs at least what was
+predicted: at segment length 1 most requests end at a lookup timeout, so the
+times shown understate what a full walk costs, and sending every lookup at
+once loses most requests outright (the index host ran at up to 88% of its
+CPUs, by vmstat, while the simulator's host stayed under 11%). Lookups do
+concentrate on fewer replicas as segments grow, but at this load that did not
+show up as queueing. The prediction is **refuted at this load**.
 
-**Limitations.** One trace and one request rate: hot-shard queueing needs
-more load than 2,150 requests a second, which was not tried. From segment
-length 64 up, p99 equals the 50 ms lookup timeout in most runs, so a slower
-tail is cut off there and the longest lengths cannot be told apart at p99.
-Four of the six generator-bound runs are at segment length 1, where the
-median rests on one run. One hardware type.
+**Limitations.** One trace and one request rate: the hot-shard side needs
+more load than was offered, and was not tested. From segment length 64 up,
+p99 sits at the 50 ms timeout in most runs, so the longest lengths cannot be
+told apart at p99. At segment length 1, most requests end at a timeout and
+several points rest on one or two runs. One hardware type.
 
 ## Hot segments
 
-**Purpose and trade-off.** Two ways to relieve the lookups that pile onto
+**Purpose and trade-off.** Two ways to relieve lookups that pile onto
 popular segments: extra replicas for hot shards (more copies to read, but
-each copy receives all of its shard's writes), and a router cache of segment
-answers (no index lookup at all for a repeated segment, but answers up to one
+every copy receives all of its shard's writes), and a router cache of segment
+answers (no lookup at all for a repeated segment, but answers up to one
 time-to-live stale). The prediction, written before any run: at the segment
-length chosen by a rule fixed before the segment-length runs, each of (a)
-four replicas for hot shards asked by two random choices and (b) a 1 s cache
-cuts lookup p99 by at least 30%, and (c) the 1 s cache costs under 2% of the
+length chosen by a rule fixed before the segment-length runs, (a) four
+replicas for hot shards asked by two random choices and (b) a 1 s cache each
+cut lookup p99 by at least 30%, and (c) the 1 s cache costs under 2% of the
 reuse ratio.
 
 **Choice of segment length.** The rule (the largest median p99 among
-segment lengths whose median imbalance exceeds 1.5, at 4 lookups in flight,
-excluding overloaded lengths) chose segment length **1**, because every
-length had an imbalance above 1.5. Length 1 is the fan-out regime rather than
-the hot-shard one, so the mitigations were also run at **256**, the most
-unevenly loaded length. That second length was chosen after seeing the
-segment-length results and is reported as exploratory; the prediction is
-judged at length 1 only. Hot shards (over 1.5 times the mean shard's lookups):
-shard 3 at length 1, shards 1, 3 and 6 at length 256.
+segment lengths whose median replica imbalance exceeds 1.5, at 4 lookups in
+flight, excluding overloaded lengths) chose segment length **1**, because
+every length's imbalance exceeded 1.5: the rule did not separate the
+fan-out regime from the hot-shard one, and picked the former. The mitigations
+were therefore also run at **256**, the most unevenly loaded length; that
+choice was made after seeing the segment-length results, and those runs are
+exploratory. The prediction is judged at length 1. Hot shards (over 1.5 times
+the mean shard's lookups): shard 3 at length 1, shards 1, 3 and 6 at 256.
 
-**Runs.** `bench/configs/hot-segments/`: six setups per segment length × 3
-seeds, 36 runs at commit `69cf467`, all passing `cairn-sim check`; four are
-generator-bound (all at length 1). Setups: no mitigation (rerun on the same
-hosts and build), hot shards with 4 replicas asked by the fastest-looking one
-or by two random choices, a router cache for 100 ms or 1 s, and both (4
-replicas, two choices, 1 s cache). Run IDs per setup are listed at the end.
+**Runs.** `bench/configs/hot-segments/`, six setups per segment length × 3
+seeds, 36 runs at build `69cf467`. Figure:
+`results/hot-segments/figures/hot-segments_by_setup.png`.
 
-**Results** (figure: `results/hot-segments/figures/hot-segments_by_setup.png`).
-Lookup time p99, median over seeds; each run's value in parentheses; `x`
-marks a generator-bound run, left out:
+<!-- table:hot-segments:begin -->
+| Segment length | Setup | Lookup p99 (ms) | Change in median p99 | Lookup p50 (ms) | Requests cut short by a timeout | Replica imbalance | Segments from cache | Mutations applied by all replicas (per s) | Runs used (set aside) | Source |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | no mitigation | 1,871 (1,714; 1,871; 2,186) (timeout-bound) | — | 247.0 (224.1; 290.1; 247.0) | 83% | 1.87 (1.79; 1.87; 1.89) | 0% | 635,728 (637,492; 635,728; 627,908) | 3 (0) | `20261029T044820Z-69cf467-1-1-0d1f00`, `20261029T044908Z-69cf467-2-2-ad6992`, `20261029T044952Z-69cf467-3-3-aec8ea` |
+| 1 | 4 replicas for hot shards, fastest | 1,963 (2,012; 1,913) (timeout-bound) | +5% | 256.0 (235.0; 277.0) | 82% | 2.01 (2.27; 1.74) | 0% | 696,602 (703,564; 689,639) | 2 (1) | `20261029T045744Z-69cf467-1-1-6ffb8a`, `20261029T045920Z-69cf467-3-3-048ff9` |
+| 1 | 4 replicas for hot shards, two choices | 1,489 (1,657; 1,321) (timeout-bound) | -20% | 261.7 (272.0; 251.3) | 84% | 1.45 (1.46; 1.44) | 0% | 661,135 (643,046; 679,224) | 2 (1) | `20261029T050005Z-69cf467-1-1-ab594f`, `20261029T050054Z-69cf467-2-2-b290b5` |
+| 1 | cache 100 ms | 1,102 (1,080; 1,124) (timeout-bound) | -41% | 175.0 (176.4; 173.6) | 80% | 1.76 (1.81; 1.70) | 35% | 634,522 (648,823; 620,221) | 2 (1) | `20261029T045259Z-69cf467-1-1-117109`, `20261029T045347Z-69cf467-2-2-700bf1` |
+| 1 | cache 1 s | 626 (626; 440; 640) (timeout-bound) | -67% | 50.7 (50.9; 50.6; 50.7) | 76% | 1.90 (1.96; 1.90; 1.85) | 78% | 637,420 (637,420; 730,766; 632,961) | 3 (0) | `20261029T045518Z-69cf467-1-1-56a8ee`, `20261029T045602Z-69cf467-2-2-9b83cf`, `20261029T045656Z-69cf467-3-3-e0daca` |
+| 1 | 4 replicas (two choices) and cache 1 s | 567 (595; 539) (timeout-bound) | -70% | 50.6 (50.7; 50.6) | 73% | 1.65 (1.67; 1.63) | 80% | 725,649 (751,154; 700,144) | 2 (1) | `20261029T045038Z-69cf467-1-1-e8ed5d`, `20261029T045123Z-69cf467-2-2-c748c4` |
+| 256 | no mitigation | 50 (50; 50; 50) | — | 4.2 (5.2; 4.2; 3.8) | 9% | 2.49 (2.49; 2.44; 2.52) | 0% | 701,032 (743,889; 692,571; 701,032) | 3 (0) | `20261029T050228Z-69cf467-1-1-c963b0`, `20261029T050318Z-69cf467-2-2-4f0c7d`, `20261029T050400Z-69cf467-3-3-c1141f` |
+| 256 | 4 replicas for hot shards, fastest | 27 (50; 27; 20) | -46% | 3.4 (3.3; 3.4; 3.4) | 0% | 1.96 (1.96; 2.35; 1.87) | 0% | 1,067,009 (1,035,012; 1,067,009; 1,187,991) | 3 (0) | `20261029T051140Z-69cf467-1-1-e16860`, `20261029T051230Z-69cf467-2-2-fb8391`, `20261029T051317Z-69cf467-3-3-e6904d` |
+| 256 | 4 replicas for hot shards, two choices | 50 (7; 50; 50) | -1% | 2.0 (2.0; 1.7; 2.1) | 1% | 1.48 (1.51; 1.48; 1.47) | 0% | 1,056,630 (1,010,802; 1,056,630; 1,107,821) | 3 (0) | `20261029T051407Z-69cf467-1-1-ee9c8d`, `20261029T051451Z-69cf467-2-2-335976`, `20261029T051542Z-69cf467-3-3-baf132` |
+| 256 | cache 100 ms | 25 (13; 25; 46) | -51% | 2.6 (2.3; 2.6; 2.6) | 0% | 2.62 (2.62; 2.61; 2.65) | 15% | 718,548 (689,115; 720,667; 718,548) | 3 (0) | `20261029T050704Z-69cf467-1-1-2f8c3d`, `20261029T050750Z-69cf467-2-2-77e928`, `20261029T050834Z-69cf467-3-3-89c295` |
+| 256 | cache 1 s | 31 (24; 50; 31) | -39% | 2.8 (2.8; 2.8; 2.8) | 0% | 2.74 (2.74; 3.01; 2.58) | 23% | 704,461 (755,486; 687,924; 704,461) | 3 (0) | `20261029T050916Z-69cf467-1-1-2ad5e8`, `20261029T051006Z-69cf467-2-2-68f301`, `20261029T051051Z-69cf467-3-3-ed4995` |
+| 256 | 4 replicas (two choices) and cache 1 s | 14 (7; 14; 37) | -72% | 1.4 (1.4; 1.6; 1.4) | 0% | 1.74 (1.71; 1.74; 1.76) | 23% | 1,105,013 (1,105,013; 1,118,107; 1,093,982) | 3 (0) | `20261029T050444Z-69cf467-1-1-94b806`, `20261029T050526Z-69cf467-2-2-51377e`, `20261029T050618Z-69cf467-3-3-a90aa7` |
+<!-- table:hot-segments:end -->
 
-| Setup | Length 1 p99 (ms) | vs none | Length 256 p99 (ms) | vs none |
-|---|---|---|---|---|
-| No mitigation | 1,871 (1,714; 1,871; 2,186) | — | 50 (50; 50; 50) | — |
-| 4 replicas, fastest | 1,963 (2,012; x; 1,913) | +5% | 27 (50; 27; 20) | −46% |
-| 4 replicas, two choices | 1,489 (1,657; 1,321; x) | **−20%** | 50 (7; 50; 50) | −1% |
-| Cache 100 ms | 1,102 (1,080; 1,124; x) | −41% | 25 (13; 25; 46) | −51% |
-| Cache 1 s | 626 (626; 440; 640) | **−67%** | 31 (24; 50; 31) | −39% |
-| Both | 567 (595; 539; x) | −70% | 14 (7; 14; 37) | −72% |
+**What the cache costs** in routing quality, in simulation (which reproduces
+routing exactly from the seed; `bench/configs/hot-segments-cache-cost/`):
 
-At length 1, the 1 s cache answered 78% of segment lookups from the cache
-and cut lookups per request from 37 to 14. Two choices spread the lookups
-(imbalance 1.87 to 1.45) where "fastest" concentrated them (2.01). At length
-256, two choices halved the median lookup time (4.2 to 2.0 ms) although its
-p99 stayed at the timeout.
+<!-- table:hot-segments-cache-cost:begin -->
+| Workload | Segment length | Cache | Reuse ratio | Change in median | Change per seed | Source |
+|---|---|---|---|---|---|---|
+| mooncake | 1 | none | 0.3556 (0.3556; 0.3588; 0.3539) | — | — | `20261029T051624Z-69cf467-1-1-1da7c2`, `20261029T051624Z-69cf467-2-2-33811b`, `20261029T051624Z-69cf467-3-3-5b73a4` |
+| mooncake | 1 | 100 ms | 0.3557 (0.3576; 0.3557; 0.3541) | +0.04% | +0.57%; -0.85%; +0.05% | `20261029T051624Z-69cf467-1-1-4d1644`, `20261029T051624Z-69cf467-2-2-4f56ec`, `20261029T051624Z-69cf467-3-3-ebca43` |
+| mooncake | 1 | 1000 ms | 0.3546 (0.3546; 0.3531; 0.3565) | -0.28% | -0.28%; -1.57%; +0.73% | `20261029T051624Z-69cf467-1-1-b46e82`, `20261029T051624Z-69cf467-2-2-f64be5`, `20261029T051624Z-69cf467-3-3-61fca8` |
+| mooncake | 256 | none | 0.3585 (0.3568; 0.3593; 0.3585) | — | — | `20261029T051624Z-69cf467-1-4-b04d14`, `20261029T051624Z-69cf467-2-5-695a24`, `20261029T051624Z-69cf467-3-6-2c61b7` |
+| mooncake | 256 | 100 ms | 0.3590 (0.3619; 0.3552; 0.3590) | +0.12% | +1.43%; -1.15%; +0.12% | `20261029T051624Z-69cf467-1-4-cad1aa`, `20261029T051624Z-69cf467-2-5-c9160b`, `20261029T051624Z-69cf467-3-6-4b7b49` |
+| mooncake | 256 | 1000 ms | 0.3556 (0.3538; 0.3556; 0.3570) | -0.83% | -0.83%; -1.05%; -0.43% | `20261029T051624Z-69cf467-1-4-3d1f31`, `20261029T051624Z-69cf467-2-5-587c57`, `20261029T051624Z-69cf467-3-6-fbbc7c` |
+| synthetic | 1 | none | 0.6176 (0.6176; 0.6089; 0.6185) | — | — | `20261029T052248Z-69cf467-1-1-ef296a`, `20261029T052250Z-69cf467-2-2-21a376`, `20261029T052252Z-69cf467-3-3-07b843` |
+| synthetic | 1 | 100 ms | 0.6135 (0.6186; 0.6124; 0.6135) | -0.65% | +0.17%; +0.57%; -0.80% | `20261029T052315Z-69cf467-1-1-d3d8c6`, `20261029T052315Z-69cf467-2-2-e5cbd8`, `20261029T052316Z-69cf467-3-3-a64e8b` |
+| synthetic | 1 | 1000 ms | 0.6230 (0.6230; 0.6132; 0.6238) | +0.88% | +0.88%; +0.70%; +0.86% | `20261029T052325Z-69cf467-1-1-e12ff8`, `20261029T052325Z-69cf467-2-2-254860`, `20261029T052328Z-69cf467-3-3-1b119a` |
+| synthetic | 256 | none | 0.6128 (0.6121; 0.6202; 0.6128) | — | — | `20261029T052254Z-69cf467-1-4-0c1727`, `20261029T052255Z-69cf467-2-5-9db629`, `20261029T052255Z-69cf467-3-6-436b87` |
+| synthetic | 256 | 100 ms | 0.6128 (0.6121; 0.6202; 0.6128) | +0.00% | +0.00%; +0.00%; +0.00% | `20261029T052318Z-69cf467-1-4-0ab67d`, `20261029T052320Z-69cf467-2-5-9ff56f`, `20261029T052322Z-69cf467-3-6-7a9f84` |
+| synthetic | 256 | 1000 ms | 0.6128 (0.6121; 0.6202; 0.6128) | +0.00% | +0.00%; +0.00%; +0.00% | `20261029T052339Z-69cf467-1-4-28ecd2`, `20261029T052341Z-69cf467-2-5-9221dc`, `20261029T052343Z-69cf467-3-6-6452dc` |
+<!-- table:hot-segments-cache-cost:end -->
 
-**What the cache costs** (simulation, which reproduces routing exactly from
-the seed; `bench/configs/hot-segments-cache-cost/`): the reuse ratio with a
-1 s cache against no cache, at segment length 1:
+**Analysis.** Judged as written: (a) extra replicas with two choices did not
+cut p99 by 30% at segment length 1, so **not supported**; (b) the 1 s cache
+did, so **supported as measured**; (c) the cache changed the reuse ratio by
+under 1% on both workloads, **supported**.
 
-| Workload | No cache | 1 s cache | Change |
-|---|---|---|---|
-| Mooncake (256 workers, as the live runs) | 0.3556 | 0.3546 | −0.28% |
-| Synthetic (the simulated segment-length workload) | 0.6176 | 0.6230 | +0.88% |
+All of segment length 1 is timeout-bound, in every setup, so (b) needs care.
+The cache does not gain by giving up more: with it, fewer requests are cut
+short by a timeout, and walks go deeper (the router claims more cached blocks
+per request), while reuse stays within about 1%. Counting only the requests
+that no timeout cut short, which is a check made after the fact on groups of
+requests that differ between setups, the cache still lowers p99 by a large
+factor. What the timeout hides is the size of the gain, which needs runs with
+a timeout well above the tail.
 
-Medians of 3 seeds: Mooncake `20261029T051624Z-69cf467-{1-1-1da7c2,
-2-2-33811b, 3-3-5b73a4}` (no cache) and `20261029T051624Z-69cf467-{1-1-b46e82,
-2-2-f64be5, 3-3-61fca8}` (1 s); synthetic `20261029T052248Z-69cf467-1-1-ef296a`,
-`…T052250Z-…-2-2-21a376`, `…T052252Z-…-3-3-07b843` (no cache) and
-`…T052325Z-…-1-1-e12ff8`, `…T052325Z-…-2-2-254860`, `…T052328Z-…-3-3-1b119a`
-(1 s). Per seed, the Mooncake change ranges from −1.57% to +0.73%.
+Extra replicas help little at length 1 because there the tail comes from the
+number of lookups per request rather than from one busy shard: two choices
+spread lookups more evenly, but more copies of a shard do not shorten a chain
+of about 35 lookups, while a cache removes most of them. Asking the
+fastest-looking replica did not help at all. The extra replicas also have a
+write cost the latency does not show: each receives all of its shard's
+mutations, so the whole index applies more mutations per second (last numeric
+column).
 
-**Analysis.** Against the prediction at segment length 1: (a) extra replicas
-with two choices cut p99 by 20%, a real effect (its runs lie below every
-no-mitigation run) but short of 30%, so **not supported**; (b) the 1 s cache
-cut p99 by 67%, **supported**; (c) the cache changed the reuse ratio by under
-1% on both workloads, **supported**. The reason replicas help little at length
-1 is that the tail comes from the number of lookups per request, not from one
-busy shard: more copies of a shard do not shorten a chain of 37 lookups,
-while a cache removes most of them. "Fastest" replica choice did not help at
-all; its +5% is within the spread of the no-mitigation runs.
+At length 256 (exploratory), p99 without mitigation equals the timeout in
+every run and the runs disagree widely, so those results show direction only.
 
-**Limitations.** Several length-1 setups rest on two runs. At length 256
-the no-mitigation p99 equals the 50 ms timeout in every run, and the spread
-between seeds is large (two choices: 7, 50, 50 ms), so the exploratory
-results there show direction only. The cache's effect on staleness is
-measured in simulation, not live. One trace, one load, one hardware type.
+**Limitations.** Three seeds, two after exclusions at several length-1
+setups; the timeout confounds every lookup time at length 1; the cache's
+effect on routing quality is measured in simulation, not live; one trace, one
+load, one hardware type.
 
 ## What these results suggest
 
-The cost that dominates is the number of lookups a request makes, not
-contention on hot shards. A router now sends one call per segment, although
-there are only 8 shards: grouping a request's segments by shard into one call
-each, or storing at a chain's first segment how deep each worker's copy goes
-(so one lookup finds the match length), would remove most of that cost. The
-router segment cache already removes most of it in practice, at almost no
-cost in routing quality.
-
-## Run IDs (hot segments)
-
-| Setup | Length 1 | Length 256 |
-|---|---|---|
-| No mitigation | 20261029T044820Z-69cf467-1-1-0d1f00, T044908Z-…-2-2-ad6992, T044952Z-…-3-3-aec8ea | T050228Z-…-1-1-c963b0, T050318Z-…-2-2-4f0c7d, T050400Z-…-3-3-c1141f |
-| 4 replicas, fastest | T045744Z-…-1-1-6ffb8a, T045828Z-…-2-2-ed296a, T045920Z-…-3-3-048ff9 | T051140Z-…-1-1-e16860, T051230Z-…-2-2-fb8391, T051317Z-…-3-3-e6904d |
-| 4 replicas, two choices | T050005Z-…-1-1-ab594f, T050054Z-…-2-2-b290b5, T050142Z-…-3-3-5dd814 | T051407Z-…-1-1-ee9c8d, T051451Z-…-2-2-335976, T051542Z-…-3-3-baf132 |
-| Cache 100 ms | T045259Z-…-1-1-117109, T045347Z-…-2-2-700bf1, T045431Z-…-3-3-d737fd | T050704Z-…-1-1-2f8c3d, T050750Z-…-2-2-77e928, T050834Z-…-3-3-89c295 |
-| Cache 1 s | T045518Z-…-1-1-56a8ee, T045602Z-…-2-2-9b83cf, T045656Z-…-3-3-e0daca | T050916Z-…-1-1-2ad5e8, T051006Z-…-2-2-68f301, T051051Z-…-3-3-ed4995 |
-| Both | T045038Z-…-1-1-e8ed5d, T045123Z-…-2-2-c748c4, T045206Z-…-3-3-771f6c | T050444Z-…-1-1-94b806, T050526Z-…-2-2-51377e, T050618Z-…-3-3-a90aa7 |
-
-All IDs begin `20261029` and use build `69cf467`.
+The cost that dominates is the number of lookups a request makes. A router
+sends one call per segment, although there are only 8 shards: grouping a
+request's segments by shard into one call each, or storing at a chain's first
+segment how deep each worker's copy goes (so that one lookup finds the match
+length), would remove most of that cost. Before more mitigations are judged,
+the runs need a timeout above the tail, five or more seeds, and a sweep over
+load, so that the hot-shard regime is actually reached.
