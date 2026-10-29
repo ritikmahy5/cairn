@@ -241,6 +241,16 @@ func labels(cfg *config.Config) map[string]any {
 	if len(cfg.Index.HotShards) > 0 {
 		l["hot_shards"], l["hot_replicas"] = cfg.Index.HotShards, cfg.Index.HotReplicas
 	}
+	// Where the index lives: which policy, and how many nodes hold it (the
+	// routers themselves for policy full_replica).
+	l["policy"] = cfg.Router.Policy
+	if m, err := setup.IndexMap(cfg, 1); err == nil {
+		n := 0
+		for _, s := range m.Shards() {
+			n += len(s.Replicas)
+		}
+		l["index_nodes"], l["index_shards"] = n, len(m.Shards())
+	}
 	return l
 }
 

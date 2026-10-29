@@ -16,6 +16,7 @@ func TestShardMapForNamesAndAddressesEveryReplica(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Router.Policy = "cairn" // the fixture's full_replica keeps its index in the routers
 	smap, err := shardMapFor(cfg, 3, "replica-{shard}-{replica}.cairn:7000")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +50,7 @@ func TestExplicitAddressesFollowShardThenReplicaOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Router.Policy = "cairn"
 	var addrs []string
 	for i := range 14 {
 		addrs = append(addrs, fmt.Sprintf("node%02d:7000", i))
@@ -65,5 +67,28 @@ func TestExplicitAddressesFollowShardThenReplicaOrder(t *testing.T) {
 	}
 	if _, err := shardMapAt(cfg, 1, addrs[:13]); err == nil {
 		t.Fatal("13 addresses for 14 replicas accepted")
+	}
+}
+
+// A full-replica deployment's index is its routers: one shard whose
+// replicas are router-1 to router-R, at the addresses given in order.
+func TestFullReplicaMapIsTheRouters(t *testing.T) {
+	cfg, err := config.Load("../../testdata/synthetic_config_full.yaml") // policy full_replica, 3 routers
+	if err != nil {
+		t.Fatal(err)
+	}
+	smap, err := shardMapAt(cfg, 2, []string{"h1:7100", "h2:7100", "h3:7100"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards := smap.Map.Shards()
+	if len(shards) != 1 || len(shards[0].Replicas) != 3 || shards[0].Replicas[2] != "router-3" || smap.Addrs["router-3"] != "h3:7100" {
+		t.Fatalf("shards %+v, addresses %v", shards, smap.Addrs)
+	}
+	if _, err := shardMapFor(cfg, 2, "replica-{shard}-{replica}:7000"); err == nil {
+		t.Fatal("a replica address template accepted for a full-replica deployment")
+	}
+	if _, err := shardMapAt(cfg, 2, []string{"h1:7100"}); err == nil {
+		t.Fatal("one address for three routers accepted")
 	}
 }

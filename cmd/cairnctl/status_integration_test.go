@@ -7,6 +7,8 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,9 +128,19 @@ func TestIntegrationStatusReportsAMissingReplica(t *testing.T) {
 func TestIntegrationRepublishingTheSameShardMapIsANoOp(t *testing.T) {
 	e := etcdtest.Start(t)
 	ctx := context.Background()
+	// The full fixture, with a sharded index (its own policy keeps the
+	// index in the routers, which an address template cannot name).
+	fixture, err := os.ReadFile("../../testdata/synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "sharded.yaml")
+	if err := os.WriteFile(cfgPath, bytes.Replace(fixture, []byte("policy: full_replica"), []byte("policy: cairn"), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	publish := func(addr string) (int, string) {
 		var out, errb bytes.Buffer
-		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", "../../testdata/synthetic_config_full.yaml", "-point", "1",
+		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", cfgPath, "-point", "1",
 			"-addr", addr}, &out, &errb)
 		return code, out.String() + errb.String()
 	}

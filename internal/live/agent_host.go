@@ -21,10 +21,12 @@ type RouterClients func(node sm.NodeID) (cairnv1.RouterServiceClient, error)
 // replicas over Ingest streams, its load samples to routers over
 // ReportLoad streams, and its lease renewals to membership.
 //
-// Each destination has one stream and a bounded queue. A message that
-// finds the queue full, or the stream down, is dropped and counted: the
-// agent retransmits unacknowledged batches and sends fresh load samples,
-// so a drop costs what a lost packet costs in simulation.
+// Each destination has one stream per kind of message (mutations, load
+// samples) and a bounded queue for each: a full-replica router takes both
+// from the same agent. A message that finds the queue full, or the stream
+// down, is dropped and counted: the agent retransmits unacknowledged
+// batches and sends fresh load samples, so a drop costs what a lost packet
+// costs in simulation.
 type AgentHost struct {
 	agent    *agent.Agent
 	loop     *Loop
@@ -36,7 +38,7 @@ type AgentHost struct {
 	log      *slog.Logger
 
 	ctx     context.Context
-	out     map[sm.NodeID]chan sm.Message // used only on the loop goroutine
+	out     map[streamKey]chan sm.Message // used only on the loop goroutine
 	renewal chan sm.LeaseRenew
 
 	Dropped       atomic.Uint64 // messages dropped before reaching a stream
@@ -44,7 +46,15 @@ type AgentHost struct {
 	RenewalErrors atomic.Uint64
 }
 
-// streamQueue bounds the messages waiting for one destination.
+// streamKey names one outgoing stream: a destination and whether the
+// stream carries load samples (to a router) or mutations (to a replica,
+// or to a full-replica router).
+type streamKey struct {
+	node sm.NodeID
+	load bool
+}
+
+// streamQueue bounds the messages waiting for one stream.
 const streamQueue = 4096
 
 // NewAgentHost returns a host for a, whose lease renewals are addressed to
@@ -52,7 +62,7 @@ const streamQueue = 4096
 func NewAgentHost(a *agent.Agent, clock *Clock, replicas IndexClients, routers RouterClients,
 	members membership.Membership, registry sm.NodeID, log *slog.Logger) *AgentHost {
 	h := &AgentHost{agent: a, clock: clock, replicas: replicas, routers: routers, members: members, registry: registry,
-		log: log, out: map[sm.NodeID]chan sm.Message{}, renewal: make(chan sm.LeaseRenew, 1), ctx: context.Background()}
+		log: log, out: map[streamKey]chan sm.Message{}, renewal: make(chan sm.LeaseRenew, 1), ctx: context.Background()}
 	h.loop = NewLoop(clock, a.Tick, a.NextTick, h.send, 4096)
 	return h
 }
@@ -89,19 +99,25 @@ func (h *AgentHost) send(envs []sm.Envelope) {
 			}
 			continue
 		}
-		ch := h.out[e.To]
+		var key streamKey
+		switch e.Msg.(type) {
+		case *sm.MutationBatch, *sm.DigestOffer, *sm.Snapshot:
+			key = streamKey{node: e.To}
+		case *sm.LoadSample:
+			key = streamKey{node: e.To, load: true}
+		default:
+			h.log.Error("agent sent a message no stream carries", "to", e.To, "type", fmt.Sprintf("%T", e.Msg))
+			continue
+		}
+		ch := h.out[key]
 		if ch == nil {
 			ch = make(chan sm.Message, streamQueue)
-			switch e.Msg.(type) {
-			case *sm.MutationBatch, *sm.DigestOffer, *sm.Snapshot:
-				go h.ingest(e.To, ch)
-			case *sm.LoadSample:
+			if key.load {
 				go h.reportLoad(e.To, ch)
-			default:
-				h.log.Error("agent sent a message no stream carries", "to", e.To, "type", fmt.Sprintf("%T", e.Msg))
-				continue
+			} else {
+				go h.ingest(e.To, ch)
 			}
-			h.out[e.To] = ch
+			h.out[key] = ch
 		}
 		select {
 		case ch <- e.Msg:

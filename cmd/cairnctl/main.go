@@ -31,7 +31,6 @@ import (
 	"github.com/ritikmahy5/cairn/internal/config"
 	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/setup"
-	"github.com/ritikmahy5/cairn/internal/shardmap"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -132,7 +131,11 @@ func report(ctx context.Context, m *membership.Etcd, wantRouters int, timeout ti
 	_, _ = fmt.Fprintln(tw, "KIND\tNODE\tSHARD\tADDRESS\tANNOUNCED\tHEALTH")
 	for _, s := range smap.Map.Shards() {
 		for _, n := range s.Replicas {
+			// Full-replica routers hold the index themselves.
 			a, ok := announced["replica/"+string(n)]
+			if !ok {
+				a, ok = announced["router/"+string(n)]
+			}
 			ann := "no"
 			if ok {
 				ann = "epoch " + strconv.FormatUint(a.MapEpoch, 10)
@@ -261,16 +264,19 @@ func publish(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cairnctl: %v\n", err)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "published shard map epoch %d: %d shards, %d replicas, %d virtual nodes per shard\n",
-		*epoch, cfg.Index.Shards, len(smap.Addrs), cfg.Index.VnodesPerNode)
+	_, _ = fmt.Fprintf(stdout, "published shard map epoch %d: %d shards, %d index nodes, %d virtual nodes per shard\n",
+		*epoch, len(smap.Map.Shards()), len(smap.Addrs), smap.Map.VNodes())
 	return 0
 }
 
 func shardMapFor(cfg *config.Config, epoch uint64, addrTemplate string) (membership.ShardMap, error) {
+	if cfg.Router.Policy == "full_replica" {
+		return membership.ShardMap{}, fmt.Errorf("router.policy full_replica: the index is the routers; give their addresses with -addrs")
+	}
 	if !strings.Contains(addrTemplate, "{shard}") || !strings.Contains(addrTemplate, "{replica}") {
 		return membership.ShardMap{}, fmt.Errorf("-addr %q must contain {shard} and {replica}", addrTemplate)
 	}
-	m, err := shardmap.PerShard(epoch, setup.ReplicaCounts(cfg, cfg.Index.Shards), cfg.Index.VnodesPerNode, setup.ReplicaNode)
+	m, err := setup.IndexMap(cfg, epoch)
 	if err != nil {
 		return membership.ShardMap{}, err
 	}
@@ -290,29 +296,30 @@ func sameShardMap(a, b membership.ShardMap) bool {
 	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
-// shardMapAt is shardMapFor with explicit addresses, one per replica in
-// shard-then-replica order (all of shard 0's replicas, then shard 1's, and
-// so on). Batch schedulers hand out hosts by name, which no template can
-// produce.
+// shardMapAt is shardMapFor with explicit addresses, one per index node
+// in shard-then-replica order (all of shard 0's replicas, then shard 1's,
+// and so on; for policy full_replica, the routers in order). Batch
+// schedulers hand out hosts by name, which no template can produce.
 func shardMapAt(cfg *config.Config, epoch uint64, addrs []string) (membership.ShardMap, error) {
-	smap, err := shardMapFor(cfg, epoch, "{shard}-{replica}")
+	m, err := setup.IndexMap(cfg, epoch)
 	if err != nil {
 		return membership.ShardMap{}, err
 	}
-	if len(addrs) != len(smap.Addrs) {
-		return membership.ShardMap{}, fmt.Errorf("-addrs has %d addresses, the configuration has %d replicas over %d shards",
-			len(addrs), len(smap.Addrs), cfg.Index.Shards)
+	var nodes []sm.NodeID
+	for _, s := range m.Shards() {
+		nodes = append(nodes, s.Replicas...)
 	}
-	i := 0
-	for s := range cfg.Index.Shards {
-		for r := range cfg.Index.ReplicasOf(s) {
-			a := strings.TrimSpace(addrs[i])
-			if a == "" {
-				return membership.ShardMap{}, fmt.Errorf("-addrs: address %d is empty", i)
-			}
-			smap.Addrs[setup.ReplicaNode(s, r)] = a
-			i++
+	if len(addrs) != len(nodes) {
+		return membership.ShardMap{}, fmt.Errorf("-addrs has %d addresses, the configuration has %d index nodes (%d shards)",
+			len(addrs), len(nodes), len(m.Shards()))
+	}
+	smap := membership.ShardMap{Map: m, Addrs: map[sm.NodeID]string{}}
+	for i, n := range nodes {
+		a := strings.TrimSpace(addrs[i])
+		if a == "" {
+			return membership.ShardMap{}, fmt.Errorf("-addrs: address %d is empty", i)
 		}
+		smap.Addrs[n] = a
 	}
 	return smap, nil
 }

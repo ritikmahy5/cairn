@@ -164,13 +164,15 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch source {
-	case route.SourceNone, route.SourceApproximate, route.SourceIndex:
+	switch {
+	case source == route.SourceNone, source == route.SourceApproximate, source == route.SourceIndex:
+	case source == route.SourceFullReplica && c.Router.Policy == "full_replica":
+		// The routers hold the index; agents feed them through the map.
 	default:
 		return nil, fmt.Errorf("live: router.policy %q needs the simulator", c.Router.Policy)
 	}
 	r := &liveRun{rc: rc, cfg: c, log: rc.Log, clock: NewClock(), ns: setup.Namespace(c).ID(), bs: int(c.Namespace.BlockSize),
-		feed: source == route.SourceIndex, pending: map[uint64]*liveRequest{}, done: make(chan finishedReq, 1024),
+		feed: source == route.SourceIndex || source == route.SourceFullReplica, pending: map[uint64]*liveRequest{}, done: make(chan finishedReq, 1024),
 		pool: NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))}
 
 	smap, clients, err := indexFor(ctx, rc, r.pool)
@@ -201,20 +203,25 @@ func newRun(ctx context.Context, rc RunConfig) (*liveRun, error) {
 }
 
 // MatchesConfig refuses a deployment whose shard layout is not the one the
-// config describes: a run's labels would misdescribe what was measured, and
-// an agent would size its streams for another index.
+// config describes (setup.IndexMap): a run's labels would misdescribe what
+// was measured, and an agent would size its streams for another index.
 func MatchesConfig(s membership.ShardMap, c *config.Config) error {
-	shards := s.Map.Shards()
-	if len(shards) != c.Index.Shards {
-		return fmt.Errorf("live: shard map epoch %d has %d shards, the config says index.shards %d", s.Map.Epoch(), len(shards), c.Index.Shards)
+	want, err := setup.IndexMap(c, s.Map.Epoch())
+	if err != nil {
+		return err
 	}
-	for _, sh := range shards {
-		if want := c.Index.ReplicasOf(int(sh.ID)); len(sh.Replicas) != want {
-			return fmt.Errorf("live: shard %d has %d replicas, the config says %d (index.replicas, index.hot_shards)", sh.ID, len(sh.Replicas), want)
+	got, exp := s.Map.Shards(), want.Shards()
+	if len(got) != len(exp) {
+		return fmt.Errorf("live: shard map epoch %d has %d shards, the config describes %d (index.shards, router.policy)", s.Map.Epoch(), len(got), len(exp))
+	}
+	for i := range got {
+		if got[i].ID != exp[i].ID || !slices.Equal(got[i].Replicas, exp[i].Replicas) {
+			return fmt.Errorf("live: shard %d is held by %v, the config describes %v (index.replicas, index.hot_shards, router.policy)",
+				got[i].ID, got[i].Replicas, exp[i].Replicas)
 		}
 	}
-	if s.Map.VNodes() != c.Index.VnodesPerNode {
-		return fmt.Errorf("live: shard map has %d virtual nodes per shard, the config says index.vnodes_per_node %d", s.Map.VNodes(), c.Index.VnodesPerNode)
+	if s.Map.VNodes() != want.VNodes() {
+		return fmt.Errorf("live: shard map has %d virtual nodes per shard, the config describes %d (index.vnodes_per_node)", s.Map.VNodes(), want.VNodes())
 	}
 	return nil
 }

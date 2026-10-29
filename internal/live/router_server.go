@@ -24,9 +24,12 @@ type IndexClients func(node sm.NodeID) (cairnv1.IndexServiceClient, error)
 
 // RouterServer serves one router over gRPC. It sends the router's segment
 // lookups to replicas as LongestPrefix calls and feeds it membership
-// changes and load samples.
+// changes and load samples. A full-replica router also takes agents'
+// mutations, over the IndexService Ingest stream that Ingester serves, and
+// applies them to its own copy of the index on its loop.
 type RouterServer struct {
 	cairnv1.UnimplementedRouterServiceServer
+	ingest replySinks // the embedded replica's replies to Ingest streams
 
 	router  *route.Router
 	ns      keys.NamespaceID
@@ -51,7 +54,7 @@ type RouterServer struct {
 // timeout, after which the answer is useless anyway.
 func NewRouterServer(router *route.Router, ns keys.NamespaceID, clock *Clock, clients IndexClients, timeout time.Duration) *RouterServer {
 	s := &RouterServer{router: router, ns: ns, clients: clients, timeout: timeout, waiting: map[uint64]chan route.Decision{},
-		ctx: context.Background()}
+		ctx: context.Background(), ingest: replySinks{sinks: map[sm.NodeID]chan sm.Message{}}}
 	s.loop = NewLoop(clock, s.tick, router.NextTick, s.send, 4096)
 	return s
 }
@@ -116,15 +119,36 @@ func (s *RouterServer) decided(ds []route.Decision) {
 
 // send starts a lookup call for every lookup the router emits. Calls run
 // concurrently, and their answers re-enter the loop as messages from the
-// replica, so a slow replica delays only its own segment.
+// replica, so a slow replica delays only its own segment. Anything else
+// is a full-replica router's reply to an agent (an acknowledgement or a
+// snapshot request) and goes back on that agent's Ingest stream.
 func (s *RouterServer) send(envs []sm.Envelope) {
+	var replies []sm.Envelope
 	for _, e := range envs {
-		l, ok := e.Msg.(*sm.LookupRequest)
-		if !ok {
-			continue // routers send only lookups
+		if l, ok := e.Msg.(*sm.LookupRequest); ok {
+			go s.lookup(e.To, l)
+			continue
 		}
-		go s.lookup(e.To, l)
+		replies = append(replies, e)
 	}
+	if len(replies) > 0 {
+		s.ingest.route(replies)
+	}
+}
+
+// Ingester returns the IndexService of a full-replica router: agents'
+// Ingest streams feed the router's own copy of the index. It answers no
+// lookups (the router looks its copy up itself).
+func (s *RouterServer) Ingester() cairnv1.IndexServiceServer { return routerIngest{s: s} }
+
+type routerIngest struct {
+	cairnv1.UnimplementedIndexServiceServer
+	s *RouterServer
+}
+
+// Ingest implements IndexService.
+func (r routerIngest) Ingest(stream cairnv1.IndexService_IngestServer) error {
+	return serveIngest(stream, &r.s.ingest, r.s.loop, r.s.handle)
 }
 
 func (s *RouterServer) lookup(node sm.NodeID, l *sm.LookupRequest) {
