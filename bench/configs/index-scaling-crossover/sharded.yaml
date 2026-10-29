@@ -1,0 +1,17 @@
+# The sharded index under the load of full-replica.yaml: 1, 4 and 16 shards
+# with one replica each, on the index host, fed by the same agents.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 256 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  index.shards: [1, 4, 16]
+  fleet.workers: [256, 1024, 4096]
+  workload.mutations.rate_per_worker: [500, 2500]
