@@ -12,6 +12,6 @@ workload:
   kind: mutations
   mutations: { rate_per_worker: 2500, blocks_per_worker: 250000, chain_blocks: 64 }
 index: { shards: 1, replicas: 1, segment_len: 16 }
-router: { replicas: 1, policy: full_replica }
+router: { replicas: 1, policy: full_replica, full_replica_threads: 16 }
 sweep:
   fleet.workers: [1024, 2048]

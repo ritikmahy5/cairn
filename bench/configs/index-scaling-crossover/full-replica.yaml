@@ -4,7 +4,9 @@
 # load. Two hosts (deploy/slurm/live-two-node.sbatch or deploy/aws): the
 # routers on one, the load generator on the other. Workers hold 30,000
 # blocks each, a GPU's worth of KV cache for an 8B model, so caches fill
-# within the 90 s warm-up at 500 mutations/s.
+# within the 90 s warm-up at 500 mutations/s. Each router's copy is applied
+# by 1 or by 16 goroutines (partitions by worker): 16 matches the cores of a
+# 16-shard index, 1 shows what one core can apply.
 experiment: index-scaling-crossover
 mode: live
 seed: 1
@@ -17,5 +19,6 @@ workload:
 index: { shards: 1, replicas: 1, segment_len: 16 }
 router: { replicas: 2, policy: full_replica }
 sweep:
+  router.full_replica_threads: [1, 16]
   fleet.workers: [256, 1024, 4096]
   workload.mutations.rate_per_worker: [500, 2500]
