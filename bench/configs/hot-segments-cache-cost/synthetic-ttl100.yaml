@@ -1,0 +1,32 @@
+# What a router segment cache costs in routing quality, in simulation: the
+# synthetic workload of segment-length/synthetic.yaml, routers caching segment
+# answers for 100 ms (cache on), at segment lengths 1 and 256.
+experiment: hot-segments-cache-cost
+mode: des
+seed: 1
+duration_s: 120
+warmup_s: 20
+fleet:
+  workers: 256
+  capacity_blocks: 4000
+  max_concurrency: 8
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: synthetic
+  synthetic:
+    arrival: { process: poisson, rate_per_s: 30 }
+    system_prompts: { count: 50, zipf_s: 1.0, tokens: 1024 }
+    documents: { count: 500, zipf_s: 0.8, tokens: 2048, probability: 0.3 }
+    conversations: { mean_turns: 3, user_tokens_min: 64, user_tokens_max: 512, output_tokens_min: 64, output_tokens_max: 512, think_time_s: 10 }
+index:
+  shards: 8
+  replicas: 2
+router:
+  replicas: 2
+  policy: cairn
+  lookup: { parallelism: 4, cache_ttl_ms: 100, cache_entries: 65536 }
+network:
+  latency: { dist: lognormal, median_us: 200, p99_us: 2000 }
+sweep:
+  index.segment_len: [1, 256]
+  seed: [1, 2, 3]
