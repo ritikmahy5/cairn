@@ -24,10 +24,17 @@ import (
 // reconnects gets them on its new stream.
 type IndexServer struct {
 	cairnv1.UnimplementedIndexServiceServer
+	replySinks
 
 	replica *index.Replica
 	loop    *Loop
-	next    atomic.Uint64 // connection and call numbers
+}
+
+// replySinks routes a machine's replies to the connections they answer:
+// each connection registers under its own node name, and an envelope
+// addressed to that name goes to its queue.
+type replySinks struct {
+	next atomic.Uint64 // connection and call numbers
 
 	mu    sync.Mutex
 	sinks map[sm.NodeID]chan sm.Message
@@ -43,7 +50,7 @@ const sinkQueue = 1024
 // NewIndexServer returns a server for replica, driven by a loop on clock.
 // Run must be called for it to make progress.
 func NewIndexServer(replica *index.Replica, clock *Clock) *IndexServer {
-	s := &IndexServer{replica: replica, sinks: map[sm.NodeID]chan sm.Message{}}
+	s := &IndexServer{replica: replica, replySinks: replySinks{sinks: map[sm.NodeID]chan sm.Message{}}}
 	s.loop = NewLoop(clock, replica.Tick, replica.NextTick, s.route, 4096)
 	return s
 }
@@ -54,7 +61,7 @@ func (s *IndexServer) Run(ctx context.Context) { s.loop.Run(ctx) }
 // Loop returns the loop driving the replica.
 func (s *IndexServer) Loop() *Loop { return s.loop }
 
-func (s *IndexServer) route(envs []sm.Envelope) {
+func (s *replySinks) route(envs []sm.Envelope) {
 	for _, e := range envs {
 		s.mu.Lock()
 		ch := s.sinks[e.To]
@@ -71,7 +78,7 @@ func (s *IndexServer) route(envs []sm.Envelope) {
 	}
 }
 
-func (s *IndexServer) register(prefix string, queue int) (sm.NodeID, chan sm.Message) {
+func (s *replySinks) register(prefix string, queue int) (sm.NodeID, chan sm.Message) {
 	id := sm.NodeID(prefix + strconv.FormatUint(s.next.Add(1), 10))
 	ch := make(chan sm.Message, queue)
 	s.mu.Lock()
@@ -80,7 +87,7 @@ func (s *IndexServer) register(prefix string, queue int) (sm.NodeID, chan sm.Mes
 	return id, ch
 }
 
-func (s *IndexServer) unregister(id sm.NodeID) {
+func (s *replySinks) unregister(id sm.NodeID) {
 	s.mu.Lock()
 	delete(s.sinks, id)
 	s.mu.Unlock()
@@ -88,6 +95,14 @@ func (s *IndexServer) unregister(id sm.NodeID) {
 
 // Ingest implements IndexService.
 func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
+	return serveIngest(stream, &s.replySinks, s.loop, s.replica.Handle)
+}
+
+// serveIngest carries one agent's Ingest stream: batches, digest offers
+// and snapshots go to handle on loop, and the acknowledgements and
+// snapshot requests addressed to the stream go back on it.
+func serveIngest(stream cairnv1.IndexService_IngestServer, s *replySinks, loop *Loop,
+	handle func(sm.Time, sm.NodeID, sm.Message) []sm.Envelope) error {
 	ctx := stream.Context()
 	id, acks := s.register("ingest-", sinkQueue)
 	defer s.unregister(id)
@@ -124,7 +139,7 @@ func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
 		if err != nil {
 			return status.Errorf(codes.InvalidArgument, "ingest: %v", err)
 		}
-		if err := s.loop.Deliver(ctx, s.replica.Handle, id, m); err != nil {
+		if err := loop.Deliver(ctx, handle, id, m); err != nil {
 			return err
 		}
 		select {

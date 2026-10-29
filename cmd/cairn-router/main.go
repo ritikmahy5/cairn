@@ -106,8 +106,10 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 	if err != nil {
 		return err
 	}
-	switch source {
-	case route.SourceNone, route.SourceApproximate, route.SourceIndex:
+	switch {
+	case source == route.SourceNone, source == route.SourceApproximate, source == route.SourceIndex:
+	case source == route.SourceFullReplica && cfg.Router.Policy == "full_replica":
+		// Every router holds the whole index, fed by every agent.
 	default:
 		return fmt.Errorf("router.policy %q needs the simulator (its knowledge source %q is not served over the network)", cfg.Router.Policy, source)
 	}
@@ -147,6 +149,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 		mapFailed = live.StopOnError(following, cancel)
 	}
 	rc := setup.Router(cfg, node, setup.Workers(cfg), source, policy, first.Map)
+	// A full-replica router's copy serves the published map: the one whose
+	// single shard lists the routers as its replicas.
+	rc.Replica = setup.Replica(cfg, 0, first.Map.Epoch())
 	if err := rc.Validate(); err != nil {
 		return err
 	}
@@ -159,6 +164,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 	}
 	gs := grpc.NewServer()
 	cairnv1.RegisterRouterServiceServer(gs, srv)
+	if source == route.SourceFullReplica {
+		cairnv1.RegisterIndexServiceServer(gs, srv.Ingester())
+	}
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
 

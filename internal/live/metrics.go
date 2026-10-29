@@ -60,23 +60,22 @@ func gauge(name, help string, labels prometheus.Labels, v func() float64) metric
 	return metric{desc: prometheus.NewDesc(name, help, nil, labels), kind: prometheus.GaugeValue, value: v}
 }
 
-// ReplicaCollector exports a replica's counters and sizes.
-func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Collector {
-	type snapshot struct {
-		st            index.Stats
-		keys, entries int
-	}
-	var snap snapshot
-	c := &collector{read: func(ctx context.Context) error {
-		v, err := Query(ctx, s.loop, func() snapshot {
-			k, e := s.replica.Size()
-			return snapshot{s.replica.Stats(), k, e}
-		})
-		snap = v
-		return err
-	}}
+// replicaSnapshot is what a replica's metrics read, taken on its loop.
+type replicaSnapshot struct {
+	st            index.Stats
+	keys, entries int
+}
+
+func snapshotOf(r *index.Replica) replicaSnapshot {
+	k, e := r.Size()
+	return replicaSnapshot{r.Stats(), k, e}
+}
+
+// replicaMetrics are a replica's counters and sizes, read from *snap, and
+// dropped counts its replies that had nowhere to go.
+func replicaMetrics(labels prometheus.Labels, snap *replicaSnapshot, dropped func() uint64) []metric {
 	u := func(f func() uint64) func() float64 { return func() float64 { return float64(f()) } }
-	c.metrics = []metric{
+	return []metric{
 		counter("cairn_replica_batches_total", "Mutation batches received.", labels, u(func() uint64 { return snap.st.Batches })),
 		counter("cairn_replica_duplicate_batches_total", "Batches already applied when they arrived.", labels, u(func() uint64 { return snap.st.Duplicates })),
 		counter("cairn_replica_mutations_applied_total", "Mutations applied.", labels, u(func() uint64 { return snap.st.Applied })),
@@ -87,21 +86,45 @@ func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Coll
 		counter("cairn_replica_digest_offers_total", "Digest offers received from agents.", labels, u(func() uint64 { return snap.st.DigestOffers })),
 		counter("cairn_replica_snapshots_total", "Snapshots applied to repair mismatched buckets.", labels, u(func() uint64 { return snap.st.Snapshots })),
 		counter("cairn_replica_snapshot_buckets_total", "Mismatched buckets repaired by snapshots.", labels, u(func() uint64 { return snap.st.SnapshotBuckets })),
-		counter("cairn_replica_replies_dropped_total", "Acknowledgements and lookup answers whose connection was gone or full.", labels, func() float64 { return float64(s.Dropped.Load()) }),
+		counter("cairn_replica_replies_dropped_total", "Acknowledgements and lookup answers whose connection was gone or full.", labels, u(dropped)),
 		gauge("cairn_replica_keys", "Distinct block keys held.", labels, func() float64 { return float64(snap.keys) }),
 		gauge("cairn_replica_entries", "Block-on-worker entries held, including tombstones.", labels, func() float64 { return float64(snap.entries) }),
 	}
+}
+
+// ReplicaCollector exports a replica's counters and sizes.
+func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Collector {
+	var snap replicaSnapshot
+	c := &collector{read: func(ctx context.Context) error {
+		v, err := Query(ctx, s.loop, func() replicaSnapshot { return snapshotOf(s.replica) })
+		snap = v
+		return err
+	}}
+	c.metrics = replicaMetrics(labels, &snap, s.Dropped.Load)
 	return c
 }
 
-// RouterCollector exports a router's counters.
+// RouterCollector exports a router's counters and, for a full-replica
+// router, its copy of the index's under the replica metric names.
 func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Collector {
-	var st route.Stats
+	type snapshot struct {
+		st      route.Stats
+		replica replicaSnapshot
+	}
+	var snap snapshot
+	full := s.router.Replica() != nil
 	c := &collector{read: func(ctx context.Context) error {
-		v, err := Query(ctx, s.loop, s.router.Stats)
-		st = v
+		v, err := Query(ctx, s.loop, func() snapshot {
+			out := snapshot{st: s.router.Stats()}
+			if full {
+				out.replica = snapshotOf(s.router.Replica())
+			}
+			return out
+		})
+		snap = v
 		return err
 	}}
+	st := &snap.st
 	u := func(f func() uint64) func() float64 { return func() float64 { return float64(f()) } }
 	c.metrics = []metric{
 		counter("cairn_router_decisions_total", "Requests routed.", labels, u(func() uint64 { return st.Decisions })),
@@ -115,6 +138,9 @@ func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Coll
 		counter("cairn_router_wrong_epoch_responses_total", "Lookup answers under another shard map.", labels, u(func() uint64 { return st.WrongEpochResponses })),
 		counter("cairn_router_lookup_errors_total", "Lookup calls that failed in transport.", labels, func() float64 { return float64(s.LookupErrors.Load()) }),
 		counter("cairn_router_stale_load_samples_total", "Load samples older than the last one seen.", labels, u(func() uint64 { return st.StaleLoadSamples })),
+	}
+	if full {
+		c.metrics = append(c.metrics, replicaMetrics(labels, &snap.replica, s.ingest.Dropped.Load)...)
 	}
 	return c
 }

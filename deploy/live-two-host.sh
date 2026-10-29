@@ -216,8 +216,14 @@ points=${POINTS:-$(seq "$("$B/cairn-sim" points "$CONFIG" | wc -l)")}
 status=0
 for point in $points; do
 	read -r _ shards replicas routers policy kind < <("$B/cairn-sim" points "$CONFIG" | sed -n "${point}p")
-	[ "$kind" = mutations ] && routers=0
-	echo "== point $point: $shards shards x $replicas replicas, $routers routers"
+	if [ "$policy" = full_replica ]; then
+		# The routers are the index: start no replicas, and keep the routers
+		# even when only mutations are offered.
+		shards=0
+	elif [ "$kind" = mutations ]; then
+		routers=0
+	fi
+	echo "== point $point: $shards shards x $replicas replicas, $routers routers ($policy)"
 	if [ "$policy" = shared_store ]; then
 		echo "point $point: this script does not start Redis for the shared-store baseline" >&2
 		status=1
@@ -247,8 +253,12 @@ for point in $points; do
 		break
 	fi
 	addrs=()
-	total=$(replica_list "$shards" "$replicas" | wc -l)
-	for ((i = 0; i < total; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
+	if [ "$policy" = full_replica ]; then
+		for ((i = 0; i < routers; i++)); do addrs+=("$addr:$((router_base + i))"); done
+	else
+		total=$(replica_list "$shards" "$replicas" | wc -l)
+		for ((i = 0; i < total; i++)); do addrs+=("$addr:$((grpc_base + i))"); done
+	fi
 	"$B/cairnctl" shardmap publish -etcd "$etcd" -config "$CONFIG" -point "$point" -addrs "$(IFS=,; echo "${addrs[*]}")"
 	if [ -z "${INDEX_NODE:-}" ] && ! on_index index-replicas "$addr" "$CONFIG" "$shards" "$replicas" "$routers" "$point"; then
 		on_index index-logs || true

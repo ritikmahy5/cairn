@@ -102,6 +102,21 @@ func Router(c *config.Config, node sm.NodeID, workers []sm.WorkerID, source rout
 	}
 }
 
+// IndexMap returns the shard map a live deployment of c publishes at
+// epoch: index.shards shards of replica nodes, or, for policy
+// "full_replica", one shard whose replicas are the routers, since every
+// router holds the whole index and every agent feeds every router.
+func IndexMap(c *config.Config, epoch uint64) (*shardmap.Map, error) {
+	if c.Router.Policy == "full_replica" {
+		routers := make([]sm.NodeID, c.Router.Replicas)
+		for i := range routers {
+			routers[i] = RouterNode(i + 1)
+		}
+		return shardmap.Single(epoch, routers...), nil
+	}
+	return shardmap.PerShard(epoch, ReplicaCounts(c, c.Index.Shards), c.Index.VnodesPerNode, ReplicaNode)
+}
+
 // ReplicaCounts returns the number of replicas of each of n shards.
 func ReplicaCounts(c *config.Config, n int) []int {
 	counts := make([]int, n)
