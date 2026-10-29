@@ -244,6 +244,9 @@ func labels(cfg *config.Config) map[string]any {
 	// Where the index lives: which policy, and how many nodes hold it (the
 	// routers themselves for policy full_replica).
 	l["policy"] = cfg.Router.Policy
+	if cfg.Router.Policy == "full_replica" {
+		l["full_replica_threads"] = max(1, cfg.Router.FullReplicaThreads)
+	}
 	if m, err := setup.IndexMap(cfg, 1); err == nil {
 		n := 0
 		for _, s := range m.Shards() {

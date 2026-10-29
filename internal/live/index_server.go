@@ -95,14 +95,17 @@ func (s *replySinks) unregister(id sm.NodeID) {
 
 // Ingest implements IndexService.
 func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
-	return serveIngest(stream, &s.replySinks, s.loop, s.replica.Handle)
+	return serveIngest(stream, &s.replySinks, func(ctx context.Context, from sm.NodeID, m sm.Message) error {
+		return s.loop.Deliver(ctx, s.replica.Handle, from, m)
+	})
 }
 
 // serveIngest carries one agent's Ingest stream: batches, digest offers
-// and snapshots go to handle on loop, and the acknowledgements and
-// snapshot requests addressed to the stream go back on it.
-func serveIngest(stream cairnv1.IndexService_IngestServer, s *replySinks, loop *Loop,
-	handle func(sm.Time, sm.NodeID, sm.Message) []sm.Envelope) error {
+// and snapshots go to deliver, which hands them to whatever applies them,
+// and the acknowledgements and snapshot requests addressed to the stream
+// go back on it.
+func serveIngest(stream cairnv1.IndexService_IngestServer, s *replySinks,
+	deliver func(ctx context.Context, from sm.NodeID, m sm.Message) error) error {
 	ctx := stream.Context()
 	id, acks := s.register("ingest-", sinkQueue)
 	defer s.unregister(id)
@@ -139,7 +142,7 @@ func serveIngest(stream cairnv1.IndexService_IngestServer, s *replySinks, loop *
 		if err != nil {
 			return status.Errorf(codes.InvalidArgument, "ingest: %v", err)
 		}
-		if err := loop.Deliver(ctx, handle, id, m); err != nil {
+		if err := deliver(ctx, id, m); err != nil {
 			return err
 		}
 		select {

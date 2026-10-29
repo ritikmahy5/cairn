@@ -60,13 +60,16 @@ func startFullReplicaCluster(t *testing.T, cfg *config.Config) *testCluster {
 	tag := tagOf(t, cfg)
 	for _, n := range nodes {
 		rc := setup.Router(cfg, n, setup.Workers(cfg), source, policy, smap)
-		rc.Replica = setup.Replica(cfg, 0, smap.Epoch())
+		copyOfIndex := NewFullCopy(cfg.Router.FullReplicaThreads, setup.Replica(cfg, 0, smap.Epoch()), NewClock())
+		rc.FullLookup = copyOfIndex.Lookup
 		srv := NewRouterServer(route.New(rc), setup.Namespace(cfg).ID(), NewClock(), nil, setup.Ms(cfg.Router.Lookup.TimeoutMs))
 		gs := grpc.NewServer()
 		cairnv1.RegisterRouterServiceServer(gs, srv)
-		cairnv1.RegisterIndexServiceServer(gs, srv.Ingester())
+		cairnv1.RegisterIndexServiceServer(gs, copyOfIndex.Ingester())
 		reg := obs.NewRegistry()
 		reg.MustRegister(srv.RouterCollector(prometheus.Labels{"node": string(n)}))
+		reg.MustRegister(copyOfIndex.Collector(prometheus.Labels{"node": string(n)}))
+		wg.Go(func() { copyOfIndex.Run(ctx) })
 		ml := listenLoopback(t)
 		ann := membership.Announcement{Kind: "router", Node: n, Addr: addrs[n], MapEpoch: 1, MetricsAddr: ml.Addr().String(), ConfigTag: tag}
 		wg.Go(func() { _ = obs.Serve(ctx, ml, reg) })
@@ -85,7 +88,7 @@ func TestIntegrationFullReplicaRoutersApplyEveryMutation(t *testing.T) {
 	c.DurationS, c.WarmupS = 3, 1
 	c.Fleet.Workers = 8
 	c.Workload.Mutations = config.Mutations{RatePerWorker: 2000, BlocksPerWorker: 100000, ChainBlocks: 16}
-	c.Router.Policy, c.Router.Replicas = "full_replica", 2
+	c.Router.Policy, c.Router.Replicas, c.Router.FullReplicaThreads = "full_replica", 2, 4
 	c.Membership.LeaseTTLMs, c.Membership.RenewMs = 2000, 500
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestIntegrationFullReplicaRoutersApplyEveryMutation(t *testing.T) {
 // requests' blocks in the routers' own copies of the index.
 func TestIntegrationLiveRunRoutesThroughFullReplicaRouters(t *testing.T) {
 	cfg := liveConfig(t)
-	cfg.Router.Policy, cfg.Router.Replicas = "full_replica", 2
+	cfg.Router.Policy, cfg.Router.Replicas, cfg.Router.FullReplicaThreads = "full_replica", 2, 3
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

@@ -149,9 +149,14 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 		mapFailed = live.StopOnError(following, cancel)
 	}
 	rc := setup.Router(cfg, node, setup.Workers(cfg), source, policy, first.Map)
-	// A full-replica router's copy serves the published map: the one whose
-	// single shard lists the routers as its replicas.
-	rc.Replica = setup.Replica(cfg, 0, first.Map.Epoch())
+	// A full-replica router's copy of the index serves the published map
+	// (whose single shard lists the routers) and is applied by
+	// router.full_replica_threads goroutines, outside the routing loop.
+	var copyOfIndex *live.FullCopy
+	if source == route.SourceFullReplica {
+		copyOfIndex = live.NewFullCopy(cfg.Router.FullReplicaThreads, setup.Replica(cfg, 0, first.Map.Epoch()), live.NewClock())
+		rc.FullLookup = copyOfIndex.Lookup
+	}
 	if err := rc.Validate(); err != nil {
 		return err
 	}
@@ -164,8 +169,8 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 	}
 	gs := grpc.NewServer()
 	cairnv1.RegisterRouterServiceServer(gs, srv)
-	if source == route.SourceFullReplica {
-		cairnv1.RegisterIndexServiceServer(gs, srv.Ingester())
+	if copyOfIndex != nil {
+		cairnv1.RegisterIndexServiceServer(gs, copyOfIndex.Ingester())
 	}
 	hs := health.NewServer()
 	healthpb.RegisterHealthServer(gs, hs)
@@ -175,6 +180,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 	if metrics != "" {
 		reg := obs.NewRegistry()
 		reg.MustRegister(srv.RouterCollector(prometheus.Labels{"node": string(node)}))
+		if copyOfIndex != nil {
+			reg.MustRegister(copyOfIndex.Collector(prometheus.Labels{"node": string(node)}))
+		}
 		mlis, err := net.Listen("tcp", metrics)
 		if err != nil {
 			return err
@@ -192,6 +200,9 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 		}()
 	}
 
+	if copyOfIndex != nil {
+		go copyOfIndex.Run(ctx)
+	}
 	routed := make(chan error, 1)
 	go func() {
 		err := srv.Run(ctx, m)
