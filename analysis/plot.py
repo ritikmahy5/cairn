@@ -26,8 +26,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
 
-from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, batch_limits, dispatch_shortfall, hot_shards,  # noqa: E402
-                  load_runs, load_state, lookup_load, worst_segment_len)
+from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, batch_limits, dispatch_shortfall,  # noqa: E402
+                  hot_shards, load_runs, load_state, lookup_load, only_lost_requests, unrouted_fraction,
+                  worst_segment_len)
 
 POLICY_ORDER = ["random", "least_loaded", "approximate", "full_replica", "cells", "cairn", "oracle"]
 
@@ -160,6 +161,8 @@ def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> 
         why = dispatch_shortfall(r["summary"])
         if why:
             excluded.append({"run_id": r["manifest"]["run_id"], "reason": "did not offer its load: " + why})
+        elif r["failed"] and not only_lost_requests(r["dir"]):
+            excluded.append({"run_id": r["manifest"]["run_id"], "reason": "failed invariants: " + ", ".join(r["failed"])})
         else:
             usable.append(r)
     runs = usable
@@ -174,10 +177,11 @@ def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> 
     ps = sorted({r["summary"]["extra"]["labels"]["parallelism"] for r in runs})
     gs = sorted({r["summary"]["extra"]["labels"]["segment_len"] for r in runs})
     panels = [
-        ("lookup time p99 (ms)", lambda r: r["summary"]["lookup_ns"]["p99"] / 1e6, True),
-        ("lookup time p50 (ms)", lambda r: r["summary"]["lookup_ns"]["p50"] / 1e6, True),
+        ("lookup time p99 (ms, routed requests)", lambda r: r["summary"]["lookup_ns"]["p99"] / 1e6, True),
+        ("lookup time p50 (ms, routed requests)", lambda r: r["summary"]["lookup_ns"]["p50"] / 1e6, True),
         ("replica imbalance (max/mean lookups/s)", lambda r: lookup_load(r)["imbalance"], False),
         ("segments looked up per request", lambda r: r["summary"]["segments_per_request"], True),
+        ("requests lost (never routed or unfinished)", lambda r: unrouted_fraction(r["summary"]), False),
     ]
     colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
     fig, axes = plt.subplots(len(rows), len(panels), figsize=(4.2 * len(panels), 3.2 * len(rows)), squeeze=False)
@@ -189,9 +193,15 @@ def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> 
                 for g in gs:
                     vs = [metric(r) for r in runs if workload(r) == w and r["summary"]["extra"]["labels"]["parallelism"] == p
                           and r["summary"]["extra"]["labels"]["segment_len"] == g]
+                    lost = [unrouted_fraction(r["summary"]) for r in runs if workload(r) == w
+                            and r["summary"]["extra"]["labels"]["parallelism"] == p
+                            and r["summary"]["extra"]["labels"]["segment_len"] == g]
                     vs = [v for v in vs if v is not None]
                     if vs:
-                        ax.scatter([g] * len(vs), vs, color=color, s=10, zorder=3)
+                        # Hollow: overloaded, so lookup times cover only the requests that got through.
+                        over = statistics.median(lost) > OVERLOADED
+                        ax.scatter([g] * len(vs), vs, s=12, zorder=3, edgecolors=color,
+                                   facecolors="none" if over else color)
                         xs.append(g)
                         meds.append(statistics.median(vs))
                 ax.plot(xs, meds, color=color, label=f"parallelism {'all' if p >= 1000 else p}")
@@ -205,7 +215,8 @@ def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> 
                 ax.set_xlabel("segment length g (blocks per segment)")
             ax.set_ylabel(label, fontsize=8)
     axes[0][0].legend(fontsize=8)
-    notes = common_notes(runs) + ["live: real replicas and routers, wall time", "points: runs; line: median"]
+    notes = common_notes(runs) + ["live: real replicas and routers, wall time", "points: runs; line: median",
+                                  f"hollow: over {OVERLOADED:.0%} of requests lost (lookup times are of the rest)"]
     fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
     png = save(fig, experiment, "by_segment_len", runs, excluded, notes, out_dir)
 
@@ -563,6 +574,10 @@ def main() -> int:
     # Staleness runs whose index never converged are results, not mistakes:
     # they are kept and drawn marked. Any other failed invariant excludes a run.
     keep = frozenset({"settled", "convergence"}) if args.experiment == "staleness" else frozenset()
+    if args.experiment == "segment-length-live":
+        # Requests lost to an overloaded index fail worker-accounting; such
+        # runs are results, checked run by run in plot_segment_length_live.
+        keep = frozenset({"worker-accounting"})
     runs, excluded = load_runs(experiment_dir, args.include_dirty, args.cairn_sim, keep_failed=keep)
     for e in excluded:
         print(f"plot: excluded {e['run_id']}: {e['reason']}", file=sys.stderr)
