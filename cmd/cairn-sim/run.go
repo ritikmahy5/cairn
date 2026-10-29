@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ritikmahy5/cairn/internal/config"
 	"github.com/ritikmahy5/cairn/internal/des"
+	"github.com/ritikmahy5/cairn/internal/obs"
 	"github.com/ritikmahy5/cairn/internal/results"
 	"github.com/ritikmahy5/cairn/internal/setup"
 )
@@ -33,6 +35,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&lo.drain, "drain", time.Minute, "live mode: how long to wait for requests in flight after the last one is issued")
 	fs.DurationVar(&lo.scrapeEvery, "scrape-every", 5*time.Second, "live mode: interval between metrics scrapes")
 	fs.StringVar(&lo.redis, "redis", "", "live mode, router.policy shared_store: the Redis holding the shared store")
+	pprofAddr := fs.String("pprof", "", "serve Go profiles (/debug/pprof/) on this address while running, for diagnosing (empty: off)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -73,6 +76,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	// One interrupt stops the whole sweep, not just the point running.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := obs.StartProfiles(ctx, *pprofAddr, slog.New(slog.NewTextHandler(stderr, nil))); err != nil {
+		_, _ = fmt.Fprintf(stderr, "run: %v\n", err)
+		return 1
+	}
 	failed := 0
 	for i := range points {
 		if *only != 0 && i+1 != *only {
