@@ -11,6 +11,10 @@ the runs (or the trace file) it came from. A run is used only if it passes
 `cairn-sim check` (which recomputes its summary from its raw per-request
 records), was built from a clean source tree and passed every invariant check.
 
+The live segment-length and hot-segment experiments, with real replicas and
+routers on two hosts, have their own page:
+[segment-length-and-hot-segments.md](segment-length-and-hot-segments.md).
+
 ## How the measurements were made
 
 - **Simulation.** Every result here except the trace facts and the index
@@ -302,7 +306,7 @@ Every usable run:
 | index-scaling | 16 shards, 256 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the index | 127,916/s of 128,281/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261026T014309Z-531dc50-1-25-05daca` |
 | index-scaling | 16 shards, 256 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the index | 640,000/s of 640,884/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261026T014412Z-531dc50-1-26-7588d0` |
 | index-scaling | 16 shards, 1,024 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the index | 511,825/s of 511,173/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261026T014517Z-531dc50-1-27-744188` |
-| index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the index | 2,577,894/s of 2,157,716/s offered, medians of 2 runs (falls behind in 1, generator-bound in 1); applied 2,571,556-2,584,231/s | live, every process on one 128-core machine, loopback | `20261026T014621Z-531dc50-1-28-53e689`, `20261026T021642Z-531dc50-3-56-789f38` |
+| index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the index | 2,571,556/s of 2,971,906/s offered in the one run not generator-bound of 2 (falls behind in 1, generator-bound in 1) | live, every process on one 128-core machine, loopback | `20261026T014621Z-531dc50-1-28-53e689`, `20261026T021642Z-531dc50-3-56-789f38` |
 | index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each, batches of up to 4,096 mutations or 50 ms | mutations applied by the index | 2,544,407/s of 2,560,245/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261026T023329Z-531dc50-1-9-f4602b` |
 | index-scaling | 16 shards, 1,024 workers x 2,500 mutations/s each, batches of up to 4,096 mutations or 200 ms | mutations applied by the index | 2,568,262/s of 2,560,944/s offered (keeps up) | live, every process on one 128-core machine, loopback | `20261026T023435Z-531dc50-1-10-9b97fe` |
 <!-- results:index-scaling:all:end -->
@@ -335,7 +339,10 @@ workers at 2,500/s each on 16 shards with the default batches it recorded 3, 2
 and 1 samples in a window that normally holds 40
 (`20261026T014621Z-531dc50-1-28-53e689`, `20261026T021642Z-531dc50-3-56-789f38`,
 and `20261026T021537Z-531dc50-2-55-511de1`, which fails the check), so that
-row measures the load generator, not the index. With longer batches the same
+row measures the load generator, not the index. The rule fixed before the runs
+calls the first of these "falls behind", but from 3 samples it measured an
+offered rate 16% above the configured one, the generator catching up after
+falling behind, so it is not taken as a measure of the index either. With longer batches the same
 load was measured on 16 shards, and kept up.
 
 What these runs do not show: rates across a real network (everything is on

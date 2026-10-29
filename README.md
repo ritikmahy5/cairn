@@ -16,7 +16,9 @@ they are.
 ## Results so far
 
 [docs/results.md](docs/results.md) explains what each experiment measured
-and what it does and does not show. The table below is written by
+and what it does and does not show; the live segment-length and hot-segment
+runs (real replicas and routers on two hosts) are reported in
+[docs/segment-length-and-hot-segments.md](docs/segment-length-and-hot-segments.md). The table below is written by
 `analysis/render_results.py` from the run directories under `results/`; no
 number in it is typed by hand. Each value
 is the median over the seeds of the runs listed beside it, and only runs
