@@ -47,6 +47,14 @@ work=${WORK:-/tmp/cairn-two-host}
 
 in_use() { ss -Hltn "( sport = :$1 )" | grep -q .; }
 
+# bypass_proxy ADDR: reach ADDR directly. Clusters often export http_proxy
+# for outside access, and Go's gRPC client honours it, so without this the
+# components' calls to each other go to the proxy and time out.
+bypass_proxy() {
+	export no_proxy="$1,127.0.0.1,localhost${no_proxy:+,$no_proxy}"
+	export NO_PROXY="$1,127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
+}
+
 host_info() {
 	local gb
 	gb=$(free -g | awk '/^Mem:/ {print $2}')
@@ -68,6 +76,7 @@ replica_list() {
 # index-etcd ADDR: start a fresh etcd listening on ADDR, wait until healthy.
 index_etcd() {
 	local addr=$1
+	bypass_proxy "$addr"
 	index_stop
 	mkdir -p "$work"
 	rm -rf "$work/etcd" "$work"/*.log "$work/pids"
@@ -94,6 +103,7 @@ index_etcd() {
 # replicas and routers of point POINT of CONFIG, listening on ADDR.
 index_replicas() {
 	local addr=$1 config=$2 shards=$3 replicas=$4 routers=$5 point=$6 etcd="$1:$etcd_port" s r i total
+	bypass_proxy "$addr"
 	total=$(replica_list "$shards" "$replicas" | wc -l)
 	for ((i = 0; i < total; i++)); do
 		for p in "$((grpc_base + i))" "$((metrics_base + i))"; do
@@ -192,6 +202,7 @@ else
 			"cd $(printf %q "$index_dir") && WORK=$(printf %q "$work.index") ETCD=$(printf %q "${ETCD:-}") PPROF=$(printf %q "${PPROF:-}") $self $(printf '%q ' "$@")"
 	}
 fi
+bypass_proxy "$addr"
 etcd="$addr:$etcd_port"
 serve_pid=
 # Stop the point's index side: its index-serve step (under srun) or
