@@ -1,0 +1,30 @@
+# What a router segment cache costs in routing quality, in simulation: the
+# Mooncake trace with the fleet and load of routing-quality/n256.yaml, routers
+# caching segment answers for 0 ms (no cache), at segment lengths 1 and 256.
+experiment: hot-segments-cache-cost
+mode: des
+seed: 1
+duration_s: 10.9888
+warmup_s: 2.1978
+fleet:
+  workers: 256
+  capacity_blocks: 30000
+  max_concurrency: 16
+  cost_model: { kind: linear_attn, a_ms: 8.2863, b_us_per_tok: 17.5354, c_ns_per_tok2: 0.965593, d_us_per_ctx_tok: 0.895826, t_decode_ms: 5.3808, provenance: "calibrated:20261021T131012Z-vllm-calibration" }
+namespace: { model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }
+workload:
+  kind: mooncake
+  path: traces/mooncake/mooncake_trace.jsonl
+  time_scale: 0.00305245
+index:
+  shards: 8
+  replicas: 2
+  segment_len: 16
+router:
+  replicas: 4
+  policy: cairn
+network:
+  latency: { dist: lognormal, median_us: 200, p99_us: 2000 }
+sweep:
+  index.segment_len: [1, 256]
+  seed: [1, 2, 3]
