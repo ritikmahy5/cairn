@@ -28,8 +28,10 @@
 # overrides where runs are written (default ./results); POINT_TIMEOUT
 # bounds each point's simulator run (default 20m); SCRAPE_EVERY is the
 # interval between metrics scrapes (default 5s; short runs need a shorter
-# one to have two scrapes in the measurement window); NOTE is added to
-# each run's notes (e.g. the instance types).
+# one to have two scrapes in the measurement window); PPROF=1 serves Go
+# profiles from the simulator (127.0.0.1:6060) and each router i
+# (127.0.0.1:6070+i on the index host), for diagnosing a slow run; NOTE is
+# added to each run's notes (e.g. the instance types).
 #
 # The index host runs the same script with an internal subcommand
 # (index-info, index-etcd, index-replicas, index-serve, index-stop,
@@ -38,7 +40,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 B="$PWD/bin"
-etcd_port=12379 grpc_base=17000 router_base=17500 metrics_base=18000 router_metrics_base=18500
+etcd_port=12379 grpc_base=17000 router_base=17500 metrics_base=18000 router_metrics_base=18500 pprof_base=6070
 work=${WORK:-/tmp/cairn-two-host}
 
 # --- index host side -------------------------------------------------------
@@ -109,7 +111,8 @@ index_replicas() {
 	for ((i = 0; i < routers; i++)); do
 		"$B/cairn-router" -etcd "$etcd" -config "$config" -point "$point" -node "router-$((i + 1))" -listen "$addr:$((router_base + i))" \
 			-advertise "$addr:$((router_base + i))" -metrics "$addr:$((router_metrics_base + i))" \
-			-metrics-advertise "$addr:$((router_metrics_base + i))" >"$work/router-$i.log" 2>&1 &
+			-metrics-advertise "$addr:$((router_metrics_base + i))" ${PPROF:+-pprof "127.0.0.1:$((pprof_base + i))"} \
+			>"$work/router-$i.log" 2>&1 &
 		echo $! >>"$work/pids"
 	done
 }
@@ -186,7 +189,7 @@ else
 	addr=$INDEX_HOST
 	on_index() {
 		ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$INDEX_HOST" \
-			"cd $(printf %q "$index_dir") && WORK=$(printf %q "$work.index") ETCD=$(printf %q "${ETCD:-}") $self $(printf '%q ' "$@")"
+			"cd $(printf %q "$index_dir") && WORK=$(printf %q "$work.index") ETCD=$(printf %q "${ETCD:-}") PPROF=$(printf %q "${PPROF:-}") $self $(printf '%q ' "$@")"
 	}
 fi
 etcd="$addr:$etcd_port"
@@ -266,7 +269,7 @@ for point in $points; do
 		break
 	fi
 	if ! "${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run -point "$point" -etcd "$etcd" \
-		-results "$results" -drain 120s -scrape-every "${SCRAPE_EVERY:-5s}" \
+		-results "$results" -drain 120s -scrape-every "${SCRAPE_EVERY:-5s}" ${PPROF:+-pprof 127.0.0.1:6060} \
 		-notes "two hosts (index on $INDEX_HOST, load on $(hostname))${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" \
 		"$CONFIG"; then
 		status=1
