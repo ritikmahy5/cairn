@@ -74,17 +74,45 @@ def batch_limits(run_dir: Path) -> tuple:
 
 def dispatch_shortfall(summary: dict):
     """Why a live request run did not offer its configured load, or None:
-    fewer than 95% of the requests due in the measurement window were
-    issued in it, or some request was never routed or never finished."""
-    extra = summary["extra"]
-    d = extra.get("dispatch")
+    the simulator issued fewer than 95% of the requests due in the
+    measurement window. Requests that were issued but never routed or never
+    finished are the system's doing, not the generator's: see
+    unrouted_fraction."""
+    d = summary["extra"].get("dispatch")
     if d is None:
         return "no dispatch record (run made before it existed)"
     if d["issued_in_window"] < 0.95 * d["due_in_window"]:
         return f"issued {d['issued_in_window']} of {d['due_in_window']} requests due in the window"
-    if extra.get("unfinished", 0) or extra.get("route_errors", 0):
-        return f"{extra.get('unfinished', 0)} unfinished, {extra.get('route_errors', 0)} unrouted requests"
     return None
+
+
+def unrouted_fraction(summary: dict) -> float:
+    """Requests issued but never routed (the router call gave up) or still
+    unfinished at the end, as a fraction of all requests issued."""
+    extra = summary["extra"]
+    lost = extra.get("route_errors", 0) + extra.get("unfinished", 0)
+    issued = summary["all_requests"] + lost + extra.get("rejected", 0)
+    return lost / issued if issued else 0.0
+
+
+# A point whose runs lose more than this fraction of requests is overloaded:
+# its lookup times cover only the requests that got through.
+OVERLOADED = 0.01
+
+_LOST_REQUESTS = re.compile(r"^\d+ requests (could not be routed|still in flight when the drain period ended)$")
+
+
+def only_lost_requests(run_dir: Path) -> bool:
+    """Whether every failed invariant of a run is worker-accounting failing
+    only because requests were never routed or never finished."""
+    for inv in json.loads((run_dir / "invariants.json").read_text()):
+        if inv["passed"]:
+            continue
+        if inv["name"] != "worker-accounting":
+            return False
+        if not all(_LOST_REQUESTS.match(part.strip()) for part in inv["detail"].split(";")):
+            return False
+    return True
 
 
 def lookup_load(run: dict) -> dict:
@@ -99,10 +127,13 @@ def median_or_none(xs):
 
 def worst_segment_len(runs) -> dict:
     """The segment length at which hot-segment mitigations are tested: among
-    Mooncake runs at lookup parallelism 4, the g with the largest median
-    lookup p99 among those whose median replica lookup imbalance exceeds
-    1.5; if none exceeds 1.5, the g with the largest median imbalance.
-    Returns the choice with the per-g medians it was made from."""
+    Mooncake runs at lookup parallelism 4, and among segment lengths that
+    are not overloaded (median unrouted fraction at most OVERLOADED, whose
+    p99 would cover only the requests that got through), the g with the
+    largest median lookup p99 among those whose median replica lookup
+    imbalance exceeds 1.5; if none exceeds 1.5, the g with the largest
+    median imbalance. Returns the choice with the per-g medians it was
+    made from."""
     by_g = {}
     for r in runs:
         labels = r["summary"]["extra"]["labels"]
@@ -112,14 +143,23 @@ def worst_segment_len(runs) -> dict:
         raise ValueError("worst_segment_len: no Mooncake runs at parallelism 4")
     medians = {g: {"runs": len(rs),
                    "lookup_p99_ns": median_or_none([r["summary"]["lookup_ns"]["p99"] for r in rs]),
-                   "imbalance": median_or_none([lookup_load(r)["imbalance"] for r in rs])}
+                   "imbalance": median_or_none([lookup_load(r)["imbalance"] for r in rs]),
+                   "unrouted": median_or_none([unrouted_fraction(r["summary"]) for r in rs])}
                for g, rs in sorted(by_g.items())}
-    hot = [g for g, m in medians.items() if m["imbalance"] is not None and m["imbalance"] > 1.5]
+    for m in medians.values():
+        m["overloaded"] = m["unrouted"] is not None and m["unrouted"] > OVERLOADED
+    usable = {g: m for g, m in medians.items() if not m["overloaded"]}
+    if not usable:
+        raise ValueError("worst_segment_len: every segment length is overloaded")
+    hot = [g for g, m in usable.items() if m["imbalance"] is not None and m["imbalance"] > 1.5]
     if hot:
         worst, rule = max(hot, key=lambda g: medians[g]["lookup_p99_ns"]), "largest p99 among imbalance > 1.5"
     else:
-        worst, rule = max((g for g in medians if medians[g]["imbalance"] is not None),
-                          key=lambda g: medians[g]["imbalance"]), "no g with imbalance > 1.5: largest imbalance"
+        worst, rule = max((g for g in usable if usable[g]["imbalance"] is not None),
+                          key=lambda g: usable[g]["imbalance"]), "no g with imbalance > 1.5: largest imbalance"
+    skipped = [g for g, m in medians.items() if m["overloaded"]]
+    if skipped:
+        rule += f"; overloaded, not considered: g = {skipped}"
     return {"segment_len": worst, "rule": rule, "per_segment_len": medians}
 
 
