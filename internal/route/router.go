@@ -25,7 +25,7 @@
 package route
 
 import (
-	"cmp"
+	"container/heap"
 	"fmt"
 	"maps"
 	"math"
@@ -301,7 +301,9 @@ type Router struct {
 	// draws is the state of the generator behind ChooseTwo.
 	draws uint64
 	cache *segmentCache // nil without a cache
-	stats Stats
+	// deadlines orders the timed work of lookups in flight.
+	deadlines deadlineHeap
+	stats     Stats
 	// next is the shard map the fleet is moving to, if any; cold holds the
 	// replicas of a map that have not yet said they are warm, and replicas
 	// that answered as cold. warm holds warm notices for epochs newer than
@@ -433,6 +435,11 @@ func (r *Router) send(now sm.Time, p *pendingRequest, l *lookup, replica sm.Node
 	l.replica, l.sentAt = replica, now
 	r.lookups[r.lookupID] = l
 	r.outstanding[r.lookupID] = sent{replica: replica, at: now, expires: l.deadline}
+	heap.Push(&r.deadlines, deadline{at: l.deadline, id: r.lookupID, kind: expiry})
+	heap.Push(&r.deadlines, deadline{at: l.deadline, id: r.lookupID, kind: timeout})
+	if l.hedgeable {
+		heap.Push(&r.deadlines, deadline{at: l.hedgeAt, id: r.lookupID, kind: hedgeDue})
+	}
 	r.inflight[replica]++
 	p.lookups[l.segment] = append(p.lookups[l.segment], r.lookupID)
 	r.stats.LookupsSent++
@@ -889,16 +896,17 @@ func (r *Router) loadOf(w sm.WorkerID) (outstanding, queuedTokens int64) {
 func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 	var decisions []Decision
 	var out []sm.Envelope
+	expired, dueLookups := r.due(now)
 	// A lookup never answered by its deadline counts as taking the whole
 	// timeout, so a replica that stops answering stops being chosen first.
-	for _, id := range slices.SortedFunc(maps.Keys(r.outstanding), cmp.Compare[uint64]) {
-		if s := r.outstanding[id]; s.expires <= now {
-			r.answered(id, s)
-			r.measure(s.replica, r.cfg.Timeout)
-		}
+	for _, id := range slices.Sorted(maps.Keys(expired)) {
+		s := r.outstanding[id]
+		r.answered(id, s)
+		r.measure(s.replica, r.cfg.Timeout)
 	}
-	ids := slices.SortedFunc(maps.Keys(r.lookups), cmp.Compare[uint64])
-	for _, id := range ids {
+	// Lookups in id order, as the work they cause depends on it; those sent
+	// while handling these wait for a later tick.
+	for _, id := range slices.Sorted(maps.Keys(dueLookups)) {
 		l, ok := r.lookups[id]
 		if !ok {
 			continue // removed when its segment finished earlier in this tick
@@ -927,21 +935,7 @@ func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 
 // NextTick returns when Tick next has work to do.
 func (r *Router) NextTick() (sm.Time, bool) {
-	var next sm.Time
-	ok := false
-	for _, s := range r.outstanding {
-		if !ok || s.expires < next {
-			next, ok = s.expires, true
-		}
-	}
-	for _, l := range r.lookups {
-		if !ok || l.deadline < next {
-			next, ok = l.deadline, true
-		}
-		if l.hedgeable && l.hedgeAt < next {
-			next = l.hedgeAt
-		}
-	}
+	next, ok := r.nextDeadline()
 	if r.replica != nil {
 		if t, has := r.replica.NextTick(); has && (!ok || t < next) {
 			next, ok = t, true
