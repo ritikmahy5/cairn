@@ -96,8 +96,12 @@ predicted: at segment length 1 most requests end at a lookup timeout, so the
 times shown understate what a full walk costs, and sending every lookup at
 once loses most requests outright (the index host ran at up to 88% of its
 CPUs, by vmstat, while the simulator's host stayed under 11%). Lookups do
-concentrate on fewer replicas as segments grow, but at this load that did not
-show up as queueing. The prediction is **refuted at this load**.
+concentrate on fewer replicas as segments grow; whether that queues cannot be
+told at p99, which the timeout caps from segment length 64 up, and some
+requests do hit the timeout there (see the hot-segment table at length 256).
+What the runs show is that the middle lengths are not faster than the
+longest ones. The prediction is **refuted at this load**, with the tail at
+long segments left unmeasured.
 
 **Limitations.** One trace and one request rate: the hot-shard side needs
 more load than was offered, and was not tested. From segment length 64 up,
@@ -132,20 +136,20 @@ seeds, 36 runs at build `69cf467`. Figure:
 `results/hot-segments/figures/hot-segments_by_setup.png`.
 
 <!-- table:hot-segments:begin -->
-| Segment length | Setup | Lookup p99 (ms) | Change in median p99 | Lookup p50 (ms) | Requests cut short by a timeout | Replica imbalance | Segments from cache | Mutations applied by all replicas (per s) | Runs used (set aside) | Source |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | no mitigation | 1,871 (1,714; 1,871; 2,186) (timeout-bound) | — | 247.0 (224.1; 290.1; 247.0) | 83% | 1.87 (1.79; 1.87; 1.89) | 0% | 635,728 (637,492; 635,728; 627,908) | 3 (0) | `20261029T044820Z-69cf467-1-1-0d1f00`, `20261029T044908Z-69cf467-2-2-ad6992`, `20261029T044952Z-69cf467-3-3-aec8ea` |
-| 1 | 4 replicas for hot shards, fastest | 1,963 (2,012; 1,913) (timeout-bound) | +5% | 256.0 (235.0; 277.0) | 82% | 2.01 (2.27; 1.74) | 0% | 696,602 (703,564; 689,639) | 2 (1) | `20261029T045744Z-69cf467-1-1-6ffb8a`, `20261029T045920Z-69cf467-3-3-048ff9` |
-| 1 | 4 replicas for hot shards, two choices | 1,489 (1,657; 1,321) (timeout-bound) | -20% | 261.7 (272.0; 251.3) | 84% | 1.45 (1.46; 1.44) | 0% | 661,135 (643,046; 679,224) | 2 (1) | `20261029T050005Z-69cf467-1-1-ab594f`, `20261029T050054Z-69cf467-2-2-b290b5` |
-| 1 | cache 100 ms | 1,102 (1,080; 1,124) (timeout-bound) | -41% | 175.0 (176.4; 173.6) | 80% | 1.76 (1.81; 1.70) | 35% | 634,522 (648,823; 620,221) | 2 (1) | `20261029T045259Z-69cf467-1-1-117109`, `20261029T045347Z-69cf467-2-2-700bf1` |
-| 1 | cache 1 s | 626 (626; 440; 640) (timeout-bound) | -67% | 50.7 (50.9; 50.6; 50.7) | 76% | 1.90 (1.96; 1.90; 1.85) | 78% | 637,420 (637,420; 730,766; 632,961) | 3 (0) | `20261029T045518Z-69cf467-1-1-56a8ee`, `20261029T045602Z-69cf467-2-2-9b83cf`, `20261029T045656Z-69cf467-3-3-e0daca` |
-| 1 | 4 replicas (two choices) and cache 1 s | 567 (595; 539) (timeout-bound) | -70% | 50.6 (50.7; 50.6) | 73% | 1.65 (1.67; 1.63) | 80% | 725,649 (751,154; 700,144) | 2 (1) | `20261029T045038Z-69cf467-1-1-e8ed5d`, `20261029T045123Z-69cf467-2-2-c748c4` |
-| 256 | no mitigation | 50 (50; 50; 50) | — | 4.2 (5.2; 4.2; 3.8) | 9% | 2.49 (2.49; 2.44; 2.52) | 0% | 701,032 (743,889; 692,571; 701,032) | 3 (0) | `20261029T050228Z-69cf467-1-1-c963b0`, `20261029T050318Z-69cf467-2-2-4f0c7d`, `20261029T050400Z-69cf467-3-3-c1141f` |
-| 256 | 4 replicas for hot shards, fastest | 27 (50; 27; 20) | -46% | 3.4 (3.3; 3.4; 3.4) | 0% | 1.96 (1.96; 2.35; 1.87) | 0% | 1,067,009 (1,035,012; 1,067,009; 1,187,991) | 3 (0) | `20261029T051140Z-69cf467-1-1-e16860`, `20261029T051230Z-69cf467-2-2-fb8391`, `20261029T051317Z-69cf467-3-3-e6904d` |
-| 256 | 4 replicas for hot shards, two choices | 50 (7; 50; 50) | -1% | 2.0 (2.0; 1.7; 2.1) | 1% | 1.48 (1.51; 1.48; 1.47) | 0% | 1,056,630 (1,010,802; 1,056,630; 1,107,821) | 3 (0) | `20261029T051407Z-69cf467-1-1-ee9c8d`, `20261029T051451Z-69cf467-2-2-335976`, `20261029T051542Z-69cf467-3-3-baf132` |
-| 256 | cache 100 ms | 25 (13; 25; 46) | -51% | 2.6 (2.3; 2.6; 2.6) | 0% | 2.62 (2.62; 2.61; 2.65) | 15% | 718,548 (689,115; 720,667; 718,548) | 3 (0) | `20261029T050704Z-69cf467-1-1-2f8c3d`, `20261029T050750Z-69cf467-2-2-77e928`, `20261029T050834Z-69cf467-3-3-89c295` |
-| 256 | cache 1 s | 31 (24; 50; 31) | -39% | 2.8 (2.8; 2.8; 2.8) | 0% | 2.74 (2.74; 3.01; 2.58) | 23% | 704,461 (755,486; 687,924; 704,461) | 3 (0) | `20261029T050916Z-69cf467-1-1-2ad5e8`, `20261029T051006Z-69cf467-2-2-68f301`, `20261029T051051Z-69cf467-3-3-ed4995` |
-| 256 | 4 replicas (two choices) and cache 1 s | 14 (7; 14; 37) | -72% | 1.4 (1.4; 1.6; 1.4) | 0% | 1.74 (1.71; 1.74; 1.76) | 23% | 1,105,013 (1,105,013; 1,118,107; 1,093,982) | 3 (0) | `20261029T050444Z-69cf467-1-1-94b806`, `20261029T050526Z-69cf467-2-2-51377e`, `20261029T050618Z-69cf467-3-3-a90aa7` |
+| Segment length | Setup | Lookup p99 (ms) | Change in median p99 | Lookup p50 (ms) | Requests cut short by a timeout | Replica imbalance | Segments from cache | Mutations applied by all replicas (per s) | Reuse ratio (live) | Reusable blocks not claimed | Runs used (set aside) | Source |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | no mitigation | 1,871 (1,714; 1,871; 2,186) (timeout-bound) | — | 247.0 (224.1; 290.1; 247.0) | 83% | 1.87 (1.79; 1.87; 1.89) | 0% | 635,728 (637,492; 635,728; 627,908) | 0.356 (0.356; 0.356; 0.358) | 87% | 3 (0) | `20261029T044820Z-69cf467-1-1-0d1f00`, `20261029T044908Z-69cf467-2-2-ad6992`, `20261029T044952Z-69cf467-3-3-aec8ea` |
+| 1 | 4 replicas for hot shards, fastest | 1,963 (2,012; 1,913) (timeout-bound) | +5% | 256.0 (235.0; 277.0) | 82% | 2.01 (2.27; 1.74) | 0% | 696,602 (703,564; 689,639) | 0.359 (0.359; 0.359) | 86% | 2 (1) | `20261029T045744Z-69cf467-1-1-6ffb8a`, `20261029T045920Z-69cf467-3-3-048ff9` |
+| 1 | 4 replicas for hot shards, two choices | 1,489 (1,657; 1,321) (timeout-bound) | -20% | 261.7 (272.0; 251.3) | 84% | 1.45 (1.46; 1.44) | 0% | 661,135 (643,046; 679,224) | 0.358 (0.360; 0.356) | 87% | 2 (1) | `20261029T050005Z-69cf467-1-1-ab594f`, `20261029T050054Z-69cf467-2-2-b290b5` |
+| 1 | cache 100 ms | 1,102 (1,080; 1,124) (timeout-bound) | -41% | 175.0 (176.4; 173.6) | 80% | 1.76 (1.81; 1.70) | 35% | 634,522 (648,823; 620,221) | 0.356 (0.358; 0.355) | 86% | 2 (1) | `20261029T045259Z-69cf467-1-1-117109`, `20261029T045347Z-69cf467-2-2-700bf1` |
+| 1 | cache 1 s | 626 (626; 440; 640) (timeout-bound) | -67% | 50.7 (50.9; 50.6; 50.7) | 76% | 1.90 (1.96; 1.90; 1.85) | 78% | 637,420 (637,420; 730,766; 632,961) | 0.352 (0.350; 0.353; 0.352) | 80% | 3 (0) | `20261029T045518Z-69cf467-1-1-56a8ee`, `20261029T045602Z-69cf467-2-2-9b83cf`, `20261029T045656Z-69cf467-3-3-e0daca` |
+| 1 | 4 replicas (two choices) and cache 1 s | 567 (595; 539) (timeout-bound) | -70% | 50.6 (50.7; 50.6) | 73% | 1.65 (1.67; 1.63) | 80% | 725,649 (751,154; 700,144) | 0.353 (0.352; 0.353) | 77% | 2 (1) | `20261029T045038Z-69cf467-1-1-e8ed5d`, `20261029T045123Z-69cf467-2-2-c748c4` |
+| 256 | no mitigation | 50 (50; 50; 50) | — | 4.2 (5.2; 4.2; 3.8) | 9% | 2.49 (2.49; 2.44; 2.52) | 0% | 701,032 (743,889; 692,571; 701,032) | 0.367 (0.372; 0.367; 0.366) | 25% | 3 (0) | `20261029T050228Z-69cf467-1-1-c963b0`, `20261029T050318Z-69cf467-2-2-4f0c7d`, `20261029T050400Z-69cf467-3-3-c1141f` |
+| 256 | 4 replicas for hot shards, fastest | 27 (50; 27; 20) | -46% | 3.4 (3.3; 3.4; 3.4) | 0% | 1.96 (1.96; 2.35; 1.87) | 0% | 1,067,009 (1,035,012; 1,067,009; 1,187,991) | 0.378 (0.372; 0.380; 0.378) | 15% | 3 (0) | `20261029T051140Z-69cf467-1-1-e16860`, `20261029T051230Z-69cf467-2-2-fb8391`, `20261029T051317Z-69cf467-3-3-e6904d` |
+| 256 | 4 replicas for hot shards, two choices | 50 (7; 50; 50) | -1% | 2.0 (2.0; 1.7; 2.1) | 1% | 1.48 (1.51; 1.48; 1.47) | 0% | 1,056,630 (1,010,802; 1,056,630; 1,107,821) | 0.373 (0.375; 0.373; 0.369) | 17% | 3 (0) | `20261029T051407Z-69cf467-1-1-ee9c8d`, `20261029T051451Z-69cf467-2-2-335976`, `20261029T051542Z-69cf467-3-3-baf132` |
+| 256 | cache 100 ms | 25 (13; 25; 46) | -51% | 2.6 (2.3; 2.6; 2.6) | 0% | 2.62 (2.62; 2.61; 2.65) | 15% | 718,548 (689,115; 720,667; 718,548) | 0.377 (0.378; 0.377; 0.373) | 15% | 3 (0) | `20261029T050704Z-69cf467-1-1-2f8c3d`, `20261029T050750Z-69cf467-2-2-77e928`, `20261029T050834Z-69cf467-3-3-89c295` |
+| 256 | cache 1 s | 31 (24; 50; 31) | -39% | 2.8 (2.8; 2.8; 2.8) | 0% | 2.74 (2.74; 3.01; 2.58) | 23% | 704,461 (755,486; 687,924; 704,461) | 0.375 (0.375; 0.373; 0.375) | 15% | 3 (0) | `20261029T050916Z-69cf467-1-1-2ad5e8`, `20261029T051006Z-69cf467-2-2-68f301`, `20261029T051051Z-69cf467-3-3-ed4995` |
+| 256 | 4 replicas (two choices) and cache 1 s | 14 (7; 14; 37) | -72% | 1.4 (1.4; 1.6; 1.4) | 0% | 1.74 (1.71; 1.74; 1.76) | 23% | 1,105,013 (1,105,013; 1,118,107; 1,093,982) | 0.373 (0.373; 0.374; 0.371) | 15% | 3 (0) | `20261029T050444Z-69cf467-1-1-94b806`, `20261029T050526Z-69cf467-2-2-51377e`, `20261029T050618Z-69cf467-3-3-a90aa7` |
 <!-- table:hot-segments:end -->
 
 **What the cache costs** in routing quality, in simulation (which reproduces
@@ -176,7 +180,10 @@ under 1% on both workloads, **supported**.
 All of segment length 1 is timeout-bound, in every setup, so (b) needs care.
 The cache does not gain by giving up more: with it, fewer requests are cut
 short by a timeout, and walks go deeper (the router claims more cached blocks
-per request), while reuse stays within about 1%. Counting only the requests
+per request), while reuse stays within about 1%, measured live in the same
+runs as the lookup times as well as in simulation. At length 1, though, the
+timeouts leave most reusable blocks unclaimed in every setup, so routing
+quality there is poor whatever the mitigation. Counting only the requests
 that no timeout cut short, which is a check made after the fact on groups of
 requests that differ between setups, the cache still lowers p99 by a large
 factor. What the timeout hides is the size of the gain, which needs runs with
@@ -195,9 +202,11 @@ At length 256 (exploratory), p99 without mitigation equals the timeout in
 every run and the runs disagree widely, so those results show direction only.
 
 **Limitations.** Three seeds, two after exclusions at several length-1
-setups; the timeout confounds every lookup time at length 1; the cache's
-effect on routing quality is measured in simulation, not live; one trace, one
-load, one hardware type.
+setups; the timeout confounds every lookup time at length 1; lookup times
+cover routed requests only, with timeouts counted at the time the walk ended
+rather than as failures; the workers are simulated, so the cache's effect on
+real engines' batching is not measured; one trace, one load, one hardware
+type.
 
 ## What these results suggest
 

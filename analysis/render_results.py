@@ -330,8 +330,8 @@ def hot_rows(results: Path, cairn_sim: str) -> list:
     used, aside = live_runs(results, "hot-segments", cairn_sim)
     lines = ["| Segment length | Setup | Lookup p99 (ms) | Change in median p99 | Lookup p50 (ms) | Requests cut short "
              "by a timeout | Replica imbalance | Segments from cache | Mutations applied by all replicas (per s) | "
-             "Runs used (set aside) | Source |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+             "Reuse ratio (live) | Reusable blocks not claimed | Runs used (set aside) | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for g in sorted({r["summary"]["extra"]["labels"]["segment_len"] for r in used}):
         base = None
         for name, label in HOT_ORDER:
@@ -353,7 +353,9 @@ def hot_rows(results: Path, cairn_sim: str) -> list:
             lines.append(f"| {g} | {label} | {spread(p99)}{mark} | {change} | "
                          f"{spread([r['summary']['lookup_ns']['p50'] / 1e6 for r in rs], '{:,.1f}')} | {cut:.0%} | "
                          f"{spread([lookup_load(r)['imbalance'] for r in rs], '{:.2f}')} | {statistics.median(hits):.0%} | "
-                         f"{spread(applied)} | {len(rs)} ({n_aside}) | {ids_of(rs)} |")
+                         f"{spread(applied)} | {spread([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | "
+                         f"{statistics.median(r['summary']['false_negative_reuse'] for r in rs):.0%} | "
+                         f"{len(rs)} ({n_aside}) | {ids_of(rs)} |")
     return lines
 
 
