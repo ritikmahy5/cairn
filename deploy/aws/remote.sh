@@ -47,7 +47,11 @@ start)
 	on "$load_public" "cd cairn && nohup env INDEX_HOST=$index_private ETCD=/home/ec2-user/etcd CONFIG=$(printf %q "$config") \
 		$vars deploy/live-two-host.sh > run.log 2>&1 < /dev/null & echo started on the load host"
 	;;
-status) on "$load_public" 'tail -n 30 cairn/run.log; pgrep -f live-two-host.sh >/dev/null && echo "(running)" || echo "(not running)"' ;;
+status)
+	# "[l]ive" so that pgrep does not match the remote shell running it,
+	# whose command line contains the pattern.
+	on "$load_public" 'tail -n 30 cairn/run.log; pgrep -f "[l]ive-two-host.sh" >/dev/null && echo "(running)" || echo "(not running)"'
+	;;
 fetch)
 	dest=${2:?usage: remote.sh fetch DIR}
 	mkdir -p "$dest"
