@@ -1,0 +1,21 @@
+# Where a full copy of the index stops keeping up: every router holds the
+# whole index and every agent sends each mutation to every router (two
+# routers here), against the sharded index in sharded.yaml under the same
+# load. Two hosts (deploy/slurm/live-two-node.sbatch or deploy/aws): the
+# routers on one, the load generator on the other. Workers hold 30,000
+# blocks each, a GPU's worth of KV cache for an 8B model, so caches fill
+# within the 90 s warm-up at 500 mutations/s.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 256 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: full_replica }
+sweep:
+  fleet.workers: [256, 1024, 4096]
+  workload.mutations.rate_per_worker: [500, 2500]

@@ -1,0 +1,17 @@
+# Whether a full copy of the index fits in memory when the KV cache has a
+# CPU tier: 250,000 blocks per worker, one full-replica router, at 1,024 and
+# 2,048 workers (about 24 GB and 49 GB of index at the measured size of an
+# entry). Caches fill in 100 s at 2,500 mutations/s.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 180
+warmup_s: 120
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 2500, blocks_per_worker: 250000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 1, policy: full_replica }
+sweep:
+  fleet.workers: [1024, 2048]
