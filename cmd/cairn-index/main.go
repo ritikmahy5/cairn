@@ -57,6 +57,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	announceTTL := fs.Duration("announce-ttl", 3*time.Second, "lease time-to-live of this replica's announcement (whole seconds)")
 	mapWait := fs.Duration("map-wait", time.Minute, "how long to wait for a shard map to be published")
 	metrics := fs.String("metrics", ":9100", "Prometheus metrics listen address (empty: no metrics)")
+	pprofAddr := fs.String("pprof", "", "serve Go profiles (/debug/pprof/) on this address, for diagnosing (empty: off)")
 	metricsAdvertise := fs.String("metrics-advertise", "", "address others scrape metrics at (default: the advertised host with the metrics port)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -67,6 +68,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil)).With("node", *node)
+	if err := obs.StartProfiles(ctx, *pprofAddr, log); err != nil {
+		log.Error("cairn-index failed", "err", err)
+		return 1
+	}
 	if err := serve(ctx, log, *cfgPath, *point, sm.NodeID(*node), *listen, *metrics, *metricsAdvertise, strings.Split(*endpoints, ","), *prefix, *announceTTL, *mapWait); err != nil {
 		log.Error("cairn-index failed", "err", err)
 		return 1
