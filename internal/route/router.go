@@ -87,8 +87,12 @@ type Config struct {
 	// blocks.
 	ApproxCapacity int
 
-	// For SourceFullReplica: the embedded replica.
-	Replica index.Config
+	// For SourceFullReplica: the embedded replica, or, if FullLookup is
+	// set, nothing: the router asks FullLookup for a chain's matches and
+	// keeps no copy of its own (a live router whose copy is applied by
+	// other goroutines).
+	Replica    index.Config
+	FullLookup func(chain []keys.BlockKey) []sm.WorkerMatch
 
 	// For SourceOracle: the true number of leading blocks of a chain cached
 	// on a worker, and its true outstanding requests and queued tokens.
@@ -338,7 +342,9 @@ func New(cfg Config) *Router {
 	case SourceApproximate:
 		r.approx = newApproxIndex(cfg.ApproxCapacity)
 	case SourceFullReplica:
-		r.replica = index.NewReplica(cfg.Replica)
+		if cfg.FullLookup == nil {
+			r.replica = index.NewReplica(cfg.Replica)
+		}
 	case SourceIndex:
 		if cfg.CacheTTL > 0 {
 			r.cache = newSegmentCache(cfg.CacheTTL, cfg.CacheEntries)
@@ -367,7 +373,11 @@ func (r *Router) Submit(now sm.Time, req Request) ([]Decision, []sm.Envelope) {
 				matched[w] = r.approx.matched(w, chain)
 			}
 		case SourceFullReplica:
-			matched = fromMatches(r.current(r.replica.LongestPrefix(chain)))
+			if r.cfg.FullLookup != nil {
+				matched = fromMatches(r.current(r.cfg.FullLookup(chain)))
+			} else {
+				matched = fromMatches(r.current(r.replica.LongestPrefix(chain)))
+			}
 		case SourceOracle:
 			matched = map[sm.WorkerID]int{}
 			for _, w := range r.cfg.Workers {

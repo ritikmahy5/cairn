@@ -135,7 +135,9 @@ func TestIntegrationRepublishingTheSameShardMapIsANoOp(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(t.TempDir(), "sharded.yaml")
-	if err := os.WriteFile(cfgPath, bytes.Replace(fixture, []byte("policy: full_replica"), []byte("policy: cairn"), 1), 0o644); err != nil {
+	sharded := bytes.Replace(fixture, []byte("policy: full_replica"), []byte("policy: cairn"), 1)
+	sharded = bytes.Replace(sharded, []byte("  full_replica_threads: 4\n"), nil, 1)
+	if err := os.WriteFile(cfgPath, sharded, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	publish := func(addr string) (int, string) {

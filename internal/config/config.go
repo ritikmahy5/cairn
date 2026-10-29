@@ -254,6 +254,10 @@ type Router struct {
 	// Cells is the number of cells for policy "cells": workers are split
 	// into this many groups, each served by its own full-replica routers.
 	Cells int `yaml:"cells"`
+	// FullReplicaThreads is how many goroutines apply mutations to each
+	// live full-replica router's copy of the index (its partitions, by
+	// worker); left out, one. Simulation runs keep one copy per router.
+	FullReplicaThreads int `yaml:"full_replica_threads,omitempty"`
 }
 
 // Score weighs the routing cost α·new_prefill_tokens + β·queued_tokens.

@@ -166,6 +166,9 @@ func (c *Config) validateFields() []error {
 	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
 	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
 	v.positive("router.load_sample_ms", r.LoadSampleMs)
+	if r.FullReplicaThreads < 0 || r.FullReplicaThreads > 0 && r.Policy != "full_replica" {
+		v.add("router.full_replica_threads", `applies only to router.policy "full_replica" and must not be negative; got %d`, r.FullReplicaThreads)
+	}
 	if r.Policy == "cells" {
 		v.atLeast("router.cells", r.Cells, 1)
 		if r.Cells > c.Fleet.Workers {

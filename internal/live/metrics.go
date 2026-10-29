@@ -104,8 +104,10 @@ func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Coll
 	return c
 }
 
-// RouterCollector exports a router's counters and, for a full-replica
-// router, its copy of the index's under the replica metric names.
+// RouterCollector exports a router's counters and, for a router keeping
+// its own replica (as in simulation), that replica's under the replica
+// metric names; a live full-replica router's copy is a FullCopy, with its
+// own Collector.
 func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Collector {
 	type snapshot struct {
 		st      route.Stats
@@ -140,7 +142,7 @@ func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Coll
 		counter("cairn_router_stale_load_samples_total", "Load samples older than the last one seen.", labels, u(func() uint64 { return st.StaleLoadSamples })),
 	}
 	if full {
-		c.metrics = append(c.metrics, replicaMetrics(labels, &snap.replica, s.ingest.Dropped.Load)...)
+		c.metrics = append(c.metrics, replicaMetrics(labels, &snap.replica, func() uint64 { return 0 })...)
 	}
 	return c
 }

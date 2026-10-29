@@ -228,6 +228,7 @@ func TestValidationRules(t *testing.T) {
 		{base + "router:\n  replicas: 0\n", "router.replicas"},
 		{base + "router:\n  policy: smart\n", "router.policy"},
 		{base + "router:\n  lookup:\n    replica_choice: random\n", "router.lookup.replica_choice"},
+		{base + "router:\n  full_replica_threads: 4\n", "router.full_replica_threads"},
 		{base + "router:\n  lookup:\n    cache_ttl_ms: 100\n", "router.lookup.cache_entries"},
 		{base + "router:\n  lookup:\n    cache_entries: 10\n", "router.lookup.cache_entries"},
 		{base + "router:\n  lookup:\n    cache_ttl_ms: -1\n", "router.lookup.cache_ttl_ms"},
