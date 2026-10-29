@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -230,6 +231,66 @@ def plot_segment_length_live(experiment: str, runs, excluded, out_dir: Path) -> 
     sidecar["hot_segment_choice"] = choice
     png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
     print(f"worst segment length {choice['segment_len']} ({choice['rule']}); hot shards {choice['hot_shards']}")
+    return png
+
+
+HOT_SETUPS = ["baseline", "replicas-fastest", "replicas-two-choices", "cache-100ms", "cache-1s", "both"]
+
+
+def hot_setup(run) -> str:
+    """Which hot-segment setup a run used, from its resolved configuration."""
+    cfg = (run["dir"] / "config.resolved.yaml").read_text()
+    hot, two = "hot_shards:" in cfg, "replica_choice: two_choices" in cfg
+    ttl = re.search(r"cache_ttl_ms: (\d+)", cfg)
+    if hot and ttl:
+        return "both"
+    if hot:
+        return "replicas-two-choices" if two else "replicas-fastest"
+    if ttl:
+        return "cache-1s" if ttl.group(1) == "1000" else f"cache-{ttl.group(1)}ms"
+    return "baseline"
+
+
+def plot_hot_segments(experiment: str, runs, excluded, out_dir: Path) -> Path:
+    """Lookup p99 and p50 of each hot-segment setup, one panel pair per
+    segment length; each run a point, the median a bar."""
+    usable = []
+    for r in runs:
+        why = dispatch_shortfall(r["summary"])
+        if why:
+            excluded.append({"run_id": r["manifest"]["run_id"], "reason": "did not offer its load: " + why})
+        elif r["failed"] and not only_lost_requests(r["dir"]):
+            excluded.append({"run_id": r["manifest"]["run_id"], "reason": "failed invariants: " + ", ".join(r["failed"])})
+        else:
+            usable.append(r)
+    runs = usable
+    gs = sorted({r["summary"]["extra"]["labels"]["segment_len"] for r in runs})
+    fig, axes = plt.subplots(len(gs), 2, figsize=(13, 3.6 * len(gs)), squeeze=False)
+    medians = {}
+    for i, g in enumerate(gs):
+        for j, (q, label) in enumerate([("p99", "lookup time p99 (ms)"), ("p50", "lookup time p50 (ms)")]):
+            ax = axes[i][j]
+            for x, s in enumerate(HOT_SETUPS):
+                vs = [r["summary"]["lookup_ns"][q] / 1e6 for r in runs
+                      if r["summary"]["extra"]["labels"]["segment_len"] == g and hot_setup(r) == s]
+                if not vs:
+                    continue
+                m = statistics.median(vs)
+                medians.setdefault(f"g{g}", {}).setdefault(s, {})[q + "_ms"] = m
+                medians[f"g{g}"][s]["runs"] = len(vs)
+                ax.bar(x, m, color="tab:blue" if s == "baseline" else "tab:gray", alpha=0.5)
+                ax.scatter([x] * len(vs), vs, color="black", s=12, zorder=3)
+            ax.set_xticks(range(len(HOT_SETUPS)), HOT_SETUPS, rotation=20, fontsize=8)
+            ax.set_ylabel(label, fontsize=8)
+            ax.set_title(f"segment length {g}", fontsize=9, loc="left")
+            ax.grid(alpha=0.3, axis="y")
+    notes = common_notes(runs) + ["live, Mooncake trace, lookup parallelism 4", "bars: median; points: runs",
+                                  "lookups time out at 50 ms, which caps p99 at segment length 256"]
+    fig.suptitle(f"{experiment} ({'; '.join(notes)})", fontsize=10)
+    png = save(fig, experiment, "by_setup", runs, excluded, notes, out_dir)
+    sidecar = json.loads(png.with_suffix(".json").read_text())
+    sidecar["medians"] = medians
+    png.with_suffix(".json").write_text(json.dumps(sidecar, indent=2) + "\n")
     return png
 
 
@@ -574,7 +635,7 @@ def main() -> int:
     # Staleness runs whose index never converged are results, not mistakes:
     # they are kept and drawn marked. Any other failed invariant excludes a run.
     keep = frozenset({"settled", "convergence"}) if args.experiment == "staleness" else frozenset()
-    if args.experiment == "segment-length-live":
+    if args.experiment in ("segment-length-live", "hot-segments"):
         # Requests lost to an overloaded index fail worker-accounting; such
         # runs are results, checked run by run in plot_segment_length_live.
         keep = frozenset({"worker-accounting"})
@@ -589,6 +650,8 @@ def main() -> int:
         png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment in ("routing-quality", "routing-quality-sensitivity"):
         png = plot_routing_quality(args.experiment, runs, excluded, experiment_dir / "figures")
+    elif args.experiment == "hot-segments":
+        png = plot_hot_segments(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "segment-length-live":
         png = plot_segment_length_live(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "fault-recovery":
