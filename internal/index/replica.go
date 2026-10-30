@@ -145,13 +145,17 @@ func (s Stats) Plus(o Stats) Stats {
 
 // Replica is an index replica for one shard.
 type Replica struct {
-	cfg         Config
-	entries     map[keys.BlockKey][]entry
-	workerEpoch map[sm.WorkerID]uint32
-	digests     map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
-	streams     map[sm.StreamID]*stream
-	tombstones  []tombstone // in order of expiry
-	stats       Stats
+	cfg     Config
+	entries map[keys.BlockKey][]entry
+	// keyCount and entryCount are len(entries) and the total length of
+	// its slices, kept as entries change so that reading them (every
+	// metrics scrape) does not walk an index of hundreds of millions.
+	keyCount, entryCount int
+	workerEpoch          map[sm.WorkerID]uint32
+	digests              map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
+	streams              map[sm.StreamID]*stream
+	tombstones           []tombstone // in order of expiry
+	stats                Stats
 	// synced[w] is whether the replica has caught up with worker w's
 	// current incarnation since it last saw a mismatch; cold until warm.
 	synced map[sm.WorkerID]bool
@@ -400,8 +404,12 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		}
 		return
 	}
+	if len(es) == 0 {
+		r.keyCount++
+	}
 	es = append(es, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
 	r.entries[m.Key] = es
+	r.entryCount++
 	r.stats.Applied++
 	if live && counts {
 		d.Add(m.Key, m.Tier)
@@ -507,8 +515,10 @@ func (r *Replica) dropDead(k keys.BlockKey, es []entry) []entry {
 		}
 	}
 	if len(kept) != len(es) {
+		r.entryCount -= len(es) - len(kept)
 		clear(es[len(kept):])
 		if len(kept) == 0 {
+			r.keyCount--
 			delete(r.entries, k)
 		} else {
 			r.entries[k] = kept
@@ -562,7 +572,9 @@ func (r *Replica) collect(t *tombstone) {
 			}
 			es[i] = es[len(es)-1]
 			es = es[:len(es)-1]
+			r.entryCount--
 			if len(es) == 0 {
+				r.keyCount--
 				delete(r.entries, t.key)
 			} else {
 				r.entries[t.key] = es

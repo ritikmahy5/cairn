@@ -65,12 +65,21 @@ func (r *Replica) LiveKeys(w sm.WorkerID) map[keys.BlockKey]uint8 {
 }
 
 // Size returns the number of keys and of entries, including tombstones.
-func (r *Replica) Size() (keyCount, entryCount int) {
+func (r *Replica) Size() (keyCount, entryCount int) { return r.keyCount, r.entryCount }
+
+// CheckSize recounts keys and entries and reports whether Size agrees. It
+// is for audits and tests; it scans the whole replica.
+func (r *Replica) CheckSize() error {
+	keyCount, entryCount := 0, 0
 	for _, es := range r.entries {
 		keyCount++
 		entryCount += len(es)
 	}
-	return keyCount, entryCount
+	if keyCount != r.keyCount || entryCount != r.entryCount {
+		return fmt.Errorf("index: shard %d: counted %d keys and %d entries, but Size reports %d and %d",
+			r.cfg.Shard, keyCount, entryCount, r.keyCount, r.entryCount)
+	}
+	return nil
 }
 
 // Quiescent reports whether the replica is waiting for nothing: no stream
