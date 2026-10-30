@@ -58,6 +58,22 @@ def load_state(summary: dict) -> str:
     return KEEPS_UP
 
 
+def copy_load_state(summary: dict) -> str:
+    """load_state for an index kept as full copies (one per router): every
+    copy must apply every mutation, so each copy's applied rate is compared
+    with the offered rate, where shards' rates add up to it."""
+    offered = summary["offered_per_s"]
+    copies = [r["applied_per_s"] for r in summary.get("replicas") or []]
+    if offered is None or not copies or None in copies:
+        raise ValueError("copy_load_state: the run has no measured rate for every copy")
+    if offered < 0.95 * summary["extra"]["configured_per_s"]:
+        return GENERATOR_BOUND
+    window_s = (summary["window_end_ns"] - summary["window_start_ns"]) / 1e9
+    if min(copies) < 0.95 * offered or summary["backlog_end"] > 0.05 * offered * window_s:
+        return FALLS_BEHIND
+    return KEEPS_UP
+
+
 def batch_limits(run_dir: Path) -> tuple:
     """The agents' batch limits in a run, (most mutations, longest delay in
     ms), from the config.resolved.yaml cairn-sim writes into every run."""
