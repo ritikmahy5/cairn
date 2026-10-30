@@ -1,0 +1,19 @@
+# Repetitions of the full-copy points that decide where a full copy stops
+# keeping up: two routers, each copy applied by 16 goroutines, at 1,024
+# and 4,096 workers and both rates, three seeds each. Otherwise the same
+# as full-replica.yaml.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: full_replica, full_replica_threads: 16 }
+sweep:
+  seed: [1, 2, 3]
+  fleet.workers: [1024, 4096]
+  workload.mutations.rate_per_worker: [500, 2500]
