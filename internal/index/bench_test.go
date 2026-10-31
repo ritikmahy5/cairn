@@ -2,6 +2,7 @@ package index
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math/rand/v2"
 	"testing"
 
@@ -68,5 +69,46 @@ func BenchmarkLongestPrefix(b *testing.B) {
 	for b.Loop() {
 		rep.LongestPrefix(chains[i%len(chains)])
 		i++
+	}
+}
+
+// BenchmarkBatchAmongStreams measures what one batch costs a replica that
+// holds a stream for each of many workers, as a shard does for every worker
+// of the fleet: applying a 16-put batch on one stream, then the NextTick
+// the live loop asks for before every message and a Tick, which runs
+// whenever a deadline such as a tombstone's expiry passes. Streams without
+// gaps should cost nothing here, so the time per batch should not grow
+// with the number of streams.
+func BenchmarkBatchAmongStreams(b *testing.B) {
+	for _, workers := range []int{256, 4096} {
+		b.Run(fmt.Sprintf("streams=%d", workers), func(b *testing.B) {
+			r := rand.New(rand.NewPCG(3, 3))
+			rep := NewReplica(testConfig())
+			// Each worker writes its own keys, and the index holds the same
+			// number of keys whatever the number of workers, so only the
+			// streams vary.
+			perWorker := (1 << 20) / workers
+			chain := randomChain(r, workers*perWorker)
+			next := make([]uint64, workers) // last sequence number (and op version) per worker
+			batch := func(w int) {
+				ms := make([]sm.Mutation, 16)
+				for j := range ms {
+					ms[j] = put(chain[w*perWorker+(int(next[w])+j)%perWorker], next[w]+uint64(j)+1)
+				}
+				rep.Handle(0, "agent", &sm.MutationBatch{Stream: streamOf(sm.WorkerID(w), 1), FirstSeq: next[w] + 1, Mutations: ms})
+				next[w] += uint64(len(ms))
+			}
+			for w := range workers {
+				batch(w)
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				batch(i % workers)
+				rep.NextTick()
+				rep.Tick(0)
+				i++
+			}
+		})
 	}
 }
