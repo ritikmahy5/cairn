@@ -1,0 +1,21 @@
+# The sharded index at the points of full-replica-confirm.yaml, for pairs
+# measured the same way: 16 shards with one replica each, at 1,024 and
+# 4,096 workers and both rates, three seeds each. Run both files with the
+# same load generator setup (processes and connections), so a difference
+# between the designs is not a difference in how the load was offered.
+# Otherwise the same as sharded.yaml.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 16, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  fleet.workers: [1024, 4096]
+  workload.mutations.rate_per_worker: [500, 2500]
