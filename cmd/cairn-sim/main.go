@@ -27,6 +27,7 @@ commands:
   validate <config.yaml>   check a run configuration and report every problem
   run <config.yaml>        run every point of the configuration into results/<experiment>/<run-id>/
   check <run-dir>...       validate run directories against the results format
+  merge <part-dir>...      join the parts of a load-generator run split with run -part into one run
   points <config.yaml>     list sweep points: point, shards, replicas, routers, policy, workload
   microbench               run the microbenchmark suite into results/microbench/<run-id>/
 `
@@ -53,6 +54,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCmd(args[1:], stdout, stderr)
 	case "check":
 		return checkCmd(args[1:], stdout, stderr)
+	case "merge":
+		return mergeCmd(args[1:], stdout, stderr)
 	case "points":
 		return pointsCmd(args[1:], stdout, stderr)
 	case "microbench":

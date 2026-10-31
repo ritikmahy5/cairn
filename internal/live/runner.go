@@ -57,6 +57,14 @@ type RunConfig struct {
 	// (as in its run id); then every announced replica of the run's shard
 	// map, and every router the run uses, must announce the same tag.
 	ConfigTag string
+	// The load generator only. Connections is how many connections to
+	// each replica its agents share (0 means 1); in a deployment every
+	// agent has its own. Parts > 0 runs part Part (1-based) of Parts of the
+	// fleet, starting at StartAt so that parts run elsewhere start
+	// together.
+	Connections int
+	Part, Parts int
+	StartAt     time.Time
 }
 
 // RunOutput summarizes a live run.

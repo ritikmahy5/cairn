@@ -35,12 +35,30 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&lo.drain, "drain", time.Minute, "live mode: how long to wait for requests in flight after the last one is issued")
 	fs.DurationVar(&lo.scrapeEvery, "scrape-every", 5*time.Second, "live mode: interval between metrics scrapes")
 	fs.StringVar(&lo.redis, "redis", "", "live mode, router.policy shared_store: the Redis holding the shared store")
+	fs.IntVar(&lo.connections, "connections", 1, "load generator: how many connections to each replica its agents share (in a deployment each agent has its own)")
+	part := fs.String("part", "", "load generator: run part i of n of the fleet (\"i/n\") from -start-at, as one of n processes; cairn-sim merge joins the parts")
+	startAt := fs.Int64("start-at", 0, "load generator, with -part: the Unix time (seconds) at which every part starts")
 	pprofAddr := fs.String("pprof", "", "serve Go profiles (/debug/pprof/) on this address while running, for diagnosing (empty: off)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if lo.wait <= 0 || lo.drain <= 0 || lo.scrapeEvery <= 0 {
-		_, _ = fmt.Fprintln(stderr, "run: -wait, -drain and -scrape-every must be positive")
+	if lo.wait <= 0 || lo.drain <= 0 || lo.scrapeEvery <= 0 || lo.connections < 1 {
+		_, _ = fmt.Fprintln(stderr, "run: -wait, -drain, -scrape-every and -connections must be positive")
+		return 2
+	}
+	if *part != "" {
+		var extra string
+		if n, _ := fmt.Sscanf(*part+" end", "%d/%d %s", &lo.part, &lo.parts, &extra); n != 3 || extra != "end" || lo.parts < 1 || lo.part < 1 || lo.part > lo.parts {
+			_, _ = fmt.Fprintf(stderr, "run: -part %q is not i/n with 1 <= i <= n\n", *part)
+			return 2
+		}
+		if *startAt <= 0 {
+			_, _ = fmt.Fprintln(stderr, "run: -part needs -start-at, the instant every part starts")
+			return 2
+		}
+		lo.startAt = time.Unix(*startAt, 0)
+	} else if *startAt != 0 {
+		_, _ = fmt.Fprintln(stderr, "run: -start-at only applies with -part")
 		return 2
 	}
 	if fs.NArg() != 1 {
@@ -63,6 +81,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	if *only < 0 || *only > len(points) {
 		_, _ = fmt.Fprintf(stderr, "run: -point %d, the configuration has %d points\n", *only, len(points))
+		return 2
+	}
+	if lo.parts > 0 && *only == 0 && len(points) > 1 {
+		_, _ = fmt.Fprintln(stderr, "run: -part runs one point; choose it with -point")
 		return 2
 	}
 	build, err := results.ReadBuild()
@@ -131,8 +153,15 @@ func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes strin
 	if err != nil {
 		return "", "", err
 	}
+	id := results.RunID(started, build.Commit, cfg.Seed) + suffix + "-" + results.ConfigTag(resolved)
+	if lo.parts > 0 {
+		if cfg.Workload.Kind != "mutations" {
+			return "", "", fmt.Errorf("-part splits only a load-generator run (workload.kind mutations), not %q", cfg.Workload.Kind)
+		}
+		id += partSuffix(lo.part, lo.parts)
+	}
 	run, err := results.Create(root, results.Manifest{
-		RunID:      results.RunID(started, build.Commit, cfg.Seed) + suffix + "-" + results.ConfigTag(resolved),
+		RunID:      id,
 		Experiment: cfg.Experiment, Mode: string(cfg.Mode),
 		Seed: cfg.Seed, GitCommit: build.Commit, GitDirty: build.Dirty, GoVersion: build.GoVersion,
 		Host: results.LocalHost(), StartedAt: started.UTC().Format(time.RFC3339), Workload: workload,

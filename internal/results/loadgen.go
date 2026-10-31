@@ -268,6 +268,20 @@ func maxPtr(cur *float64, vals map[string]float64, name string) *float64 {
 	return cur
 }
 
+// ReadLoadSeries reads a load-generator time series (timeseries.jsonl.gz).
+func ReadLoadSeries(path string) ([]LoadBucket, error) {
+	var series []LoadBucket
+	err := eachLine(path, func(line []byte, n int) error {
+		var b LoadBucket
+		if err := unmarshalStrict(line, &b); err != nil {
+			return fmt.Errorf("%s line %d: %w", filepath.Base(path), n, err)
+		}
+		series = append(series, b)
+		return nil
+	})
+	return series, err
+}
+
 // validateLoadGen checks the load-generator variant of a run directory and
 // recomputes its summary.
 func validateLoadGen(dir string, m Manifest, cfg *config.Config) error {

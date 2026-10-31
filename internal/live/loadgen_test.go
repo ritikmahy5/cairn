@@ -30,3 +30,28 @@ func TestGeneratedChainsShareNoKeys(t *testing.T) {
 		t.Fatalf("engine hashes of consecutive chains overlap: %v %v", a, b)
 	}
 }
+
+// The parts of a split run feed every worker of the fleet exactly once.
+func TestPartRangesCoverTheFleetOnce(t *testing.T) {
+	for _, c := range []struct{ n, parts int }{{1, 1}, {4096, 4}, {1000, 3}, {7, 7}, {10, 4}} {
+		next := 0
+		for p := 1; p <= c.parts; p++ {
+			lo, hi, err := PartRange(c.n, p, c.parts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lo != next || hi-lo < c.n/c.parts || hi-lo > c.n/c.parts+1 {
+				t.Fatalf("%d workers, part %d/%d: [%d, %d) after %d", c.n, p, c.parts, lo, hi, next)
+			}
+			next = hi
+		}
+		if next != c.n {
+			t.Fatalf("%d workers in %d parts: covered %d", c.n, c.parts, next)
+		}
+	}
+	for _, bad := range [][3]int{{4, 0, 2}, {4, 3, 2}, {4, 1, 0}, {2, 1, 3}} {
+		if _, _, err := PartRange(bad[0], bad[1], bad[2]); err == nil {
+			t.Errorf("part %d of %d of %d workers: no error", bad[1], bad[2], bad[0])
+		}
+	}
+}

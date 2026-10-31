@@ -20,6 +20,22 @@ import (
 type liveOptions struct {
 	endpoints, prefix, redis string
 	wait, drain, scrapeEvery time.Duration
+	// The load generator only: connections per replica, and which part of
+	// a run split over several processes this is (parts 0: not split).
+	connections int
+	part, parts int
+	startAt     time.Time
+}
+
+// partRecord is part.json, what a part of a split load-generator run
+// leaves for cairn-sim merge besides its time series and invariants.
+type partRecord struct {
+	results.LoadPart
+	Workers     [2]int              `json:"workers"` // [first, last+1) in the fleet
+	MapEpoch    uint64              `json:"map_epoch"`
+	Transport   live.TransportStats `json:"transport"`
+	Connections int                 `json:"connections"`
+	FinishedAt  string              `json:"finished_at"`
 }
 
 // runLive runs one live point: simulated workers and agents here, against
@@ -150,40 +166,79 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	if err != nil {
 		return run.Dir(), "", err
 	}
-	out, err := live.LoadGen(ctx, live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain, Store: store,
-		ScrapeEvery: lo.scrapeEvery, Scrape: scrapeWriter(run), ConfigTag: tag})
+	rc := live.RunConfig{Config: cfg, Members: m, Log: log, Wait: lo.wait, Drain: lo.drain, Store: store,
+		ScrapeEvery: lo.scrapeEvery, ConfigTag: tag,
+		Connections: lo.connections, Part: lo.part, Parts: lo.parts, StartAt: lo.startAt}
+	if lo.part <= 1 {
+		// Of a split run, only the first part scrapes the components.
+		rc.Scrape = scrapeWriter(run)
+	}
+	out, err := live.LoadGen(ctx, rc)
 	if err != nil {
 		return run.Dir(), "", fmt.Errorf("%s: %w (directory left without summary.json)", run.Dir(), err)
 	}
 	if err := run.WriteJSON("invariants.json", out.Invariants); err != nil {
 		return "", "", err
 	}
-	ts, err := run.CreateRecords("timeseries.jsonl.gz")
-	if err != nil {
+	if err := writeSeries(run, out.Series); err != nil {
 		return "", "", err
 	}
-	for _, b := range out.Series {
-		if err := ts.WriteValue(b); err != nil {
+	if lo.parts > 0 {
+		lo2, hi, _ := live.PartRange(cfg.Fleet.Workers, lo.part, lo.parts)
+		rec := partRecord{LoadPart: results.LoadPart{Part: lo.part, Parts: lo.parts, StartUnixNs: out.StartUnixNs, OfferEndNs: out.OfferEndNs},
+			Workers: [2]int{lo2, hi}, MapEpoch: out.MapEpoch, Transport: out.Transport, Connections: max(1, lo.connections),
+			FinishedAt: time.Now().UTC().Format(time.RFC3339)}
+		if err := run.WriteJSON("part.json", rec); err != nil {
 			return "", "", err
 		}
-	}
-	if err := ts.Close(); err != nil {
-		return "", "", err
+		var offered uint64
+		if len(out.Series) > 0 {
+			offered = out.Series[len(out.Series)-1].Offered
+		}
+		return run.Dir(), fmt.Sprintf("part %d of %d (workers %d to %d): %d load samples, %d mutations offered; merge the parts with cairn-sim merge",
+			lo.part, lo.parts, lo2, hi-1, len(out.Series), offered), nil
 	}
 	scrapes, err := results.ReadScrapes(run.Dir())
 	if err != nil {
 		return "", "", err
 	}
-	summary := results.ComputeLoadSummary(out.Series, scrapes, cfg, out.StartUnixNs, out.OfferEndNs)
-	summary.Extra["labels"] = labels(cfg)
-	summary.Extra["map_epoch"] = out.MapEpoch
-	summary.Extra["transport"] = out.Transport
-	// What the generator was asked to offer; offered_per_s below it means
-	// the generator, not the index, was the limit.
-	summary.Extra["configured_per_s"] = float64(cfg.Fleet.Workers) * cfg.Workload.Mutations.RatePerWorker
+	summary := loadSummary(cfg, out.Series, scrapes, out.StartUnixNs, out.OfferEndNs, out.MapEpoch, out.Transport, max(1, lo.connections))
 	if err := run.Finish(time.Now(), summary); err != nil {
 		return "", "", err
 	}
+	return finishLoad(run.Dir(), summary, out.Invariants)
+}
+
+func writeSeries(run *results.Run, series []results.LoadBucket) error {
+	ts, err := run.CreateRecords("timeseries.jsonl.gz")
+	if err != nil {
+		return err
+	}
+	for _, b := range series {
+		if err := ts.WriteValue(b); err != nil {
+			return err
+		}
+	}
+	return ts.Close()
+}
+
+// loadSummary is a load-generator run's summary.
+func loadSummary(cfg *config.Config, series []results.LoadBucket, scrapes []results.Scrape, startUnixNs, offerEndNs int64,
+	epoch uint64, transport live.TransportStats, connections int) results.LoadSummary {
+	summary := results.ComputeLoadSummary(series, scrapes, cfg, startUnixNs, offerEndNs)
+	summary.Extra["labels"] = labels(cfg)
+	summary.Extra["map_epoch"] = epoch
+	summary.Extra["transport"] = transport
+	summary.Extra["load_connections"] = connections
+	// What the generator was asked to offer; offered_per_s below it means
+	// the generator, not the index, was the limit.
+	summary.Extra["configured_per_s"] = float64(cfg.Fleet.Workers) * cfg.Workload.Mutations.RatePerWorker
+	return summary
+}
+
+// finishLoad returns a finished load-generator run's one-line result, and
+// an error if an invariant failed.
+func finishLoad(dir string, summary results.LoadSummary, invariants []results.Invariant) (string, string, error) {
 	drained := "never drained"
 	if summary.DrainedAtNs != nil {
 		drained = fmt.Sprintf("drained %.1f s after offering stopped", float64(*summary.DrainedAtNs-summary.OfferEndNs)/1e9)
@@ -200,12 +255,12 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	}
 	line := fmt.Sprintf("load generator: offered %s, acknowledged %s, replicas applied %s, backlog %s at window end, %s",
 		rate(summary.OfferedPerS), rate(summary.AckedPerS), rate(summary.AppliedPerS), backlog, drained)
-	for _, inv := range out.Invariants {
+	for _, inv := range invariants {
 		if !inv.Passed {
-			return run.Dir(), line, fmt.Errorf("%s: an invariant failed (see invariants.json)", run.Dir())
+			return dir, line, fmt.Errorf("%s: an invariant failed (see invariants.json)", dir)
 		}
 	}
-	return run.Dir(), line, nil
+	return dir, line, nil
 }
 
 // sharedStore opens the shared store for policy shared_store.
