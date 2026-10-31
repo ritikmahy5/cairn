@@ -1,0 +1,21 @@
+# Does a longer batch wait lift the sharded index's ingest limit? Each agent
+# streams to every shard, so with 4 or 16 shards each batch carries only a
+# few dozen mutations, and a replica pays a fixed cost per batch. Here
+# agents wait up to 5, 50, 200 or 500 ms to fill a batch of up to 4,096
+# mutations, at 1,024 workers x 2,500 mutations/s, where 4 shards fall
+# behind with the default 5 ms. A longer wait delays when the index learns
+# of a block by up to that long. Otherwise the same as sharded.yaml.
+experiment: index-scaling-crossover
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 2500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 4, replicas: 1, segment_len: 16, batch: { max_mutations: 4096, max_delay_ms: 5 } }
+router: { replicas: 2, policy: cairn }
+sweep:
+  index.shards: [4, 16]
+  index.batch.max_delay_ms: [5, 50, 200, 500]
