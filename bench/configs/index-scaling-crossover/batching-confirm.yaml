@@ -1,0 +1,18 @@
+# Repetitions of the batching.yaml points that decide whether a longer
+# batch wait lets 4 shards keep up at 1,024 workers x 2,500 mutations/s:
+# the default 5 ms and 200 ms, the shortest wait that kept up, with two
+# more seeds. Otherwise the same as batching.yaml.
+experiment: index-scaling-crossover
+mode: live
+seed: 2
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 1024 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 2500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 4, replicas: 1, segment_len: 16, batch: { max_mutations: 4096, max_delay_ms: 5 } }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [2, 3]
+  index.batch.max_delay_ms: [5, 200]
