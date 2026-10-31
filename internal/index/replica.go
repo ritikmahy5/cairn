@@ -84,6 +84,7 @@ func (e *entry) olderThan(epoch uint32, opVersion uint64) bool {
 }
 
 type stream struct {
+	id        sm.StreamID
 	agent     sm.NodeID // where acknowledgements go
 	watermark uint64    // every seq <= watermark has been applied
 	applied   uint64    // mutations applied; equals watermark unless order was broken
@@ -154,8 +155,15 @@ type Replica struct {
 	workerEpoch          map[sm.WorkerID]uint32
 	digests              map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
 	streams              map[sm.StreamID]*stream
-	tombstones           []tombstone // in order of expiry
-	stats                Stats
+	// gapped holds the streams with early batches: the only ones Tick and
+	// NextTick have anything to do for. A replica has a stream for every
+	// worker that writes to it, which for a shard is every worker of the
+	// fleet, and the loop asks for NextTick before every message, so
+	// scanning all streams there would cost each message more as the fleet
+	// grows.
+	gapped     map[sm.StreamID]*stream
+	tombstones []tombstone // in order of expiry
+	stats      Stats
 	// synced[w] is whether the replica has caught up with worker w's
 	// current incarnation since it last saw a mismatch; cold until warm.
 	synced map[sm.WorkerID]bool
@@ -181,6 +189,7 @@ func NewReplica(cfg Config) *Replica {
 		workerEpoch: map[sm.WorkerID]uint32{},
 		digests:     map[sm.WorkerID]*digest.Digest{},
 		streams:     map[sm.StreamID]*stream{},
+		gapped:      map[sm.StreamID]*stream{},
 		synced:      map[sm.WorkerID]bool{},
 		forgotten:   map[sm.WorkerID]*forgotten{},
 		cold:        cfg.Cold,
@@ -253,6 +262,7 @@ func (r *Replica) ingest(now sm.Time, from sm.NodeID, b *sm.MutationBatch) []sm.
 		if _, held := st.early[b.FirstSeq]; !held {
 			if len(st.early) < r.cfg.ReorderWindow {
 				st.early[b.FirstSeq] = b
+				r.gapped[id] = st
 				r.stats.EarlyHeld++
 			} else {
 				r.stats.EarlyDropped++
@@ -297,6 +307,7 @@ func (r *Replica) drainEarly(now sm.Time, st *stream) {
 	}
 	if len(st.early) == 0 {
 		st.asked, st.unanswered = false, 0
+		delete(r.gapped, st.id)
 	}
 }
 
@@ -354,7 +365,7 @@ func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
 	}
 	st := r.streams[id]
 	if st == nil {
-		st = &stream{early: map[uint64]*sm.MutationBatch{}}
+		st = &stream{id: id, early: map[uint64]*sm.MutationBatch{}}
 		r.streams[id] = st
 	}
 	st.agent = from
@@ -548,8 +559,8 @@ func (r *Replica) Tick(now sm.Time) []sm.Envelope {
 	r.tombstones = r.tombstones[n:]
 
 	var out []sm.Envelope
-	for _, id := range slices.SortedFunc(maps.Keys(r.streams), compareStreams) {
-		if st := r.streams[id]; len(st.early) > 0 && now.Sub(st.askedAt) >= r.replayWait(st) {
+	for _, id := range slices.SortedFunc(maps.Keys(r.gapped), compareStreams) {
+		if st := r.gapped[id]; now.Sub(st.askedAt) >= r.replayWait(st) {
 			out = append(out, sm.Envelope{To: st.agent, Msg: r.ack(now, id, st)})
 		}
 	}
@@ -595,11 +606,9 @@ func (r *Replica) NextTick() (sm.Time, bool) {
 	if len(r.tombstones) > 0 && (!ok || r.tombstones[0].expires < next) {
 		next, ok = r.tombstones[0].expires, true
 	}
-	for _, st := range r.streams {
-		if len(st.early) > 0 {
-			if t := st.askedAt.Add(r.replayWait(st)); !ok || t < next {
-				next, ok = t, true
-			}
+	for _, st := range r.gapped {
+		if t := st.askedAt.Add(r.replayWait(st)); !ok || t < next {
+			next, ok = t, true
 		}
 	}
 	return next, ok

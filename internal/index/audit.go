@@ -93,6 +93,31 @@ func (r *Replica) Quiescent() bool {
 	return true
 }
 
+// CheckGaps reports whether the set of streams with early batches, which
+// Tick and NextTick scan instead of every stream, is exactly that.
+func (r *Replica) CheckGaps() error {
+	held := 0
+	for _, id := range slices.SortedFunc(maps.Keys(r.streams), compareStreams) {
+		st := r.streams[id]
+		g, in := r.gapped[id]
+		switch {
+		case len(st.early) > 0 && (!in || g != st):
+			return fmt.Errorf("index: shard %d: stream %v holds %d early batches but is not in the set of streams with gaps",
+				r.cfg.Shard, id, len(st.early))
+		case len(st.early) == 0 && in:
+			return fmt.Errorf("index: shard %d: stream %v holds no early batches but is in the set of streams with gaps",
+				r.cfg.Shard, id)
+		case in:
+			held++
+		}
+	}
+	if held != len(r.gapped) {
+		return fmt.Errorf("index: shard %d: the set of streams with gaps has %d streams the replica does not have",
+			r.cfg.Shard, len(r.gapped)-held)
+	}
+	return nil
+}
+
 // CheckDigests recomputes every worker's digest from the entries and
 // reports the first worker whose kept digest differs: the incremental
 // upkeep in apply must never drift from the entries themselves.
