@@ -37,11 +37,29 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	if c.Workload.Kind != "mutations" || c.Mode != config.ModeLive {
 		return nil, fmt.Errorf("live: the load generator needs mode live and workload.kind mutations")
 	}
-	pool := NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
-	defer pool.Close()
-	smap, clients, err := indexFor(ctx, rc, pool)
+	conns := max(1, rc.Connections)
+	if conns > 1 && c.Router.Policy == "shared_store" {
+		return nil, fmt.Errorf("live: several connections per replica do not apply to the shared store")
+	}
+	pools := make([]*Pool, conns)
+	for k := range pools {
+		pools[k] = NewPool(grpc.WithTransportCredentials(insecure.NewCredentials()))
+		defer pools[k].Close()
+	}
+	smap, first, err := indexFor(ctx, rc, pools[0])
 	if err != nil {
 		return nil, err
+	}
+	clients := []IndexClients{first}
+	for _, p := range pools[1:] {
+		clients = append(clients, IndexClientsAt(p, smap.Addrs))
+	}
+	fleet := setup.Workers(c)
+	lo, hi := 0, len(fleet)
+	if rc.Parts > 0 {
+		if lo, hi, err = PartRange(len(fleet), rc.Part, rc.Parts); err != nil {
+			return nil, err
+		}
 	}
 	if err := sameConfig(ctx, rc, smap.Map.Epoch(), nil); err != nil {
 		return nil, err
@@ -53,14 +71,24 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	incarnation := uint32(time.Now().Unix())
 	type genWorker struct {
 		id    sm.WorkerID
+		index int // in the whole fleet
 		agent *agent.Agent
 		host  *AgentHost
 	}
 	var workers []*genWorker
-	for _, id := range setup.Workers(c) {
+	for i := lo; i < hi; i++ {
+		id := fleet[i]
 		a := agent.New(setup.Agent(c, id, incarnation, smap.Map, nil, "registry"))
-		h := NewAgentHost(a, clock, clients, nil, rc.Members, "registry", rc.Log.With("worker", id))
-		workers = append(workers, &genWorker{id: id, agent: a, host: h})
+		h := NewAgentHost(a, clock, clients[i%conns], nil, rc.Members, "registry", rc.Log.With("worker", id))
+		workers = append(workers, &genWorker{id: id, index: i, agent: a, host: h})
+	}
+	if !rc.StartAt.IsZero() {
+		if late := time.Since(rc.StartAt); late > 0 {
+			return nil, fmt.Errorf("live: part %d of %d was ready %v after the shared start; start the parts further ahead", rc.Part, rc.Parts, late.Round(time.Millisecond))
+		}
+		if !sleep(ctx, time.Until(rc.StartAt)) {
+			return nil, ctx.Err()
+		}
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -91,8 +119,8 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	// Offer load until the duration ends.
 	offerCtx, stopOffering := context.WithDeadline(ctx, time.Now().Add(c.Duration()))
 	var gens sync.WaitGroup
-	for i, w := range workers {
-		gens.Go(func() { generate(offerCtx, c, w.host, w.id, i, len(workers)) })
+	for _, w := range workers {
+		gens.Go(func() { generate(offerCtx, c, w.host, w.id, w.index, len(fleet)) })
 	}
 
 	// Sample the agents once a second until offering ends and the backlog
@@ -174,6 +202,15 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		return nil, scrapeErr
 	}
 	return out, nil
+}
+
+// PartRange returns the workers [lo, hi) of a fleet of n that part (1-based)
+// of parts runs: contiguous slices whose sizes differ by at most one.
+func PartRange(n, part, parts int) (lo, hi int, err error) {
+	if parts < 1 || part < 1 || part > parts || parts > n {
+		return 0, 0, fmt.Errorf("live: part %d of %d of a fleet of %d workers", part, parts, n)
+	}
+	return (part - 1) * n / parts, part * n / parts, nil
 }
 
 // generate feeds one worker's agent: every event stores a new chain, and

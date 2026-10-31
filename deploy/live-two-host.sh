@@ -33,7 +33,16 @@
 # measurement window); PPROF=1 serves Go
 # profiles from the simulator (127.0.0.1:6060) and each router i
 # (127.0.0.1:6070+i on the index host), for diagnosing a slow run; NOTE is
-# added to each run's notes (e.g. the instance types).
+# added to each run's notes (e.g. the instance types); CONNECTIONS is how
+# many connections to each replica the simulated agents share (default 1).
+#
+# One load generator process may not be able to offer the load of a large
+# fleet. Inside a Slurm allocation, LOAD_NODES names more of its nodes
+# (space-separated) to share it: every point then runs on this host and
+# each of them at once, each process feeding a slice of the fleet from a
+# shared start SPLIT_LEAD seconds ahead (default 30), and the parts, kept
+# under PARTS (default ./load-parts), are merged into one run. LOAD_CPUS
+# is the number of CPUs each of those nodes' steps gets.
 #
 # The index host runs the same script with an internal subcommand
 # (index-info, index-etcd, index-replicas, index-serve, index-stop,
@@ -235,6 +244,43 @@ time_cmd=()
 if [ -x /usr/bin/time ]; then time_cmd=(/usr/bin/time -v -o "$work.usage"); fi
 echo "load host $(host_info)"
 on_index index-info
+read -ra load_nodes <<<"${LOAD_NODES:-}"
+if [ ${#load_nodes[@]} -gt 0 ]; then
+	: "${LOAD_CPUS:?set LOAD_CPUS to the number of CPUs of each LOAD_NODES node}"
+	[ -n "${INDEX_NODE:-}" ] || { echo "LOAD_NODES needs a Slurm allocation (INDEX_NODE)" >&2; exit 1; }
+	parts_root=${PARTS:-$PWD/load-parts}
+	for n in "${load_nodes[@]}"; do
+		srun --nodes=1 --ntasks=1 --overlap -w "$n" --cpus-per-task=1 bash -c 'echo "load host $(hostname): $(nproc) of $(nproc --all) CPUs usable"'
+	done
+fi
+
+# run_split POINT FLAGS...: run the point's load from this host and every
+# LOAD_NODES node at once, each feeding its slice of the fleet from a shared
+# start, then merge the parts into one run.
+run_split() {
+	local point=$1 n=$((${#load_nodes[@]} + 1)) at dir i rc=0 pids=()
+	shift
+	at=$(($(date +%s) + ${SPLIT_LEAD:-30}))
+	dir="$parts_root/point$point-$at"
+	mkdir -p "$dir"
+	for i in "${!load_nodes[@]}"; do
+		srun --nodes=1 --ntasks=1 --overlap -w "${load_nodes[i]}" --cpus-per-task="$LOAD_CPUS" --mem=0 \
+			/usr/bin/time -v -o "$dir/part$((i + 2)).usage" timeout "${POINT_TIMEOUT:-20m}" \
+			"$B/cairn-sim" run "$@" -part "$((i + 2))/$n" -start-at "$at" -results "$dir" "$CONFIG" >"$dir/part$((i + 2)).log" 2>&1 &
+		pids+=($!)
+	done
+	"${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run "$@" -part "1/$n" -start-at "$at" -results "$dir" "$CONFIG" || rc=1
+	for i in "${pids[@]}"; do wait "$i" || rc=1; done
+	for i in $(seq 2 "$n"); do
+		sed "s/^/  part $i: /" "$dir/part$i.log"
+		grep -E 'Maximum resident set size' "$dir/part$i.usage" 2>/dev/null | sed "s/^\s*/  part $i load generator: /" || true
+	done
+	if [ $rc -ne 0 ]; then
+		echo "point $point: a part of the load failed; parts left in $dir" >&2
+		return 1
+	fi
+	"$B/cairn-sim" merge -results "$results" "$dir"/*/*".part"*"of$n"
+}
 
 points=${POINTS:-$(seq "$("$B/cairn-sim" points "$CONFIG" | wc -l)")}
 status=0
@@ -303,8 +349,13 @@ for point in $points; do
 		status=1
 		break
 	fi
-	if ! "${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run -point "$point" -etcd "$etcd" \
-		-results "$results" -drain 120s -scrape-every "${SCRAPE_EVERY:-5s}" ${PPROF:+-pprof 127.0.0.1:6060} \
+	sim=(-point "$point" -etcd "$etcd" -drain 120s -scrape-every "${SCRAPE_EVERY:-5s}" -connections "${CONNECTIONS:-1}"
+		${PPROF:+-pprof 127.0.0.1:6060})
+	if [ ${#load_nodes[@]} -gt 0 ]; then
+		run_split "$point" "${sim[@]}" \
+			-notes "$((${#load_nodes[@]} + 2)) hosts (index on $INDEX_HOST, load on $(hostname) ${load_nodes[*]})${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" ||
+			{ status=1; stop_index; on_index index-logs || true; }
+	elif ! "${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run "${sim[@]}" -results "$results" \
 		-notes "two hosts (index on $INDEX_HOST, load on $(hostname))${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" \
 		"$CONFIG"; then
 		status=1

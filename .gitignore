@@ -11,6 +11,8 @@
 # Experiment output: only small reference runs are committed
 /results/*
 !/results/reference/
+# Parts of load-generator runs split over several processes, before merging
+/load-parts/
 
 # Downloaded traces (fetched with a checksum, never committed)
 /traces/

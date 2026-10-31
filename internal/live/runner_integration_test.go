@@ -304,3 +304,77 @@ func TestIntegrationLoadGeneratorIsFullyAppliedByTheReplicas(t *testing.T) {
 	t.Logf("offered %.0f/s, acked %.0f/s, applied %.0f/s, backlog max %d, drained %.2f s after offering stopped, transport %+v",
 		*sum.OfferedPerS, *sum.AckedPerS, *sum.AppliedPerS, *sum.BacklogMax, float64(*sum.DrainedAtNs-sum.OfferEndNs)/1e9, out.Transport)
 }
+
+// The load generator split over two processes (here two LoadGen calls,
+// each with its half of the fleet and three connections per replica)
+// from a shared start: merged, the parts are the whole fleet's run, and
+// the replicas apply every mutation of both exactly once.
+func TestIntegrationSplitLoadGeneratorIsTheWholeFleet(t *testing.T) {
+	c := config.Default()
+	c.Experiment, c.Mode, c.Seed, c.Workload.Kind = "index-scaling", config.ModeLive, 1, "mutations"
+	c.DurationS, c.WarmupS = 4, 1
+	c.Fleet.Workers = 9
+	c.Workload.Mutations = config.Mutations{RatePerWorker: 2000, BlocksPerWorker: 100000, ChainBlocks: 16}
+	c.Index.Shards, c.Index.Replicas = 2, 1
+	c.Membership.LeaseTTLMs, c.Membership.RenewMs = 2000, 500
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cl := startTestCluster(t, &c, false, tagOf(t, &c))
+	store := &scrapeStore{}
+	startAt := time.Now().Add(3 * time.Second)
+	outs := make([]*LoadGenOutput, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		rc := RunConfig{Config: &c, Members: cl.m, Log: slog.New(slog.DiscardHandler), Wait: 10 * time.Second,
+			ConfigTag: tagOf(t, &c), Drain: 20 * time.Second, ScrapeEvery: 500 * time.Millisecond,
+			Connections: 3, Part: i + 1, Parts: 2, StartAt: startAt}
+		if i == 0 {
+			rc.Scrape = store.add
+		}
+		wg.Go(func() { outs[i], errs[i] = LoadGen(cl.ctx, rc) })
+	}
+	wg.Wait()
+	var parts []results.LoadPart
+	for i, out := range outs {
+		if errs[i] != nil {
+			t.Fatalf("part %d: %v", i+1, errs[i])
+		}
+		if !out.Invariants[0].Passed {
+			t.Fatalf("part %d invariant: %+v", i+1, out.Invariants[0])
+		}
+		if d := time.Duration(out.StartUnixNs - startAt.UnixNano()); d < 0 || d > 200*time.Millisecond {
+			t.Fatalf("part %d started %v after the shared start", i+1, d)
+		}
+		parts = append(parts, results.LoadPart{Part: i + 1, Parts: 2, StartUnixNs: out.StartUnixNs, OfferEndNs: out.OfferEndNs, Series: out.Series})
+	}
+	series, start, offerEnd, err := results.MergeLoadSeries(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := series[len(series)-1]
+	whole := outs[0].Series[len(outs[0].Series)-1].Offered + outs[1].Series[len(outs[1].Series)-1].Offered
+	if last.Offered != whole || last.Acked != whole || last.Pending+last.Unacked != 0 {
+		t.Fatalf("merged run ends %+v; the parts offered %d", last, whole)
+	}
+	sum := results.ComputeLoadSummary(series, store.scrapes, &c, start, offerEnd)
+	var applied, keys float64
+	for _, r := range sum.Replicas {
+		final := 0.0 // at the last scrape
+		for _, s := range store.scrapes {
+			if s.Node == r.Node {
+				final = s.Value["cairn_replica_mutations_applied_total"]
+			}
+		}
+		applied += final
+		keys += *r.KeysEnd
+	}
+	if uint64(applied) != whole || uint64(keys) != whole || len(sum.Replicas) != 2 {
+		t.Fatalf("replicas applied %.0f mutations and hold %.0f keys; the parts offered %d", applied, keys, whole)
+	}
+	// 9 workers at 2,000 mutations/s, loosely.
+	if sum.OfferedPerS == nil || *sum.OfferedPerS < 0.65*18000 || *sum.OfferedPerS > 1.35*18000 || sum.DrainedAtNs == nil {
+		t.Fatalf("merged summary: offered %v/s, drained at %v", sum.OfferedPerS, sum.DrainedAtNs)
+	}
+}
