@@ -31,8 +31,10 @@
 # 180); SCRAPE_EVERY is the interval between metrics scrapes (default
 # 5s; short runs need a shorter one to have two scrapes in the
 # measurement window); PPROF=1 serves Go
-# profiles from the simulator (127.0.0.1:6060) and each router i
-# (127.0.0.1:6070+i on the index host), for diagnosing a slow run; NOTE is
+# profiles from the simulator (127.0.0.1:6060), each router i
+# (127.0.0.1:6070+i on the index host) and each replica i (127.0.0.1:6100+i
+# on the index host, in the order of the replica list), for diagnosing a
+# slow run; NOTE is
 # added to each run's notes (e.g. the instance types); CONNECTIONS is how
 # many connections to each replica the simulated agents share (default 1).
 #
@@ -51,7 +53,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 B="$PWD/bin"
-etcd_port=12379 grpc_base=17000 router_base=17500 metrics_base=18000 router_metrics_base=18500 pprof_base=6070
+etcd_port=12379 grpc_base=17000 router_base=17500 metrics_base=18000 router_metrics_base=18500 pprof_base=6070 replica_pprof_base=6100
 work=${WORK:-/tmp/cairn-two-host}
 
 # --- index host side -------------------------------------------------------
@@ -125,7 +127,7 @@ index_replicas() {
 	while read -r s r; do
 		"$B/cairn-index" -etcd "$etcd" -config "$config" -point "$point" -node "replica-$s-$r" -listen "$addr:$((grpc_base + i))" \
 			-metrics "$addr:$((metrics_base + i))" -metrics-advertise "$addr:$((metrics_base + i))" \
-			>"$work/replica-$s-$r.log" 2>&1 &
+			${PPROF:+-pprof "127.0.0.1:$((replica_pprof_base + i))"} >"$work/replica-$s-$r.log" 2>&1 &
 		echo $! >>"$work/pids"
 		i=$((i + 1))
 	done < <(replica_list "$shards" "$replicas")
