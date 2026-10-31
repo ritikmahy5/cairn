@@ -26,9 +26,11 @@
 #
 # POINTS limits the run to some points (e.g. POINTS="1 4 7"); RESULTS
 # overrides where runs are written (default ./results); POINT_TIMEOUT
-# bounds each point's simulator run (default 20m); SCRAPE_EVERY is the
-# interval between metrics scrapes (default 5s; short runs need a shorter
-# one to have two scrapes in the measurement window); PPROF=1 serves Go
+# bounds each point's simulator run (default 20m); HEALTH_WAIT bounds how
+# long, in seconds, a point's etcd may take to become healthy (default
+# 180); SCRAPE_EVERY is the interval between metrics scrapes (default
+# 5s; short runs need a shorter one to have two scrapes in the
+# measurement window); PPROF=1 serves Go
 # profiles from the simulator (127.0.0.1:6060) and each router i
 # (127.0.0.1:6070+i on the index host), for diagnosing a slow run; NOTE is
 # added to each run's notes (e.g. the instance types).
@@ -192,15 +194,19 @@ if [ -n "${INDEX_NODE:-}" ]; then
 	addr=$INDEX_HOST
 	srun_index=(srun --nodes=1 --ntasks=1 --overlap -w "$INDEX_NODE")
 	on_index() { WORK="$work.index" ETCD="${ETCD:-}" "${srun_index[@]}" --cpus-per-task=1 "$index_dir/$self" "$@"; }
+	stop_cmd=(env WORK="$work.index" "${srun_index[@]}" --cpus-per-task=1 "$index_dir/$self" index-stop)
 elif [ "$INDEX_HOST" = local ]; then
 	addr=127.0.0.1
 	on_index() { WORK="$work.index" ETCD="${ETCD:-}" "$PWD/$self" "$@"; }
+	stop_cmd=(env WORK="$work.index" "$PWD/$self" index-stop)
 else
 	addr=$INDEX_HOST
 	on_index() {
 		ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$INDEX_HOST" \
 			"cd $(printf %q "$index_dir") && WORK=$(printf %q "$work.index") ETCD=$(printf %q "${ETCD:-}") PPROF=$(printf %q "${PPROF:-}") $self $(printf '%q ' "$@")"
 	}
+	stop_cmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$INDEX_HOST"
+		"cd $(printf %q "$index_dir") && WORK=$(printf %q "$work.index") $self index-stop")
 fi
 bypass_proxy "$addr"
 etcd="$addr:$etcd_port"
@@ -210,10 +216,17 @@ serve_pid=
 stop_index() {
 	if [ -n "$serve_pid" ]; then
 		kill "$serve_pid" 2>/dev/null || true
+		# srun can wait many minutes for a step that is slow to exit; do
+		# not let that hold the allocation.
+		for _ in $(seq 120); do
+			kill -0 "$serve_pid" 2>/dev/null || break
+			sleep 1
+		done
+		kill -9 "$serve_pid" 2>/dev/null || true
 		wait "$serve_pid" 2>/dev/null || true
 		serve_pid=
 	fi
-	on_index index-stop
+	timeout 120 "${stop_cmd[@]}" || echo "stopping the index side failed or timed out" >&2
 }
 stop_index # whatever an earlier, interrupted run left behind
 trap 'stop_index || true' EXIT
@@ -246,7 +259,8 @@ for point in $points; do
 			"$index_dir/$self" index-serve "$addr" "$CONFIG" "$shards" "$replicas" "$routers" "$point" &
 		serve_pid=$!
 		healthy=
-		for _ in $(seq 60); do
+		# The previous point's step can take a while to release its CPUs.
+		for _ in $(seq "${HEALTH_WAIT:-180}"); do
 			kill -0 "$serve_pid" 2>/dev/null || break
 			if curl -sf --noproxy '*' "http://$etcd/health" >/dev/null; then healthy=1; break; fi
 			sleep 1
