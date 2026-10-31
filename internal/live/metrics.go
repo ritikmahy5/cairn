@@ -11,9 +11,12 @@ import (
 	"github.com/ritikmahy5/cairn/internal/route"
 )
 
-// Metrics are read from the state machines on their own loops at scrape
-// time, so exporting them takes no locks in the machines and costs nothing
-// between scrapes.
+// Metrics are read from the state machines at scrape time, so exporting
+// them costs nothing between scrapes. A router's are read on its loop. A
+// replica's are read under the lock its server holds for each call into
+// it, never through its loop: a replica that cannot keep up has a full
+// queue, and a scrape waiting behind it would lose the very counters that
+// show how far behind it is.
 
 // scrapeTimeout bounds how long a scrape waits for a busy loop.
 const scrapeTimeout = 2 * time.Second
@@ -95,10 +98,11 @@ func replicaMetrics(labels prometheus.Labels, snap *replicaSnapshot, dropped fun
 // ReplicaCollector exports a replica's counters and sizes.
 func (s *IndexServer) ReplicaCollector(labels prometheus.Labels) prometheus.Collector {
 	var snap replicaSnapshot
-	c := &collector{read: func(ctx context.Context) error {
-		v, err := Query(ctx, s.loop, func() replicaSnapshot { return snapshotOf(s.replica) })
-		snap = v
-		return err
+	c := &collector{read: func(context.Context) error {
+		s.mu.Lock()
+		snap = snapshotOf(s.replica)
+		s.mu.Unlock()
+		return nil
 	}}
 	c.metrics = replicaMetrics(labels, &snap, s.Dropped.Load)
 	return c

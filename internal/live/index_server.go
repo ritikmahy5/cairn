@@ -26,6 +26,9 @@ type IndexServer struct {
 	cairnv1.UnimplementedIndexServiceServer
 	replySinks
 
+	// mu is held for each call into the replica, so its metrics can be
+	// read between calls without queueing behind a busy loop.
+	mu      sync.Mutex
 	replica *index.Replica
 	loop    *Loop
 }
@@ -51,8 +54,26 @@ const sinkQueue = 1024
 // Run must be called for it to make progress.
 func NewIndexServer(replica *index.Replica, clock *Clock) *IndexServer {
 	s := &IndexServer{replica: replica, replySinks: replySinks{sinks: map[sm.NodeID]chan sm.Message{}}}
-	s.loop = NewLoop(clock, replica.Tick, replica.NextTick, s.route, 4096)
+	s.loop = NewLoop(clock, s.tick, s.nextTick, s.route, 4096)
 	return s
+}
+
+func (s *IndexServer) handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replica.Handle(now, from, m)
+}
+
+func (s *IndexServer) tick(now sm.Time) []sm.Envelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replica.Tick(now)
+}
+
+func (s *IndexServer) nextTick() (sm.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replica.NextTick()
 }
 
 // Run drives the replica until ctx ends.
@@ -96,7 +117,7 @@ func (s *replySinks) unregister(id sm.NodeID) {
 // Ingest implements IndexService.
 func (s *IndexServer) Ingest(stream cairnv1.IndexService_IngestServer) error {
 	return serveIngest(stream, &s.replySinks, func(ctx context.Context, from sm.NodeID, m sm.Message) error {
-		return s.loop.Deliver(ctx, s.replica.Handle, from, m)
+		return s.loop.Deliver(ctx, s.handle, from, m)
 	})
 }
 
@@ -161,7 +182,7 @@ func (s *IndexServer) LongestPrefix(ctx context.Context, req *cairnv1.LongestPre
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "longest prefix: %v", err)
 	}
-	if err := s.loop.Deliver(ctx, s.replica.Handle, id, l); err != nil {
+	if err := s.loop.Deliver(ctx, s.handle, id, l); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
 	select {
