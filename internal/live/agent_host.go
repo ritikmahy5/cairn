@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,9 @@ type RouterClients func(node sm.NodeID) (cairnv1.RouterServiceClient, error)
 // batches and sends fresh load samples, so a drop costs what a lost packet
 // costs in simulation.
 type AgentHost struct {
+	// mu is held for each call into the agent, so its counters can be
+	// read between calls without queueing behind a busy loop.
+	mu       sync.Mutex
 	agent    *agent.Agent
 	loop     *Loop
 	clock    *Clock
@@ -63,8 +67,43 @@ func NewAgentHost(a *agent.Agent, clock *Clock, replicas IndexClients, routers R
 	members membership.Membership, registry sm.NodeID, log *slog.Logger) *AgentHost {
 	h := &AgentHost{agent: a, clock: clock, replicas: replicas, routers: routers, members: members, registry: registry,
 		log: log, out: map[streamKey]chan sm.Message{}, renewal: make(chan sm.LeaseRenew, 1), ctx: context.Background()}
-	h.loop = NewLoop(clock, a.Tick, a.NextTick, h.send, 4096)
+	h.loop = NewLoop(clock, h.tick, h.nextTick, h.send, 4096)
 	return h
+}
+
+func (h *AgentHost) handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agent.Handle(now, from, m)
+}
+
+func (h *AgentHost) tick(now sm.Time) []sm.Envelope {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agent.Tick(now)
+}
+
+func (h *AgentHost) nextTick() (sm.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.agent.NextTick()
+}
+
+// AgentCounters is a reading of an agent's counters.
+type AgentCounters struct {
+	Stats   agent.Stats
+	Pending uint64 // mutations waiting to be batched
+	Unacked uint64 // mutations sent but not yet acknowledged by every replica
+}
+
+// Counters reads the agent's counters between two of its calls. It does
+// not go through the loop, so it returns at once even when the loop has
+// a long queue.
+func (h *AgentHost) Counters() AgentCounters {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, u := h.agent.Backlog()
+	return AgentCounters{Stats: h.agent.Stats(), Pending: p, Unacked: u}
 }
 
 // Loop returns the loop driving the agent; engine events and load reports
@@ -82,12 +121,20 @@ func (h *AgentHost) Run(ctx context.Context) {
 
 // OnEngineEvent passes one engine cache event to the agent.
 func (h *AgentHost) OnEngineEvent(ctx context.Context, ev agent.EngineEvent) error {
-	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope { return h.agent.OnEngineEvent(now, ev) })
+	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.agent.OnEngineEvent(now, ev)
+	})
 }
 
 // ReportLoad sends the worker's load to every router.
 func (h *AgentHost) ReportLoad(ctx context.Context, l agent.Load) error {
-	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope { return h.agent.ReportLoad(now, l) })
+	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.agent.ReportLoad(now, l)
+	})
 }
 
 func (h *AgentHost) send(envs []sm.Envelope) {
@@ -190,7 +237,7 @@ func (h *AgentHost) ingestOnce(ctx context.Context, node sm.NodeID, ch chan sm.M
 				recvErr <- err
 				return
 			}
-			if err := h.loop.Deliver(ctx, h.agent.Handle, node, m); err != nil {
+			if err := h.loop.Deliver(ctx, h.handle, node, m); err != nil {
 				recvErr <- err
 				return
 			}
