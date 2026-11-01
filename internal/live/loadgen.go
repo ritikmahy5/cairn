@@ -72,7 +72,6 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	type genWorker struct {
 		id    sm.WorkerID
 		index int // in the whole fleet
-		agent *agent.Agent
 		host  *AgentHost
 	}
 	var workers []*genWorker
@@ -80,7 +79,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		id := fleet[i]
 		a := agent.New(setup.Agent(c, id, incarnation, smap.Map, nil, "registry"))
 		h := NewAgentHost(a, clock, clients[i%conns], nil, rc.Members, "registry", rc.Log.With("worker", id))
-		workers = append(workers, &genWorker{id: id, index: i, agent: a, host: h})
+		workers = append(workers, &genWorker{id: id, index: i, host: h})
 	}
 	if !rc.StartAt.IsZero() {
 		if late := time.Since(rc.StartAt); late > 0 {
@@ -124,26 +123,22 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	}
 
 	// Sample the agents once a second until offering ends and the backlog
-	// drains, or the drain period runs out.
-	sample := func() (results.LoadBucket, error) {
+	// drains, or the drain period runs out. The counters are read without
+	// queueing behind the agents' loops: busy loops would hold a sample
+	// for as long as their queues take to drain, and the sample would
+	// carry the time it started rather than the time it was read.
+	sample := func() results.LoadBucket {
 		b := results.LoadBucket{TNs: int64(clock.Now() - start)}
 		for _, w := range workers {
-			v, err := Query(ctx, w.host.Loop(), func() [4]uint64 {
-				p, u := w.agent.Backlog()
-				s := w.agent.Stats()
-				return [4]uint64{s.Mutations, p, u, s.BufferOverflow}
-			})
-			if err != nil {
-				return b, err
-			}
-			b.Offered += v[0]
-			b.Pending += v[1]
-			b.Unacked += v[2]
-			b.Overflow += v[3]
+			c := w.host.Counters()
+			b.Offered += c.Stats.Mutations
+			b.Pending += c.Pending
+			b.Unacked += c.Unacked
+			b.Overflow += c.Stats.BufferOverflow
 			b.Dropped += w.host.Dropped.Load()
 		}
 		b.Acked = b.Offered - b.Pending - b.Unacked
-		return b, nil
+		return b
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -166,12 +161,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 		case <-drainBy:
 			done = true
 		case <-tick.C:
-			b, err := sample()
-			if err != nil {
-				stopOffering()
-				gens.Wait()
-				return nil, err
-			}
+			b := sample()
 			out.Series = append(out.Series, b)
 			if !offering && b.Pending+b.Unacked == 0 {
 				done = true
@@ -187,10 +177,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	}
 	var invalid uint64
 	for _, w := range workers {
-		s, err := Query(ctx, w.host.Loop(), w.agent.Stats)
-		if err != nil {
-			return nil, err
-		}
+		s := w.host.Counters().Stats
 		invalid += s.UnknownParent + s.UnknownBlock + s.InvalidEvents
 	}
 	inv := results.Invariant{Name: "agents-followed-events", Passed: invalid == 0}
