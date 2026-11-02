@@ -123,18 +123,19 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	}
 
 	// Sample the agents once a second until offering ends and the backlog
-	// drains, or the drain period runs out. The counters are read without
-	// queueing behind the agents' loops: busy loops would hold a sample
-	// for as long as their queues take to drain, and the sample would
-	// carry the time it started rather than the time it was read.
+	// drains, or the drain period runs out. Each agent's counters are read
+	// as its last call left them, without waiting for the agent: waiting
+	// for every agent in turn would hold a sample for as long as the busy
+	// ones take, and the sample would carry the time it started rather
+	// than the time it was read.
 	sample := func() results.LoadBucket {
 		b := results.LoadBucket{TNs: int64(clock.Now() - start)}
 		for _, w := range workers {
-			c := w.host.Counters()
-			b.Offered += c.Stats.Mutations
+			c := w.host.Load()
+			b.Offered += c.Offered
 			b.Pending += c.Pending
 			b.Unacked += c.Unacked
-			b.Overflow += c.Stats.BufferOverflow
+			b.Overflow += c.Overflow
 			b.Dropped += w.host.Dropped.Load()
 		}
 		b.Acked = b.Offered - b.Pending - b.Unacked
