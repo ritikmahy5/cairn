@@ -29,8 +29,8 @@ type RouterClients func(node sm.NodeID) (cairnv1.RouterServiceClient, error)
 // batches and sends fresh load samples, so a drop costs what a lost packet
 // costs in simulation.
 type AgentHost struct {
-	// mu is held for each call into the agent, so its counters can be
-	// read between calls without queueing behind a busy loop.
+	// mu is held for each call into the agent; each call that can change
+	// the agent's counters publishes them to published before releasing it.
 	mu       sync.Mutex
 	agent    *agent.Agent
 	loop     *Loop
@@ -44,6 +44,8 @@ type AgentHost struct {
 	ctx     context.Context
 	out     map[streamKey]chan sm.Message // used only on the loop goroutine
 	renewal chan sm.LeaseRenew
+
+	published struct{ offered, pending, unacked, overflow atomic.Uint64 }
 
 	Dropped       atomic.Uint64 // messages dropped before reaching a stream
 	StreamErrors  atomic.Uint64 // streams that broke and were reopened
@@ -71,16 +73,27 @@ func NewAgentHost(a *agent.Agent, clock *Clock, replicas IndexClients, routers R
 	return h
 }
 
-func (h *AgentHost) handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+// call runs f, a call into the agent, under the lock, and publishes the
+// counters it may have changed.
+func (h *AgentHost) call(f func() []sm.Envelope) []sm.Envelope {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.agent.Handle(now, from, m)
+	out := f()
+	p, u := h.agent.Backlog()
+	s := h.agent.Stats()
+	h.published.offered.Store(s.Mutations)
+	h.published.pending.Store(p)
+	h.published.unacked.Store(u)
+	h.published.overflow.Store(s.BufferOverflow)
+	return out
+}
+
+func (h *AgentHost) handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
+	return h.call(func() []sm.Envelope { return h.agent.Handle(now, from, m) })
 }
 
 func (h *AgentHost) tick(now sm.Time) []sm.Envelope {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.agent.Tick(now)
+	return h.call(func() []sm.Envelope { return h.agent.Tick(now) })
 }
 
 func (h *AgentHost) nextTick() (sm.Time, bool) {
@@ -96,14 +109,33 @@ type AgentCounters struct {
 	Unacked uint64 // mutations sent but not yet acknowledged by every replica
 }
 
-// Counters reads the agent's counters between two of its calls. It does
-// not go through the loop, so it returns at once even when the loop has
-// a long queue.
+// Counters reads the agent's counters between two of its calls. It waits
+// for a call in progress to finish; Load does not.
 func (h *AgentHost) Counters() AgentCounters {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	p, u := h.agent.Backlog()
 	return AgentCounters{Stats: h.agent.Stats(), Pending: p, Unacked: u}
+}
+
+// LoadCounters are the counters a load generator samples.
+type LoadCounters struct {
+	Offered  uint64 // mutations the agent has generated
+	Pending  uint64 // waiting to be batched
+	Unacked  uint64 // sent but not yet acknowledged by every replica
+	Overflow uint64 // dropped because the agent's buffer was full
+}
+
+// Load returns the counters as the last call into the agent left them.
+// It never waits: in a process with many busy agents, waiting for each
+// one in turn, even briefly, can take longer than the sampling interval.
+func (h *AgentHost) Load() LoadCounters {
+	return LoadCounters{
+		Offered:  h.published.offered.Load(),
+		Pending:  h.published.pending.Load(),
+		Unacked:  h.published.unacked.Load(),
+		Overflow: h.published.overflow.Load(),
+	}
 }
 
 // Loop returns the loop driving the agent; engine events and load reports
@@ -122,18 +154,14 @@ func (h *AgentHost) Run(ctx context.Context) {
 // OnEngineEvent passes one engine cache event to the agent.
 func (h *AgentHost) OnEngineEvent(ctx context.Context, ev agent.EngineEvent) error {
 	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return h.agent.OnEngineEvent(now, ev)
+		return h.call(func() []sm.Envelope { return h.agent.OnEngineEvent(now, ev) })
 	})
 }
 
 // ReportLoad sends the worker's load to every router.
 func (h *AgentHost) ReportLoad(ctx context.Context, l agent.Load) error {
 	return h.loop.Do(ctx, func(now sm.Time) []sm.Envelope {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return h.agent.ReportLoad(now, l)
+		return h.call(func() []sm.Envelope { return h.agent.ReportLoad(now, l) })
 	})
 }
 
