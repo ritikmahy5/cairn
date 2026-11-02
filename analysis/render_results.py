@@ -26,9 +26,10 @@ import statistics
 import sys
 from pathlib import Path
 
+from crossover import window_samples
 from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_BOUND, applied_per_s,
-                  batch_limits, bootstrap_ci, dispatch_shortfall, load_runs, load_state, lookup_load,
-                  only_lost_requests, timeout_share, unrouted_fraction)
+                  batch_limits, bootstrap_ci, copy_load_state, dispatch_shortfall, load_runs, load_state,
+                  lookup_load, only_lost_requests, timeout_share, unrouted_fraction)
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
@@ -201,6 +202,65 @@ def scaling_rows(results: Path, cairn_sim: str, points=SCALING) -> list:
     return lines
 
 
+# Index scaling with the load generator on machines of its own: a full copy
+# of the index in each of two routers against 16 shards, at the same points,
+# grouped by how the load was generated (processes, the machines they ran
+# on, connections per replica) so that only runs made the same way share a
+# row. Only runs of CROSSOVER_BUILD are shown: earlier builds had defects
+# that changed these rates. A copy must apply every mutation, so a full
+# copy's rate is its slowest copy's; shards' rates add up. README rows only.
+CROSSOVER_BUILD = "577dfab"
+CROSSOVER = [(1024, 2500), (4096, 500), (4096, 2500)]
+
+
+def crossover_rows(results: Path, cairn_sim: str) -> list:
+    runs, _ = load_runs(results / "index-scaling-crossover", False, cairn_sim)
+    groups = {}
+    for r in runs:
+        s = r["summary"]
+        labels = s["extra"]["labels"]
+        workers = labels["workers"]
+        rate = s["extra"]["configured_per_s"] // workers
+        if not r["manifest"]["git_commit"].startswith(CROSSOVER_BUILD) or (workers, rate) not in CROSSOVER:
+            continue
+        full = labels["policy"] == "full_replica"
+        parts = s["extra"].get("load_parts") or []
+        design = (f"full copy of the index in each of {labels['index_nodes']} routers, "
+                  f"{labels.get('full_replica_threads', 1)} apply goroutines each" if full
+                  else f"{labels['index_shards']} shards, {labels['replicas']} replica each")
+        load = (len(parts), len({p["host"] for p in parts}), s["extra"].get("load_connections", 1))
+        key = (workers, rate, load, not full, design) + batch_limits(r["dir"])
+        groups.setdefault(key, []).append(r)
+    lines = []
+    for key in sorted(groups):
+        (workers, rate, (processes, machines, conns), _, design, most, delay) = key
+        rs = sorted(groups[key], key=lambda r: r["manifest"]["seed"])
+        full = rs[0]["summary"]["extra"]["labels"]["policy"] == "full_replica"
+        states = [(copy_load_state if full else load_state)(r["summary"]) for r in rs]
+        measured = [r for r, st in zip(rs, states) if st != GENERATOR_BOUND]
+        applied = [(min if full else sum)(n["applied_per_s"] for n in r["summary"]["replicas"]) for r in measured]
+        offered = [r["summary"]["offered_per_s"] for r in measured]
+        ended = ", ".join(f"{s} in {states.count(s)}" for s in (KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND) if s in states)
+        samples = sorted(window_samples(r) for r in rs)
+        if not measured:
+            value = f"not measured: generator-bound in all {len(rs)} runs"
+        elif len(rs) == 1:
+            value = f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered ({states[0]})"
+        else:
+            which = f"{len(rs)} runs" if len(measured) == len(rs) else f"the {len(measured)} runs not generator-bound"
+            value = (f"{statistics.median(applied):,.0f}/s of {statistics.median(offered):,.0f}/s offered, medians of "
+                     f"{which} ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
+        value += f"; load samples taken in the window (one is due each second): {', '.join(dict.fromkeys(samples))}"
+        setting = (f"{design}, {workers:,} workers x {rate:,} mutations/s each, "
+                   f"batches of up to {most:,} mutations or {delay} ms")
+        metric = "mutations applied by the slowest copy" if full else "mutations applied by all shards together"
+        mode = (f"live, index on one machine, load from {processes} processes on {machines} other "
+                f"machine{'s' if machines > 1 else ''}, {conns} connections per replica each")
+        ids = ", ".join(f"`{r['dir'].name}`" for r in rs)
+        lines.append(("index-scaling-crossover", f"| index-scaling | {setting} | {metric} | {value} | {mode} | {ids} |"))
+    return lines
+
+
 TRACE = "traces/mooncake/mooncake_trace.jsonl"
 
 
@@ -247,7 +307,7 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
     if rows is not None:
         return out
-    return out + scaling_rows(results, cairn_sim) + recovery_rows(results) + trace_rows()
+    return out + scaling_rows(results, cairn_sim) + crossover_rows(results, cairn_sim) + recovery_rows(results) + trace_rows()
 
 
 # Live segment-length and hot-segment runs, for
