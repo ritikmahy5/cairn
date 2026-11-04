@@ -1,0 +1,22 @@
+# Does spreading the index over more machines raise what it can apply?
+# 16 shards with one replica each, 4,096 workers at three rates, three
+# seeds each. Run it with the index machines' CPUs capped (INDEX_CPU_LIMIT
+# in deploy/live-two-host.sh), once with the index on one machine and once
+# spread over two, with the same load generator setup, so that the index
+# machines rather than the load are the limit and the runs differ only in
+# how many machines the index has. full-replica.yaml holds the same points
+# for a full copy of the index in each router.
+experiment: index-scaling-hosts
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 16, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [500, 1000, 1500]

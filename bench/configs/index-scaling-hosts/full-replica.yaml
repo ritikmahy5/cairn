@@ -1,0 +1,17 @@
+# The points of sharded.yaml for a full copy of the index in each of two
+# routers, each copy applied by 16 goroutines. Run it the same way as
+# sharded.yaml: with the index on two machines each router gets one.
+experiment: index-scaling-hosts
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 500, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: full_replica, full_replica_threads: 16 }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [500, 1000, 1500]
