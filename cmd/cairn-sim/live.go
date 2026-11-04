@@ -33,6 +33,7 @@ type partRecord struct {
 	results.LoadPart
 	Workers     [2]int              `json:"workers"` // [first, last+1) in the fleet
 	MapEpoch    uint64              `json:"map_epoch"`
+	IndexHosts  []string            `json:"index_hosts,omitempty"`
 	Transport   live.TransportStats `json:"transport"`
 	Connections int                 `json:"connections"`
 	FinishedAt  string              `json:"finished_at"`
@@ -186,7 +187,7 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	if lo.parts > 0 {
 		lo2, hi, _ := live.PartRange(cfg.Fleet.Workers, lo.part, lo.parts)
 		rec := partRecord{LoadPart: results.LoadPart{Part: lo.part, Parts: lo.parts, StartUnixNs: out.StartUnixNs, OfferEndNs: out.OfferEndNs},
-			Workers: [2]int{lo2, hi}, MapEpoch: out.MapEpoch, Transport: out.Transport, Connections: max(1, lo.connections),
+			Workers: [2]int{lo2, hi}, MapEpoch: out.MapEpoch, IndexHosts: out.IndexHosts, Transport: out.Transport, Connections: max(1, lo.connections),
 			FinishedAt: time.Now().UTC().Format(time.RFC3339)}
 		if err := run.WriteJSON("part.json", rec); err != nil {
 			return "", "", err
@@ -202,7 +203,7 @@ func runLoadGen(ctx context.Context, cfg *config.Config, run *results.Run, lo li
 	if err != nil {
 		return "", "", err
 	}
-	summary := loadSummary(cfg, out.Series, scrapes, out.StartUnixNs, out.OfferEndNs, out.MapEpoch, out.Transport, max(1, lo.connections))
+	summary := loadSummary(cfg, out.Series, scrapes, out.StartUnixNs, out.OfferEndNs, out.MapEpoch, out.IndexHosts, out.Transport, max(1, lo.connections))
 	if err := run.Finish(time.Now(), summary); err != nil {
 		return "", "", err
 	}
@@ -224,12 +225,15 @@ func writeSeries(run *results.Run, series []results.LoadBucket) error {
 
 // loadSummary is a load-generator run's summary.
 func loadSummary(cfg *config.Config, series []results.LoadBucket, scrapes []results.Scrape, startUnixNs, offerEndNs int64,
-	epoch uint64, transport live.TransportStats, connections int) results.LoadSummary {
+	epoch uint64, indexHosts []string, transport live.TransportStats, connections int) results.LoadSummary {
 	summary := results.ComputeLoadSummary(series, scrapes, cfg, startUnixNs, offerEndNs)
 	summary.Extra["labels"] = labels(cfg)
 	summary.Extra["map_epoch"] = epoch
 	summary.Extra["transport"] = transport
 	summary.Extra["load_connections"] = connections
+	if len(indexHosts) > 0 {
+		summary.Extra["index_hosts"] = indexHosts
+	}
 	// What the generator was asked to offer; offered_per_s below it means
 	// the generator, not the index, was the limit.
 	summary.Extra["configured_per_s"] = float64(cfg.Fleet.Workers) * cfg.Workload.Mutations.RatePerWorker

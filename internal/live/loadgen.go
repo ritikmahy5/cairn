@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"fmt"
+	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,8 +23,9 @@ type LoadGenOutput struct {
 	Series      []results.LoadBucket
 	Invariants  []results.Invariant
 	MapEpoch    uint64
-	StartUnixNs int64 // when the run's clock read zero
-	OfferEndNs  int64 // when offering stopped, since the start
+	IndexHosts  []string // the machines that served the index, from the shard map
+	StartUnixNs int64    // when the run's clock read zero
+	OfferEndNs  int64    // when offering stopped, since the start
 	Transport   TransportStats
 }
 
@@ -64,6 +67,10 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	if err := sameConfig(ctx, rc, smap.Map.Epoch(), nil); err != nil {
 		return nil, err
 	}
+	indexHosts, err := hostsOf(smap.Addrs)
+	if err != nil {
+		return nil, err
+	}
 	clock := NewClock()
 	// Seconds are fine-grained enough: a run against the same replicas
 	// cannot start in the same second the previous one did, since every
@@ -93,7 +100,7 @@ func LoadGen(ctx context.Context, rc RunConfig) (*LoadGenOutput, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	start := clock.Now()
-	out := &LoadGenOutput{MapEpoch: smap.Map.Epoch(), StartUnixNs: int64(start)}
+	out := &LoadGenOutput{MapEpoch: smap.Map.Epoch(), IndexHosts: indexHosts, StartUnixNs: int64(start)}
 	var hosts sync.WaitGroup
 	for _, w := range workers {
 		hosts.Go(func() { w.host.Run(ctx) })
@@ -267,4 +274,19 @@ func chainEvent(w sm.WorkerID, k uint64, blocks, bs int) agent.EngineEvent {
 		toks[j] = uint32(z ^ z>>31)
 	}
 	return agent.EngineEvent{Kind: agent.BlocksStored, BlockHashes: chainHashes(k, blocks), TokenIDs: toks, BlockSize: uint32(bs)}
+}
+
+// hostsOf is the sorted, distinct hosts of addrs (host:port each), so a
+// run records how many machines its index was spread over.
+func hostsOf(addrs map[sm.NodeID]string) ([]string, error) {
+	var hosts []string
+	for n, a := range addrs {
+		h, _, err := net.SplitHostPort(a)
+		if err != nil {
+			return nil, fmt.Errorf("live: shard map address %q of %s: %w", a, n, err)
+		}
+		hosts = append(hosts, h)
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts), nil
 }
