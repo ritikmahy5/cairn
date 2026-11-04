@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,8 +106,8 @@ func mergeParts(root string, dirs []string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	// The parts must be one run: the same configuration, build, shard map
-	// and connections, each feeding its own slice of the fleet.
+	// The parts must be one run: the same configuration, build, shard map,
+	// index machines and connections, each feeding its own slice of the fleet.
 	for _, p := range parts {
 		m, f := p.manifest, first.manifest
 		switch {
@@ -116,6 +117,8 @@ func mergeParts(root string, dirs []string) (string, string, error) {
 			return "", "", fmt.Errorf("%s: built from %s (modified %v), part 1 from %s (modified %v)", p.dir, m.GitCommit, m.GitDirty, f.GitCommit, f.GitDirty)
 		case p.rec.MapEpoch != first.rec.MapEpoch:
 			return "", "", fmt.Errorf("%s: shard-map epoch %d, part 1's %d", p.dir, p.rec.MapEpoch, first.rec.MapEpoch)
+		case !slices.Equal(p.rec.IndexHosts, first.rec.IndexHosts):
+			return "", "", fmt.Errorf("%s: index on %v, part 1's on %v", p.dir, p.rec.IndexHosts, first.rec.IndexHosts)
 		case p.rec.Connections != first.rec.Connections:
 			return "", "", fmt.Errorf("%s: %d connections per replica, part 1 %d", p.dir, p.rec.Connections, first.rec.Connections)
 		}
@@ -202,7 +205,7 @@ func mergeParts(root string, dirs []string) (string, string, error) {
 	if err != nil {
 		return run.Dir(), "", err
 	}
-	summary := loadSummary(cfg, series, scrapes, start, offerEnd, first.rec.MapEpoch, transport, first.rec.Connections)
+	summary := loadSummary(cfg, series, scrapes, start, offerEnd, first.rec.MapEpoch, first.rec.IndexHosts, transport, first.rec.Connections)
 	summary.Extra["load_parts"] = listed
 	if err := run.Finish(finished, summary); err != nil {
 		return run.Dir(), "", err

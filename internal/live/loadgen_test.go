@@ -1,6 +1,7 @@
 package live
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ritikmahy5/cairn/internal/keys"
@@ -53,5 +54,19 @@ func TestPartRangesCoverTheFleetOnce(t *testing.T) {
 		if _, _, err := PartRange(bad[0], bad[1], bad[2]); err == nil {
 			t.Errorf("part %d of %d of %d workers: no error", bad[1], bad[2], bad[0])
 		}
+	}
+}
+
+func TestHostsOfListsEachMachineOnce(t *testing.T) {
+	got, err := hostsOf(map[sm.NodeID]string{"replica-0-0": "10.0.0.2:17000", "replica-1-0": "10.0.0.1:17001",
+		"replica-2-0": "10.0.0.2:17002", "replica-3-0": "[fd00::1]:17003"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"10.0.0.1", "10.0.0.2", "fd00::1"}; !slices.Equal(got, want) {
+		t.Fatalf("hosts %v, want %v", got, want)
+	}
+	if _, err := hostsOf(map[sm.NodeID]string{"replica-0-0": "10.0.0.2"}); err == nil {
+		t.Fatal("an address without a port was accepted")
 	}
 }

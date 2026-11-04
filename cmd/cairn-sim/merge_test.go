@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func writePart(t *testing.T, root string, resolved []byte, i, n, lo, hi int, sta
 		t.Fatal(err)
 	}
 	rec := partRecord{LoadPart: results.LoadPart{Part: i, Parts: n, StartUnixNs: start.UnixNano(), OfferEndNs: int64(6 * time.Second)},
-		Workers: [2]int{lo, hi}, MapEpoch: 1, Transport: live.TransportStats{AgentStreamErrors: 1}, Connections: 1,
+		Workers: [2]int{lo, hi}, MapEpoch: 1, IndexHosts: []string{"10.0.0.1", "10.0.0.2"}, Transport: live.TransportStats{AgentStreamErrors: 1}, Connections: 1,
 		FinishedAt: start.Add(8 * time.Second).UTC().Format(time.RFC3339)}
 	if err := run.WriteJSON("part.json", rec); err != nil {
 		t.Fatal(err)
@@ -108,6 +109,21 @@ func TestMergeJoinsPartsIntoARunThatChecks(t *testing.T) {
 	if strings.Join(m.Host.NodeNames, " ") != "node1 node2" || !strings.Contains(m.Notes, "load from 2 processes") {
 		t.Fatalf("merged manifest host %v, notes %q", m.Host.NodeNames, m.Notes)
 	}
+	var s struct {
+		Extra struct {
+			IndexHosts []string `json:"index_hosts"`
+		} `json:"extra"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Extra.IndexHosts, " "); got != "10.0.0.1 10.0.0.2" {
+		t.Fatalf("merged summary has the index on %q, want both parts' 10.0.0.1 10.0.0.2", got)
+	}
 }
 
 func TestMergeRefusesPartsOfDifferentRuns(t *testing.T) {
@@ -129,6 +145,18 @@ func TestMergeRefusesPartsOfDifferentRuns(t *testing.T) {
 		{"a gap in the fleet", func(d string) []string {
 			return []string{writePart(t, d, resolved, 1, 2, 0, 4, start), writePart(t, d, resolved, 2, 2, 5, 10, start)}
 		}, "expected the slice from 4"},
+		{"another index", func(d string) []string {
+			p2 := writePart(t, d, resolved, 2, 2, 5, 10, start)
+			path := filepath.Join(p2, "part.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(data), `"10.0.0.2"`, `"10.0.0.3"`, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return []string{writePart(t, d, resolved, 1, 2, 0, 5, start), p2}
+		}, "index on [10.0.0.1 10.0.0.3]"},
 		{"a missing part", func(d string) []string { return []string{writePart(t, d, resolved, 1, 2, 0, 5, start)} }, "parts 1 to 2"},
 		{"not a part", func(d string) []string {
 			dir := writePart(t, d, resolved, 1, 1, 0, 10, start)
