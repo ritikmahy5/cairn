@@ -32,26 +32,41 @@ invariant and so are never cited here: with anti-entropy off, cutting
 every agent off from the index for 5 s or more (longer than the agents'
 replay buffers last) left the index permanently missing entries.
 
-The index-scaling rows come from two setups. Rows whose mode says
-"every process on one 128-core machine" are a sweep with everything on
-one machine over loopback, made with an earlier build, before a fix to
-how replicas schedule their timer work; they have not been rerun since. Rows whose mode says "load from N
-processes" were made with the current build and compare, at the same
-loads and with the load generated the same way, a full copy of the index
-kept in each of two routers against 16 shards: etcd and every index
-process (the 16 shard replicas, or the two routers holding full copies)
-share one machine, and the simulated workers' agents run in N load
-generator processes on other machines. At 4,096 workers x 2,500
-mutations/s each, the two full copies keep up with every way of
-generating the load shown. The 16 shards fall behind when the load comes
-from three machines and keep up when it is spread over four, at the same
-number of connections per shard: the shortfall on three machines came
-from how the load was generated, not from the index. The four-machine
-result rests on few clean runs: in two of its three runs the load
-generator missed some of its once-a-second samples (the table shows how
-many it took), a sign that its processes were strained. All 16 shards
-share one machine, so none of this tests shards spread over machines,
-which is what sharding is for.
+The index-scaling rows come from three setups. Rows whose mode says "every
+process on one 128-core machine" are a sweep with everything on one
+machine over loopback, made with an earlier build, before a fix to how
+replicas schedule their timer work; they have not been rerun since. Rows
+whose mode says "index on one machine, load from N processes" were made
+with the current build and compare, at the same loads and with the load
+generated the same way, a full copy of the index kept in each of two
+routers against 16 shards: etcd and every index process (the 16 shard
+replicas, or the two routers holding full copies) share one machine, and
+the simulated workers' agents run in N load generator processes on other
+machines. At 4,096 workers x 2,500 mutations/s each, the two full copies
+keep up with every way of generating the load shown. The 16 shards fall
+behind when the load comes from three machines, keep up when it is spread
+over four, and fall behind again in two of three runs when it is spread
+over five, runs in which the load generator took every one of its
+once-a-second samples (the table shows how many each took; missing samples
+are a sign its processes were strained). At that load, 16 shards on one
+machine are at their limit and whether they keep up depends on how the
+load arrives.
+
+Rows whose mode says "index spread over N machines" test what sharding is
+for, spreading the index over machines. The index processes on each index
+machine are held to a few CPUs, so that one machine runs out at a load the
+load machines can offer, and the same index runs on one such machine or on
+two: the 16 shards are dealt out half to each machine, and each of the two
+full copies gets a machine of its own. At the highest load, a second
+machine about doubled what both designs applied: the 16 shards then kept
+up (so they may take more), and the full copies fell only slightly behind.
+Held to the same CPUs on one machine, each full copy applied about as much
+as all 16 shards together, so at these loads sharding has not shown an
+ingest advantage that one full copy per machine does not also get; that
+would take a load beyond what one copy on one machine can apply. Three
+planned runs, all of 16 shards at 4,096 x 1,000, never ran because some of
+their load processes did not start in time, so those rows rest on fewer
+runs.
 
 <!-- results:begin -->
 | Experiment | Setting | Metric | Value | Mode | Source |
@@ -96,8 +111,22 @@ which is what sharding is for.
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 9,554,136/s of 10,414,028/s offered, medians of 3 runs (falls behind in 3); applied 9,293,393-9,745,299/s; load samples taken in the window (one is due each second): 54/60, 60/60 | live, index on one machine, load from 3 processes on 3 other machines, 16 connections per replica each | `20261102T030556Z-577dfab-1-4-3848cf`, `20261102T031556Z-577dfab-2-8-37fe7b`, `20261102T031939Z-577dfab-3-12-c3bd38` |
 | index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 10,399,227/s of 10,238,271/s offered, medians of 3 runs (keeps up in 3); applied 10,241,552-10,401,694/s; load samples taken in the window (one is due each second): 60/60 | live, index on one machine, load from 4 processes on 4 other machines, 24 connections per replica each | `20261102T082941Z-577dfab-1-4-8d4a88`, `20261102T083321Z-577dfab-2-8-afc002`, `20261102T084432Z-577dfab-3-12-393400` |
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 10,233,886/s of 10,199,476/s offered, medians of 3 runs (keeps up in 3); applied 10,178,303-10,389,411/s; load samples taken in the window (one is due each second): 43/60, 56/60, 60/60 | live, index on one machine, load from 4 processes on 4 other machines, 24 connections per replica each | `20261102T082557Z-577dfab-1-4-3848cf`, `20261102T083658Z-577dfab-2-8-37fe7b`, `20261102T084048Z-577dfab-3-12-c3bd38` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 10,372,645/s of 10,238,959/s offered, medians of 3 runs (keeps up in 3); applied 10,347,229-10,480,881/s; load samples taken in the window (one is due each second): 60/60 | live, index on one machine, load from 5 processes on 5 other machines, 19 connections per replica each | `20261104T144242Z-577dfab-1-4-8d4a88`, `20261104T144740Z-577dfab-2-8-afc002`, `20261104T150529Z-577dfab-3-12-393400` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 10,156,908/s of 10,236,261/s offered, medians of 3 runs (keeps up in 1, falls behind in 2); applied 9,744,316-10,225,237/s; load samples taken in the window (one is due each second): 57/60, 60/60 | live, index on one machine, load from 5 processes on 5 other machines, 19 connections per replica each | `20261104T143604Z-577dfab-1-4-3848cf`, `20261104T145241Z-577dfab-2-8-37fe7b`, `20261104T145807Z-577dfab-3-12-c3bd38` |
 | index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 10,344,915/s of 10,237,851/s offered, medians of 3 runs (keeps up in 3); applied 10,279,373-10,439,045/s; load samples taken in the window (one is due each second): 60/60 | live, index on one machine, load from 6 processes on 3 other machines, 16 connections per replica each | `20261102T044349Z-577dfab-1-4-8d4a88`, `20261102T044747Z-577dfab-2-8-afc002`, `20261102T050101Z-577dfab-3-12-393400` |
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 2,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 8,622,288/s of 10,238,389/s offered, medians of 3 runs (falls behind in 3); applied 8,496,845-8,663,056/s; load samples taken in the window (one is due each second): 60/60 | live, index on one machine, load from 6 processes on 3 other machines, 16 connections per replica each | `20261102T043843Z-577dfab-1-4-3848cf`, `20261102T045134Z-577dfab-2-8-37fe7b`, `20261102T045621Z-577dfab-3-12-c3bd38` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,046,764/s of 2,045,414/s offered, medians of 3 runs (keeps up in 3); applied 2,031,662-2,058,614/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T152902Z-d27f065-1-1-2954b8`, `20261104T164607Z-d27f065-2-4-61f311`, `20261104T180716Z-d27f065-3-7-2f5363` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,046,052/s of 2,044,973/s offered, medians of 3 runs (keeps up in 3); applied 2,045,664-2,049,085/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T152330Z-d27f065-1-1-2954b8`, `20261104T170840Z-d27f065-2-4-61f311`, `20261104T180220Z-d27f065-3-7-2f5363` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,174,944/s of 4,095,914/s offered, medians of 3 runs (falls behind in 3); applied 2,870,316-3,205,119/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T154928Z-d27f065-1-2-eecda8`, `20261104T173136Z-d27f065-2-5-186a63`, `20261104T183043Z-d27f065-3-8-be10a5` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 4,092,806/s of 4,096,264/s offered, medians of 3 runs (keeps up in 3); applied 4,079,290-4,100,898/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T154436Z-d27f065-1-2-eecda8`, `20261104T172729Z-d27f065-2-5-186a63`, `20261104T185532Z-d27f065-3-8-be10a5` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,910,540/s of 6,142,242/s offered, medians of 3 runs (falls behind in 3); applied 2,877,462-2,983,400/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T161252Z-d27f065-1-3-80c1a3`, `20261104T174702Z-d27f065-2-6-e0636f`, `20261104T191754Z-d27f065-3-9-466542` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 5,952,507/s of 6,142,125/s offered, medians of 3 runs (falls behind in 3); applied 5,931,246-6,195,986/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T160205Z-d27f065-1-3-80c1a3`, `20261104T174219Z-d27f065-2-6-e0636f`, `20261104T191323Z-d27f065-3-9-466542` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 2,058,425/s of 2,045,147/s offered, medians of 3 runs (keeps up in 3); applied 2,058,324-2,080,570/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T151047Z-d27f065-1-1-972999`, `20261104T165827Z-d27f065-2-4-e20612`, `20261104T181213Z-d27f065-3-7-b875a4` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 2,048,082/s of 2,046,418/s offered, medians of 3 runs (keeps up in 3); applied 2,047,960-2,048,165/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T151732Z-d27f065-1-1-972999`, `20261104T170320Z-d27f065-2-4-e20612`, `20261104T181721Z-d27f065-3-7-b875a4` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 2,599,608/s of 4,096,201/s offered, medians of 2 runs (falls behind in 2); applied 2,571,089-2,628,126/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T155520Z-d27f065-1-2-0af599`, `20261104T183906Z-d27f065-3-8-361b97` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 4,096,878/s of 4,094,578/s offered (keeps up); load samples taken in the window (one is due each second): 59/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T184526Z-d27f065-3-8-361b97` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 3,109,215/s of 6,143,106/s offered, medians of 3 runs (falls behind in 3); applied 3,101,522-3,161,839/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T161915Z-d27f065-1-3-c1dbc0`, `20261104T175404Z-d27f065-2-6-afed02`, `20261104T190002Z-d27f065-3-9-c13729` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 6,153,237/s of 6,155,717/s offered, medians of 3 runs (keeps up in 3); applied 6,147,651-6,167,349/s; load samples taken in the window (one is due each second): 46/60, 58/60, 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T163303Z-d27f065-1-3-c1dbc0`, `20261104T173654Z-d27f065-2-6-afed02`, `20261104T190707Z-d27f065-3-9-c13729` |
 | fault-recovery | an index replica restarts empty | recovery time (reuse back within 5% of fault-free for 30 s) | no measurable drop (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222810Z-cd1c555-2-2-4530ce`, `20261023T222811Z-cd1c555-1-1-53c0fe`, `20261023T222920Z-cd1c555-3-3-ff67ce`, `20261023T222921Z-cd1c555-4-4-6d5dd3`, `20261023T222921Z-cd1c555-5-5-77d8b4` |
 | fault-recovery | half of the batches to one shard lost for 30 s | recovery time (reuse back within 5% of fault-free for 30 s) | no measurable drop (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222320Z-cd1c555-1-1-af7f47`, `20261023T222433Z-cd1c555-2-2-26e615`, `20261023T222433Z-cd1c555-3-3-9285dd`, `20261023T222434Z-cd1c555-4-4-9fe37f`, `20261023T222434Z-cd1c555-5-5-bc2a76` |
 | fault-recovery | agents cut off from one shard for 30 s | recovery time (reuse back within 5% of fault-free for 30 s) | 0 s after the heal (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222201Z-cd1c555-1-1-7ec591`, `20261023T222201Z-cd1c555-2-2-ed4cb6`, `20261023T222314Z-cd1c555-4-4-33f3a8`, `20261023T222314Z-cd1c555-5-5-86210d`, `20261023T222315Z-cd1c555-3-3-f02087` |
