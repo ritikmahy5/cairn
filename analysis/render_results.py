@@ -235,29 +235,94 @@ def crossover_rows(results: Path, cairn_sim: str) -> list:
     for key in sorted(groups):
         (workers, rate, (processes, machines, conns), _, design, most, delay) = key
         rs = sorted(groups[key], key=lambda r: r["manifest"]["seed"])
-        full = rs[0]["summary"]["extra"]["labels"]["policy"] == "full_replica"
-        states = [(copy_load_state if full else load_state)(r["summary"]) for r in rs]
-        measured = [r for r, st in zip(rs, states) if st != GENERATOR_BOUND]
-        applied = [(min if full else sum)(n["applied_per_s"] for n in r["summary"]["replicas"]) for r in measured]
-        offered = [r["summary"]["offered_per_s"] for r in measured]
-        ended = ", ".join(f"{s} in {states.count(s)}" for s in (KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND) if s in states)
-        samples = sorted(window_samples(r) for r in rs)
-        if not measured:
-            value = f"not measured: generator-bound in all {len(rs)} runs"
-        elif len(rs) == 1:
-            value = f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered ({states[0]})"
-        else:
-            which = f"{len(rs)} runs" if len(measured) == len(rs) else f"the {len(measured)} runs not generator-bound"
-            value = (f"{statistics.median(applied):,.0f}/s of {statistics.median(offered):,.0f}/s offered, medians of "
-                     f"{which} ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
-        value += f"; load samples taken in the window (one is due each second): {', '.join(dict.fromkeys(samples))}"
+        value, metric = load_value(rs)
         setting = (f"{design}, {workers:,} workers x {rate:,} mutations/s each, "
                    f"batches of up to {most:,} mutations or {delay} ms")
-        metric = "mutations applied by the slowest copy" if full else "mutations applied by all shards together"
         mode = (f"live, index on one machine, load from {processes} processes on {machines} other "
                 f"machine{'s' if machines > 1 else ''}, {conns} connections per replica each")
         ids = ", ".join(f"`{r['dir'].name}`" for r in rs)
         lines.append(("index-scaling-crossover", f"| index-scaling | {setting} | {metric} | {value} | {mode} | {ids} |"))
+    return lines
+
+
+def load_value(rs) -> tuple:
+    """(value, metric) of one group of load runs made the same way: applied
+    against offered, how the runs ended and how many load samples each
+    took. A generator-bound run is counted but left out of the medians."""
+    full = rs[0]["summary"]["extra"]["labels"]["policy"] == "full_replica"
+    states = [(copy_load_state if full else load_state)(r["summary"]) for r in rs]
+    measured = [r for r, st in zip(rs, states) if st != GENERATOR_BOUND]
+    applied = [(min if full else sum)(n["applied_per_s"] for n in r["summary"]["replicas"]) for r in measured]
+    offered = [r["summary"]["offered_per_s"] for r in measured]
+    ended = ", ".join(f"{s} in {states.count(s)}" for s in (KEEPS_UP, FALLS_BEHIND, GENERATOR_BOUND) if s in states)
+    samples = sorted(window_samples(r) for r in rs)
+    if not measured:
+        value = f"not measured: generator-bound in all {len(rs)} runs"
+    elif len(rs) == 1:
+        value = f"{applied[0]:,.0f}/s of {offered[0]:,.0f}/s offered ({states[0]})"
+    else:
+        which = f"{len(rs)} runs" if len(measured) == len(rs) else f"the {len(measured)} runs not generator-bound"
+        value = (f"{statistics.median(applied):,.0f}/s of {statistics.median(offered):,.0f}/s offered, medians of "
+                 f"{which} ({ended}); applied {min(applied):,.0f}-{max(applied):,.0f}/s")
+    value += f"; load samples taken in the window (one is due each second): {', '.join(dict.fromkeys(samples))}"
+    metric = "mutations applied by the slowest copy" if full else "mutations applied by all shards together"
+    return value, metric
+
+
+# Index scaling with the index spread over one or two machines whose index
+# processes are held to a few CPUs each, so that one machine is the limit
+# at a load the load machines can offer. The CPUs are read from the
+# GOMAXPROCS every index process reported (Go sets it from the CPUs the
+# process may run on), never from the configuration. README rows only.
+HOSTS_BUILD = "d27f065"
+
+
+def index_cpus(run: dict) -> int:
+    """The one GOMAXPROCS every index process of the run reported."""
+    seen = set()
+    for f in (run["dir"] / "metrics").iterdir():
+        text = f.read_text()
+        if "cairn_replica_batches_total" not in text:
+            continue  # not an index process
+        m = re.search(r"^go_sched_gomaxprocs_threads (\S+)$", text, re.M)
+        if m is None:
+            raise SystemExit(f"render_results: {run['dir'].name}: {f.name} has no go_sched_gomaxprocs_threads")
+        seen.add(int(float(m.group(1))))
+    if len(seen) != 1:
+        raise SystemExit(f"render_results: {run['dir'].name}: index processes report GOMAXPROCS {sorted(seen)}")
+    return seen.pop()
+
+
+def hosts_rows(results: Path, cairn_sim: str) -> list:
+    runs, _ = load_runs(results / "index-scaling-hosts", False, cairn_sim)
+    groups = {}
+    for r in runs:
+        if not r["manifest"]["git_commit"].startswith(HOSTS_BUILD):
+            continue
+        s = r["summary"]
+        labels = s["extra"]["labels"]
+        workers = labels["workers"]
+        full = labels["policy"] == "full_replica"
+        design = (f"full copy of the index in each of {labels['index_nodes']} routers, "
+                  f"{labels.get('full_replica_threads', 1)} apply goroutines each" if full
+                  else f"{labels['index_shards']} shards, {labels['replicas']} replica each")
+        parts = s["extra"].get("load_parts") or []
+        load = (len(parts), len({p["host"] for p in parts}), s["extra"].get("load_connections", 1))
+        key = (not full, design, s["extra"]["configured_per_s"] // workers, workers,
+               len(s["extra"].get("index_hosts") or []), index_cpus(r), load) + batch_limits(r["dir"])
+        groups.setdefault(key, []).append(r)
+    lines = []
+    for key in sorted(groups):
+        (_, design, rate, workers, hosts, cpus, (processes, machines, conns), most, delay) = key
+        rs = sorted(groups[key], key=lambda r: r["manifest"]["seed"])
+        value, metric = load_value(rs)
+        setting = (f"{design}, {workers:,} workers x {rate:,} mutations/s each, "
+                   f"batches of up to {most:,} mutations or {delay} ms")
+        mode = (f"live, index spread over {hosts} machine{'s' if hosts > 1 else ''}, its processes held to "
+                f"{cpus} CPUs on each, load from {processes} processes on {machines} other machines, "
+                f"{conns} connections per replica each")
+        ids = ", ".join(f"`{r['dir'].name}`" for r in rs)
+        lines.append(("index-scaling-hosts", f"| index-scaling | {setting} | {metric} | {value} | {mode} | {ids} |"))
     return lines
 
 
@@ -307,7 +372,8 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
     if rows is not None:
         return out
-    return out + scaling_rows(results, cairn_sim) + crossover_rows(results, cairn_sim) + recovery_rows(results) + trace_rows()
+    return (out + scaling_rows(results, cairn_sim) + crossover_rows(results, cairn_sim) + hosts_rows(results, cairn_sim)
+            + recovery_rows(results) + trace_rows())
 
 
 # Live segment-length and hot-segment runs, for
