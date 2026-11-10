@@ -169,6 +169,9 @@ func (w *world) checkEveryStep() {
 	if err := w.replica.CheckGaps(); err != nil {
 		w.t.Fatal(err)
 	}
+	if err := w.replica.CheckEntries(); err != nil {
+		w.t.Fatal(err)
+	}
 	if w.antiEntropy {
 		// Snapshots write state the stream never carried and close gaps by
 		// moving the watermark, so the replica is no longer the in-order
