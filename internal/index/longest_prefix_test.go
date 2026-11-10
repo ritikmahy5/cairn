@@ -59,8 +59,9 @@ func (r *Replica) naiveHolds(es []entry, w sm.WorkerID) bool {
 // (puts and deletes of chains shared by several workers and of chains each
 // worker holds alone, tombstone collection, restarts that start a new worker
 // epoch, and batches from an epoch already replaced) and checks after every
-// step that LongestPrefix answers exactly as the reference does, for the
-// chains written and for random chains over the same keys.
+// step that LongestPrefix answers exactly as the reference does, and as a
+// model built only from the operations the test sends, for the chains
+// written and for random chains over the same keys.
 func TestLongestPrefixMatchesNaive(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		grace := time.Duration(rapid.IntRange(1, 5).Draw(t, "graceMs")) * time.Millisecond
@@ -88,8 +89,51 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 		for i := range ws {
 			ws[i].epoch = 1
 		}
+		// The model: per worker, the newest epoch the replica has heard of
+		// and the keys live in it. A restart clears the worker's keys once a
+		// batch of the new epoch arrives, since until then the replica cannot
+		// know of it; a batch from an older epoch changes nothing. Every
+		// batch sent in the current epoch is in sequence and newer than what
+		// it overwrites, so a put adds its key and a delete removes it.
+		type modelWorker struct {
+			epoch uint32
+			live  map[keys.BlockKey]bool
+		}
+		model := make([]modelWorker, len(ids))
 		send := func(w int, epoch uint32, first uint64, ms []sm.Mutation) {
 			rep.Handle(0, "agent", &sm.MutationBatch{Stream: streamOf(sm.WorkerID(ids[w]), epoch), FirstSeq: first, Mutations: ms})
+			m := &model[w]
+			if epoch < m.epoch {
+				return
+			}
+			if epoch > m.epoch {
+				m.epoch, m.live = epoch, map[keys.BlockKey]bool{}
+			}
+			for _, mu := range ms {
+				if mu.Op == sm.OpPut {
+					m.live[mu.Key] = true
+				} else {
+					delete(m.live, mu.Key)
+				}
+			}
+		}
+		byWorker := make([]int, len(ids)) // worker indices in worker ID order
+		for i := range byWorker {
+			byWorker[i] = i
+		}
+		slices.SortFunc(byWorker, func(a, b int) int { return cmp.Compare(ids[a], ids[b]) })
+		modelPrefix := func(chain []keys.BlockKey) []sm.WorkerMatch {
+			var out []sm.WorkerMatch
+			for _, w := range byWorker {
+				n := 0
+				for n < len(chain) && model[w].live[chain[n]] {
+					n++
+				}
+				if n > 0 {
+					out = append(out, sm.WorkerMatch{Worker: sm.WorkerID(ids[w]), WorkerEpoch: model[w].epoch, Matched: uint32(n)})
+				}
+			}
+			return out
 		}
 		write := func(w int, chain []keys.BlockKey, depth int, op sm.Op) {
 			ms := make([]sm.Mutation, min(depth, len(chain)))
@@ -127,8 +171,8 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 			case 5: // the worker restarts: a new epoch, sequence numbers from 1
 				ws[w].epoch++
 				ws[w].seq, ws[w].version = 0, 0
-			case 6: // a late batch from the epoch before, if there was one
-				if ws[w].epoch > 1 {
+			case 6: // a late batch from an epoch the replica knows is replaced
+				if model[w].epoch == ws[w].epoch && ws[w].epoch > 1 {
 					c := rapid.SampledFrom(shared).Draw(t, "staleChain")
 					ms := []sm.Mutation{put(c[0], 1<<40)}
 					send(w, ws[w].epoch-1, 1<<40, ms)
@@ -138,9 +182,9 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 			queries := append(slices.Clone(shared), ownChain(w), nil)
 			queries = append(queries, rapid.SliceOfN(chainGen, 0, 3).Draw(t, "randomChains")...)
 			for _, q := range queries {
-				got, want := rep.LongestPrefix(q), rep.naiveLongestPrefix(q)
-				if !slices.Equal(got, want) {
-					t.Fatalf("chain %x:\n got  %v\n want %v", q, got, want)
+				got, naive, modelled := rep.LongestPrefix(q), rep.naiveLongestPrefix(q), modelPrefix(q)
+				if !slices.Equal(got, naive) || !slices.Equal(got, modelled) {
+					t.Fatalf("chain %x:\n got       %v\n reference %v\n model     %v", q, got, naive, modelled)
 				}
 			}
 		}
