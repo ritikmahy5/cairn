@@ -92,8 +92,8 @@ func TestApplyRuleIsOrderIndependent(t *testing.T) {
 			r := NewReplica(testConfig())
 			for _, i := range order {
 				f := tc.facts[i]
-				if f.epoch > r.workerEpoch[7] {
-					r.workerEpoch[7] = f.epoch
+				if slot := r.slotOf(7); f.epoch > r.epochs[slot] {
+					r.epochs[slot] = f.epoch
 				}
 				r.apply(0, 7, f.epoch, &f.m)
 			}

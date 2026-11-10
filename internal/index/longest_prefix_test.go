@@ -43,7 +43,7 @@ func (r *Replica) naiveLongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
 }
 
 func (r *Replica) naiveCurrent(e *entry) bool {
-	return e.live && e.epoch == r.workerEpoch[e.worker]
+	return e.live && e.epoch == r.epochs[r.slots[e.worker]]
 }
 
 func (r *Replica) naiveHolds(es []entry, w sm.WorkerID) bool {
@@ -60,7 +60,7 @@ func (r *Replica) naiveHolds(es []entry, w sm.WorkerID) bool {
 // worker holds alone, tombstone collection, restarts that start a new worker
 // epoch, and batches from an epoch already replaced) and checks after every
 // step that every key's entries are in strictly increasing worker order and
-// that LongestPrefix answers exactly as the reference does, and as a model
+// carry their worker's slot, and that LongestPrefix answers exactly as the reference does, and as a model
 // built only from the operations the test sends, for the chains written and
 // for random chains over the same keys.
 func TestLongestPrefixMatchesNaive(t *testing.T) {
@@ -181,9 +181,13 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 			}
 
 			for k, es := range rep.entries {
-				for i := 1; i < len(es); i++ {
-					if es[i-1].worker >= es[i].worker {
+				for i := range es {
+					if i > 0 && es[i-1].worker >= es[i].worker {
 						t.Fatalf("entries of key %x are not in strictly increasing worker order: %v", k, es)
+					}
+					if slot, ok := rep.slots[es[i].worker]; !ok || slot != es[i].slot {
+						t.Fatalf("entry of key %x for worker %d has slot %d, the worker's is %d (known %v)",
+							k, es[i].worker, es[i].slot, slot, ok)
 					}
 				}
 			}

@@ -75,6 +75,7 @@ type entry struct {
 	worker    sm.WorkerID
 	epoch     uint32
 	opVersion uint64
+	slot      uint32 // the worker's slot (see Replica.slots)
 	tier      uint8
 	live      bool
 }
@@ -155,9 +156,17 @@ type Replica struct {
 	// its slices, kept as entries change so that reading them (every
 	// metrics scrape) does not walk an index of hundreds of millions.
 	keyCount, entryCount int
-	workerEpoch          map[sm.WorkerID]uint32
-	digests              map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
-	streams              map[sm.StreamID]*stream
+	// slots numbers the workers the replica has heard from, densely, in
+	// the order it first heard from them, and epochs[slot] is the
+	// worker's current epoch. Entries carry their worker's slot, so
+	// telling whether an entry is current, which a lookup does for every
+	// entry it matches, reads a slice instead of hashing a worker ID.
+	// Worker IDs themselves can be any number an agent is started with,
+	// so they cannot index a slice directly.
+	slots   map[sm.WorkerID]uint32
+	epochs  []uint32
+	digests map[sm.WorkerID]*digest.Digest // of each worker's live entries in its current epoch
+	streams map[sm.StreamID]*stream
 	// gapped holds the streams with early batches: the only ones Tick and
 	// NextTick have anything to do for. A replica has a stream for every
 	// worker that writes to it, which for a shard is every worker of the
@@ -187,15 +196,15 @@ func NewReplica(cfg Config) *Replica {
 		panic(err)
 	}
 	return &Replica{
-		cfg:         cfg,
-		entries:     map[keys.BlockKey][]entry{},
-		workerEpoch: map[sm.WorkerID]uint32{},
-		digests:     map[sm.WorkerID]*digest.Digest{},
-		streams:     map[sm.StreamID]*stream{},
-		gapped:      map[sm.StreamID]*stream{},
-		synced:      map[sm.WorkerID]bool{},
-		forgotten:   map[sm.WorkerID]*forgotten{},
-		cold:        cfg.Cold,
+		cfg:       cfg,
+		entries:   map[keys.BlockKey][]entry{},
+		slots:     map[sm.WorkerID]uint32{},
+		digests:   map[sm.WorkerID]*digest.Digest{},
+		streams:   map[sm.StreamID]*stream{},
+		gapped:    map[sm.StreamID]*stream{},
+		synced:    map[sm.WorkerID]bool{},
+		forgotten: map[sm.WorkerID]*forgotten{},
+		cold:      cfg.Cold,
 	}
 }
 
@@ -350,15 +359,16 @@ func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
 		r.stats.WrongShardOrEpoch++
 		return nil
 	}
-	if id.WorkerEpoch < r.workerEpoch[id.Worker] {
+	slot := r.slotOf(id.Worker)
+	if id.WorkerEpoch < r.epochs[slot] {
 		r.stats.StaleEpochBatches++ // from an incarnation that has been replaced
 		return nil
 	}
-	if id.WorkerEpoch > r.workerEpoch[id.Worker] || r.digests[id.Worker] == nil {
+	if id.WorkerEpoch > r.epochs[slot] || r.digests[id.Worker] == nil {
 		// The worker restarted or cleared its cache: entries of older epochs
 		// are now dead. They are ignored by lookups and removed lazily, and
 		// the worker's digest starts again from nothing.
-		r.workerEpoch[id.Worker] = id.WorkerEpoch
+		r.epochs[slot] = id.WorkerEpoch
 		r.digests[id.Worker] = &digest.Digest{}
 		if r.cold {
 			// A cold replica has not caught up with this incarnation until
@@ -373,6 +383,18 @@ func (r *Replica) streamFor(from sm.NodeID, id sm.StreamID) *stream {
 	}
 	st.agent = from
 	return st
+}
+
+// slotOf returns w's slot, giving w the next one if the replica has not
+// heard of it before.
+func (r *Replica) slotOf(w sm.WorkerID) uint32 {
+	slot, ok := r.slots[w]
+	if !ok {
+		slot = uint32(len(r.epochs))
+		r.slots[w] = slot
+		r.epochs = append(r.epochs, 0)
+	}
+	return slot
 }
 
 // apply is the last-writer-wins rule for one mutation.
@@ -397,7 +419,8 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		d = &digest.Digest{}
 		r.digests[worker] = d
 	}
-	counts := epoch == r.workerEpoch[worker] // only the current incarnation is in the digest
+	slot := r.slotOf(worker)
+	counts := epoch == r.epochs[slot] // only the current incarnation is in the digest
 	i, found := slices.BinarySearchFunc(es, worker, func(e entry, w sm.WorkerID) int { return cmp.Compare(e.worker, w) })
 	if found {
 		if !es[i].olderThan(epoch, m.OpVersion) {
@@ -406,7 +429,7 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		if r.current(&es[i]) {
 			d.Remove(m.Key, es[i].tier)
 		}
-		es[i] = entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live}
+		es[i] = entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, slot: slot, tier: m.Tier, live: live}
 		r.stats.Applied++
 		if live && counts {
 			d.Add(m.Key, m.Tier)
@@ -419,7 +442,7 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 	if len(es) == 0 {
 		r.keyCount++
 	}
-	es = slices.Insert(es, i, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
+	es = slices.Insert(es, i, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, slot: slot, tier: m.Tier, live: live})
 	r.entries[m.Key] = es
 	r.entryCount++
 	r.stats.Applied++
@@ -522,7 +545,7 @@ func (r *Replica) Digest(w sm.WorkerID) *digest.Digest { return r.digests[w] }
 func (r *Replica) dropDead(k keys.BlockKey, es []entry) []entry {
 	kept := es[:0]
 	for _, e := range es {
-		if e.epoch >= r.workerEpoch[e.worker] {
+		if e.epoch >= r.epochs[e.slot] {
 			kept = append(kept, e)
 		}
 	}
@@ -661,7 +684,7 @@ func (r *Replica) LongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
 }
 
 func (r *Replica) current(e *entry) bool {
-	return e.live && e.epoch == r.workerEpoch[e.worker]
+	return e.live && e.epoch == r.epochs[e.slot]
 }
 
 // hasEntry reports whether the replica has an entry, live or a tombstone,
