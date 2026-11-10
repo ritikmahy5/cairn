@@ -180,16 +180,8 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 				}
 			}
 
-			for k, es := range rep.entries {
-				for i := range es {
-					if i > 0 && es[i-1].worker >= es[i].worker {
-						t.Fatalf("entries of key %x are not in strictly increasing worker order: %v", k, es)
-					}
-					if slot, ok := rep.slots[es[i].worker]; !ok || slot != es[i].slot {
-						t.Fatalf("entry of key %x for worker %d has slot %d, the worker's is %d (known %v)",
-							k, es[i].worker, es[i].slot, slot, ok)
-					}
-				}
+			if err := rep.CheckEntries(); err != nil {
+				t.Fatal(err)
 			}
 			queries := append(slices.Clone(shared), ownChain(w), nil)
 			queries = append(queries, rapid.SliceOfN(chainGen, 0, 3).Draw(t, "randomChains")...)

@@ -118,6 +118,28 @@ func (r *Replica) CheckGaps() error {
 	return nil
 }
 
+// CheckEntries reports the first key whose entries are not in strictly
+// increasing worker order, or carry a slot other than their worker's:
+// lookups walk entries and matching workers side by side, and check
+// epochs by slot, so either fault would make them answer wrongly. It is
+// for audits and tests; it scans the whole replica.
+func (r *Replica) CheckEntries() error {
+	for _, k := range slices.SortedFunc(maps.Keys(r.entries), func(a, b keys.BlockKey) int { return slices.Compare(a[:], b[:]) }) {
+		es := r.entries[k]
+		for i := range es {
+			if i > 0 && es[i-1].worker >= es[i].worker {
+				return fmt.Errorf("index: shard %d: entries of key %x are not in increasing worker order: worker %d after %d",
+					r.cfg.Shard, k, es[i].worker, es[i-1].worker)
+			}
+			if slot, ok := r.slots[es[i].worker]; !ok || slot != es[i].slot {
+				return fmt.Errorf("index: shard %d: entry of key %x for worker %d has slot %d, the worker's is %d (known %v)",
+					r.cfg.Shard, k, es[i].worker, es[i].slot, slot, ok)
+			}
+		}
+	}
+	return nil
+}
+
 // CheckDigests recomputes every worker's digest from the entries and
 // reports the first worker whose kept digest differs: the incremental
 // upkeep in apply must never drift from the entries themselves.

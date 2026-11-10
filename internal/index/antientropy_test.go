@@ -25,6 +25,18 @@ func digestOf(ks ...keys.BlockKey) *digest.Digest {
 	return &d
 }
 
+// auditedReplica returns a new replica whose entries are checked, for
+// order and slots, when the test ends, after whatever snapshots it applied.
+func auditedReplica(t *testing.T, cfg Config) *Replica {
+	r := NewReplica(cfg)
+	t.Cleanup(func() {
+		if err := r.CheckEntries(); err != nil {
+			t.Error(err)
+		}
+	})
+	return r
+}
+
 func liveKeys(r *Replica, w sm.WorkerID) []keys.BlockKey {
 	var out []keys.BlockKey
 	for k, es := range r.entries {
@@ -39,7 +51,7 @@ func liveKeys(r *Replica, w sm.WorkerID) []keys.BlockKey {
 }
 
 func TestMatchingOfferClosesAGapReplayCannotFill(t *testing.T) {
-	r := NewReplica(testConfig())
+	r := auditedReplica(t, testConfig())
 	id := streamOf(1, 1)
 	a, b := keyIn(1, 3), keyIn(2, 9)
 	// Batch 1 arrives; batch 2 (seqs 2-3) is lost for good; batch 3 is held.
@@ -63,7 +75,7 @@ func TestMatchingOfferClosesAGapReplayCannotFill(t *testing.T) {
 }
 
 func TestSnapshotRepairsMismatchedBucketsOnly(t *testing.T) {
-	r := NewReplica(testConfig())
+	r := auditedReplica(t, testConfig())
 	id := streamOf(1, 1)
 	keep, stale, missing, other := keyIn(1, 5), keyIn(2, 5), keyIn(3, 7), keyIn(4, 8)
 	r.Handle(0, "agent", batch(id, 1, put(keep, 1), put(stale, 2), put(other, 3)))
@@ -94,7 +106,7 @@ func TestSnapshotRepairsMismatchedBucketsOnly(t *testing.T) {
 // A snapshot is taken at one op version; mutations the agent made after it
 // must win whichever arrives first.
 func TestNewerMutationsWinOverASnapshot(t *testing.T) {
-	r := NewReplica(testConfig())
+	r := auditedReplica(t, testConfig())
 	id := streamOf(1, 1)
 	k, gone := keyIn(1, 4), keyIn(2, 4)
 	// The delete of k (version 12) and the put of gone (version 11) were
@@ -113,7 +125,7 @@ func TestNewerMutationsWinOverASnapshot(t *testing.T) {
 }
 
 func TestOffersFromOldIncarnationsAreIgnoredAndNewOnesStartClean(t *testing.T) {
-	r := NewReplica(testConfig())
+	r := auditedReplica(t, testConfig())
 	r.Handle(0, "agent", batch(streamOf(1, 2), 1, put(keyIn(1, 1), 1)))
 	if out := r.Handle(1, "agent", &sm.DigestOffer{Stream: streamOf(1, 1), Buckets: &digest.Digest{}}); out != nil {
 		t.Fatalf("offer of a replaced incarnation answered: %+v", out)
@@ -134,7 +146,7 @@ func TestOffersFromOldIncarnationsAreIgnoredAndNewOnesStartClean(t *testing.T) {
 func TestColdReplicaWarmsUpOnceCaughtUpWithEveryWorker(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 10, []sm.NodeID{"router-1", "router-2"}
-	r := NewReplica(cfg)
+	r := auditedReplica(t, cfg)
 	a, b := keyIn(1, 1), keyIn(2, 2)
 	// Two workers offer; worker 1 matches at once (nothing held), worker 2
 	// needs a snapshot.
@@ -164,7 +176,7 @@ func TestColdReplicaWarmsUpOnceCaughtUpWithEveryWorker(t *testing.T) {
 func TestColdReplicaWaitsForAWorkerStillOutOfSync(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 0, []sm.NodeID{"router"}
-	r := NewReplica(cfg)
+	r := auditedReplica(t, cfg)
 	r.Handle(1, "agent-1", &sm.DigestOffer{Stream: streamOf(1, 1), HighSeq: 1, Buckets: digestOf(keyIn(1, 1))})
 	if r.Tick(2); r.Warm() {
 		t.Fatal("warm while a worker's digest mismatches")
@@ -184,7 +196,7 @@ func TestColdReplicaWaitsForAWorkerStillOutOfSync(t *testing.T) {
 func TestColdReplicaWaitsForAWorkerItHeardOnlyFromBatches(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cold, cfg.WarmFrom, cfg.Notify = true, 0, []sm.NodeID{"router"}
-	r := NewReplica(cfg)
+	r := auditedReplica(t, cfg)
 	k := keyIn(1, 1)
 	// Batch 2 of worker 1 arrives; batch 1 and the offer never do.
 	r.Handle(1, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 2, Mutations: []sm.Mutation{put(k, 2)}})
@@ -206,7 +218,7 @@ func TestColdReplicaWaitsForAWorkerItHeardOnlyFromBatches(t *testing.T) {
 // A snapshot delayed past a newer delete whose tombstone has since been
 // collected must not bring the deleted key back.
 func TestDelayedSnapshotDoesNotResurrectAForgottenDelete(t *testing.T) {
-	r := NewReplica(testConfig()) // tombstones kept for one second
+	r := auditedReplica(t, testConfig()) // tombstones kept for one second
 	k := keyIn(1, 1)
 	r.Handle(0, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 1, Mutations: []sm.Mutation{put(k, 1)}})
 	r.Handle(0, "agent-1", &sm.MutationBatch{Stream: streamOf(1, 1), FirstSeq: 2, Mutations: []sm.Mutation{del(k, 6)}})
