@@ -146,7 +146,10 @@ func (s Stats) Plus(o Stats) Stats {
 
 // Replica is an index replica for one shard.
 type Replica struct {
-	cfg     Config
+	cfg Config
+	// entries holds each key's entries, at most one per worker, in worker
+	// order, so that a lookup can walk a key's entries and the workers
+	// still matching side by side instead of searching one for each other.
 	entries map[keys.BlockKey][]entry
 	// keyCount and entryCount are len(entries) and the total length of
 	// its slices, kept as entries change so that reading them (every
@@ -395,10 +398,8 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		r.digests[worker] = d
 	}
 	counts := epoch == r.workerEpoch[worker] // only the current incarnation is in the digest
-	for i := range es {
-		if es[i].worker != worker {
-			continue
-		}
+	i, found := slices.BinarySearchFunc(es, worker, func(e entry, w sm.WorkerID) int { return cmp.Compare(e.worker, w) })
+	if found {
 		if !es[i].olderThan(epoch, m.OpVersion) {
 			return
 		}
@@ -418,7 +419,7 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 	if len(es) == 0 {
 		r.keyCount++
 	}
-	es = append(es, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
+	es = slices.Insert(es, i, entry{worker: worker, epoch: epoch, opVersion: m.OpVersion, tier: m.Tier, live: live})
 	r.entries[m.Key] = es
 	r.entryCount++
 	r.stats.Applied++
@@ -426,7 +427,7 @@ func (r *Replica) apply(now sm.Time, worker sm.WorkerID, epoch uint32, m *sm.Mut
 		d.Add(m.Key, m.Tier)
 	}
 	if !live {
-		r.addTombstone(now, m.Key, &es[len(es)-1])
+		r.addTombstone(now, m.Key, &es[i])
 	}
 }
 
@@ -581,8 +582,7 @@ func (r *Replica) collect(t *tombstone) {
 			if b := digest.Bucket(t.key); t.epoch == f.epoch && t.opVersion > f.version[b] {
 				f.version[b] = t.opVersion
 			}
-			es[i] = es[len(es)-1]
-			es = es[:len(es)-1]
+			es = slices.Delete(es, i, i+1) // keeps the rest in worker order
 			r.entryCount--
 			if len(es) == 0 {
 				r.keyCount--
@@ -615,8 +615,15 @@ func (r *Replica) NextTick() (sm.Time, bool) {
 }
 
 // LongestPrefix returns, for each worker holding chain[0], how many leading
-// keys of chain it holds. Only live entries of the worker's current epoch
-// count.
+// keys of chain it holds, in worker order. Only live entries of the
+// worker's current epoch count.
+//
+// Each key's entries are in worker order, so the result, built from
+// chain[0]'s, is too, and so is active, the positions in it of the workers
+// that have held every key so far. Each further key is then one walk over
+// active and that key's entries side by side, in time linear in the two,
+// however many workers share the key. A worker that misses a key stops
+// there but stays in the result with the keys it did hold.
 func (r *Replica) LongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
 	if len(chain) == 0 {
 		return nil
@@ -627,20 +634,29 @@ func (r *Replica) LongestPrefix(chain []keys.BlockKey) []sm.WorkerMatch {
 			out = append(out, sm.WorkerMatch{Worker: e.worker, WorkerEpoch: e.epoch, Matched: 1})
 		}
 	}
-	active := len(out) // out[:active] are still extending
-	for i := 1; i < len(chain) && active > 0; i++ {
+	active := make([]int, len(out))
+	for j := range active {
+		active[j] = j
+	}
+	for i := 1; i < len(chain) && len(active) > 0; i++ {
 		es := r.entries[chain[i]]
-		next := 0
-		for j := range active {
-			if r.holds(es, out[j].Worker) {
+		next := active[:0] // filled no faster than active is read
+		e := 0
+		for _, j := range active {
+			w := out[j].Worker
+			for e < len(es) && es[e].worker < w {
+				e++
+			}
+			if e == len(es) {
+				break // no later worker holds this key
+			}
+			if es[e].worker == w && r.current(&es[e]) {
 				out[j].Matched++
-				out[next], out[j] = out[j], out[next]
-				next++
+				next = append(next, j)
 			}
 		}
 		active = next
 	}
-	slices.SortFunc(out, func(a, b sm.WorkerMatch) int { return cmp.Compare(a.Worker, b.Worker) })
 	return out
 }
 
@@ -654,15 +670,6 @@ func (r *Replica) hasEntry(k keys.BlockKey, w sm.WorkerID, epoch uint32) bool {
 	for _, e := range r.entries[k] {
 		if e.worker == w && e.epoch == epoch {
 			return true
-		}
-	}
-	return false
-}
-
-func (r *Replica) holds(es []entry, w sm.WorkerID) bool {
-	for i := range es {
-		if es[i].worker == w {
-			return r.current(&es[i])
 		}
 	}
 	return false

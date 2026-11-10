@@ -59,9 +59,10 @@ func (r *Replica) naiveHolds(es []entry, w sm.WorkerID) bool {
 // (puts and deletes of chains shared by several workers and of chains each
 // worker holds alone, tombstone collection, restarts that start a new worker
 // epoch, and batches from an epoch already replaced) and checks after every
-// step that LongestPrefix answers exactly as the reference does, and as a
-// model built only from the operations the test sends, for the chains
-// written and for random chains over the same keys.
+// step that every key's entries are in strictly increasing worker order and
+// that LongestPrefix answers exactly as the reference does, and as a model
+// built only from the operations the test sends, for the chains written and
+// for random chains over the same keys.
 func TestLongestPrefixMatchesNaive(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		grace := time.Duration(rapid.IntRange(1, 5).Draw(t, "graceMs")) * time.Millisecond
@@ -179,6 +180,13 @@ func TestLongestPrefixMatchesNaive(t *testing.T) {
 				}
 			}
 
+			for k, es := range rep.entries {
+				for i := 1; i < len(es); i++ {
+					if es[i-1].worker >= es[i].worker {
+						t.Fatalf("entries of key %x are not in strictly increasing worker order: %v", k, es)
+					}
+				}
+			}
 			queries := append(slices.Clone(shared), ownChain(w), nil)
 			queries = append(queries, rapid.SliceOfN(chainGen, 0, 3).Draw(t, "randomChains")...)
 			for _, q := range queries {
