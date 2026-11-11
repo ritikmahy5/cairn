@@ -7,9 +7,11 @@
 Every number in those tables is written by this script, from summary.json
 files of runs that pass `cairn-sim check`, were built from a clean tree and
 passed every invariant; each row names the runs it was computed from. The
-README gets every row between <!-- results:begin --> and <!-- results:end -->;
-docs/results.md gets each experiment's rows between
-<!-- results:<experiment>:begin --> and <!-- results:<experiment>:end -->. The
+docs/results.md gets every row between <!-- results:begin --> and
+<!-- results:end -->, and each experiment's rows between
+<!-- results:<experiment>:begin --> and <!-- results:<experiment>:end -->;
+the README gets the few rows named in HEADLINE, between
+<!-- results:headline:begin --> and <!-- results:headline:end -->. The
 rows are declared in ROWS below: an experiment, which runs (by their labels),
 which metric, and how the runs combine (the median over seeds). A row no
 usable run matches is an error, not a missing line. Rows about the trace
@@ -40,6 +42,7 @@ from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_B
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
+HEADLINE_BEGIN, HEADLINE_END = "<!-- results:headline:begin -->", "<!-- results:headline:end -->"
 
 
 def path(summary: dict, dotted: str):
@@ -106,17 +109,56 @@ ROWS = [
     ("segment-length", "segments of 256 blocks", {"extra.labels.segment_len": 256}, "segments_per_request", "{:.1f}", SIM),
 ]
 
+# The README's short table: rows of the full one, each named by its
+# experiment column, the start of its setting, its metric and, where the
+# setting alone is ambiguous, part of its mode. Each must match exactly one
+# row, so a renamed or vanished row fails loudly instead of dropping out.
+HEADLINE = [
+    ("routing-quality", "1,024 workers, full replica of the index", "reuse ratio", None),
+    ("routing-quality", "1,024 workers, cairn", "reuse ratio", None),
+    ("routing-quality", "1,024 workers, random", "reuse ratio", None),
+    ("routing-quality-sensitivity", "16 workers, random", "simulated time to first token, median", None),
+    ("routing-quality-sensitivity", "16 workers, cairn", "simulated time to first token, median", None),
+    ("index-scaling", "full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,500",
+     "mutations applied by the slowest copy", "index spread over 2 machines"),
+    ("index-scaling", "16 shards, 1 replica each, 4,096 workers x 1,500", "mutations applied by all shards together",
+     "index spread over 2 machines"),
+    ("trace", "requests starting with one of the 3 most common first blocks", "share of requests", None),
+]
+
+
+def headline(lines: list) -> list:
+    """The HEADLINE rows of lines, in HEADLINE's order."""
+    out = []
+    for experiment, setting, metric, mode in HEADLINE:
+        hits = []
+        for line in lines:
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if (cells[0] == experiment and cells[1].startswith(setting) and cells[2] == metric
+                    and (mode is None or mode in cells[4])):
+                hits.append(line)
+        if len(set(hits)) != 1:
+            raise SystemExit(f"render_results: headline row {experiment} / {setting} / {metric} matches "
+                             f"{len(set(hits))} rows, want 1")
+        out.append(hits[0])
+    return out
+
+
 POLICIES = [("random", "random"), ("least_loaded", "least-loaded"), ("full_replica", "full replica of the index"),
             ("cells", "cells"), ("cairn", "cairn"), ("oracle", "oracle")]
 DETAIL = [(exp, f"{n:,} workers, {name}", sel(n, pol), metric, fmt, CAL)
           for exp, sizes in (("routing-quality-sensitivity", (8, 16, 32, 64)), ("routing-quality", (256, 1024)))
-          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms))
+          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms), ("ttft_ns.mean", ms), ("queue_ns.mean", ms))
           for n in sizes for pol, name in POLICIES]
 
 METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
     "index_false_negative": "index false negatives", "segments_per_request": "index lookups per request",
     "ttft_ns.p50": "simulated time to first token, median",
+    # Means, because only means split exactly: time to first token is the
+    # wait from arrival to the start of prefill plus the prefill itself.
+    "ttft_ns.mean": "simulated time to first token, mean",
+    "queue_ns.mean": "simulated wait from arrival to the start of prefill, mean",
 }
 
 
@@ -559,10 +601,11 @@ def main() -> int:
     detail = render(Path(args.results), cairn_sim, DETAIL) + scaling_rows(Path(args.results), cairn_sim, None)
     stale = []
     readme = ROOT / "README.md"
-    files = {readme: fill(readme.read_text(), BEGIN, END, [line for _, line in rows], "README.md")}
+    files = {readme: fill(readme.read_text(), HEADLINE_BEGIN, HEADLINE_END,
+                          headline([line for _, line in rows + detail]), "README.md")}
     doc = ROOT / "docs" / "results.md"
     if doc.exists():
-        text = doc.read_text()
+        text = fill(doc.read_text(), BEGIN, END, [line for _, line in rows], "docs/results.md")
         for experiment in sorted({e for e, _ in rows}):
             b, e = f"<!-- results:{experiment}:begin -->", f"<!-- results:{experiment}:end -->"
             if b in text:
