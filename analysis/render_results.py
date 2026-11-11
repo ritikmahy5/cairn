@@ -30,8 +30,10 @@ their raw records, which that set does not include.
 import argparse
 import hashlib
 import json
+import math
 import re
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -608,12 +610,100 @@ LIVE_TABLES = {"segment-length-live": seglen_live_rows, "hot-segments": hot_rows
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
 
 
-def fill(text: str, begin: str, end: str, lines: list, name: str) -> str:
+def fill(text: str, begin: str, end: str, lines: list, name: str, header=HEADER) -> str:
     if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
         raise SystemExit(f"render_results: {name} needs exactly one {begin} … {end} section")
     head, rest = text.split(begin)
-    _, tail = rest.split(end)
-    return head + begin + "\n" + "\n".join(HEADER + lines) + "\n" + end + tail
+    old, tail = rest.split(end)
+    indent = old[len(old.rstrip(" ")):]  # an end marker inside a list item keeps its place in it
+    return head + begin + "\n" + "\n".join(header + lines) + "\n" + indent + end + tail
+
+
+# The README's shared-key benchmark table: go test benchmarks of one replica
+# whose workers all hold the same keys (internal/index/bench_test.go), run
+# as test binaries of three commits in one job (analysis/import_go_bench.py
+# wrote the runs). Each cell is the median over the repetitions of one
+# run; the commits, in order, with what each changed (the README's text
+# says it in full).
+SHARED_KEY_BEGIN, SHARED_KEY_END = "<!-- results:shared-key-benchmark:begin -->", "<!-- results:shared-key-benchmark:end -->"
+SHARED_KEY_BUILDS = [("52f875b", "before"), ("316cbc4", "sorted and merged"), ("3e9afb3", "+ epoch by slot")]
+SHARED_KEY_ROWS = [("LongestPrefixSharedChain/keys=shared", "lookup of a 16-block chain shared by every worker, each to a random depth"),
+                   ("ApplySharedKey/keys=shared", "update (a delete and a put) of one key every worker holds")]
+SHARED_KEY_WORKERS = [256, 1024, 4096]
+
+
+def microbench_runs(results: Path, cairn_sim) -> list:
+    """The go test benchmark runs under results/microbench/ that pass
+    `cairn-sim check` (or, read from summaries alone, whose stored check
+    result is ok) and were built from a clean tree."""
+    runs = []
+    for d in sorted(p for p in (results / "microbench").iterdir() if p.is_dir()):
+        summary = json.loads((d / "summary.json").read_text())
+        if summary.get("format") != "go test -bench":
+            continue
+        if cairn_sim is None:
+            ok = json.loads((d / "derived.json").read_text())["check"] == "ok"
+        else:
+            ok = subprocess.run([cairn_sim, "check", str(d)], capture_output=True).returncode == 0
+        manifest = json.loads((d / "manifest.json").read_text())
+        if ok and not manifest["git_dirty"]:
+            runs.append({"dir": d, "manifest": manifest, "summary": summary})
+    return runs
+
+
+def short_time(ns: float) -> str:
+    """ns to three significant figures, in ns, µs or ms."""
+    for unit, scale in (("ms", 1e6), ("µs", 1e3), ("ns", 1)):
+        if ns >= scale or unit == "ns":
+            v = ns / scale
+            return f"{v:.{max(0, 2 - int(math.floor(math.log10(v))))}f} {unit}"
+
+
+def shared_key_block(results: Path, cairn_sim) -> list:
+    runs = microbench_runs(results, cairn_sim)
+    chosen = []
+    for commit, _ in SHARED_KEY_BUILDS:
+        rs = [r for r in runs if r["manifest"]["git_commit"].startswith(commit)]
+        if len(rs) != 1:
+            raise SystemExit(f"render_results: {len(rs)} usable go test benchmark runs of {commit}, want 1")
+        chosen.append(rs[0])
+    # One job: the same start, node and CPU for every commit, so the
+    # columns compare code, not machines. The README names the CPU.
+    hosts = {(r["manifest"]["started_at"], tuple(r["manifest"]["host"]["node_names"]), r["manifest"]["host"]["cpu_model"])
+             for r in chosen}
+    if len(hosts) != 1:
+        raise SystemExit(f"render_results: the shared-key benchmark runs are not from one job: {sorted(hosts)}")
+    cpu = chosen[0]["manifest"]["host"]["cpu_model"]
+    if "Xeon(R) CPU E5-2680 v4" not in cpu:
+        raise SystemExit(f"render_results: the README names the CPU as a Xeon E5-2680 v4; the runs ran on {cpu}")
+    reps = set()
+    lines = ["  | benchmark | workers | " + " | ".join(f"{what} (`{c}`)" for c, what in SHARED_KEY_BUILDS) + " |",
+             "  |---|--:|" + "--:|" * len(SHARED_KEY_BUILDS)]
+    for bench, what in SHARED_KEY_ROWS:
+        medians = []  # per commit, per worker count
+        for r in chosen:
+            row = []
+            for w in SHARED_KEY_WORKERS:
+                ns = [b["ns_per_op"] for b in r["summary"]["benchmarks"] if b["name"] == f"{bench}/workers={w}"]
+                if not ns:
+                    raise SystemExit(f"render_results: {r['dir'].name} has no {bench}/workers={w}")
+                reps.add(len(ns))
+                row.append(statistics.median(ns))
+            medians.append(row)
+        for i, w in enumerate(SHARED_KEY_WORKERS):
+            lines.append(f"  | {what} | {w:,} | " + " | ".join(short_time(m[i]) for m in medians) + " |")
+        # How the time grows with the workers: the exponent k in time ∝
+        # workers^k between neighbouring sizes (1 = in proportion, 2 = with
+        # the square), from the medians above.
+        steps = list(zip(SHARED_KEY_WORKERS, SHARED_KEY_WORKERS[1:]))
+        lines.append(f"  | {what}: growth exponent | " + ", ".join(f"{a:,}→{b:,}" for a, b in steps) + " | "
+                     + " | ".join(", ".join(f"{math.log(m[j + 1] / m[j]) / math.log(b / a):.2f}"
+                                            for j, (a, b) in enumerate(steps)) for m in medians) + " |")
+    if len(reps) != 1:
+        raise SystemExit(f"render_results: the shared-key benchmarks ran {sorted(reps)} times, want one count")
+    ids = ", ".join(f"`{r['dir'].name}`" for r in chosen)
+    return lines + ["", f"  Median time per call over {reps.pop()} repetitions; a growth exponent k means the time grows "
+                        f"as workers^k between the two sizes. Runs {ids}."]
 
 
 RUN_ID = re.compile(r"`(\d{8}T\d{6}Z-[0-9a-f]{7}(?:-[0-9a-z]+)*)`")
@@ -642,8 +732,9 @@ def main() -> int:
     detail = render(Path(args.results), cairn_sim, DETAIL) + scaling_rows(Path(args.results), cairn_sim, None)
     stale = []
     readme = ROOT / "README.md"
-    files = {readme: fill(readme.read_text(), HEADLINE_BEGIN, HEADLINE_END,
-                          headline([line for _, line in rows + detail]), "README.md")}
+    text = fill(readme.read_text(), HEADLINE_BEGIN, HEADLINE_END, headline([line for _, line in rows + detail]), "README.md")
+    files = {readme: fill(text, SHARED_KEY_BEGIN, SHARED_KEY_END, shared_key_block(Path(args.results), cairn_sim),
+                          "README.md", header=[])}
     doc = ROOT / "docs" / "results.md"
     if doc.exists():
         text = fill(doc.read_text(), BEGIN, END, [line for _, line in rows], "docs/results.md")
