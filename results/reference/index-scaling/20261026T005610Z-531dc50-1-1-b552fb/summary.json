@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 20000000000,
+  "window_end_ns": 60000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1792976170470053716,
+  "offer_end_ns": 60000774200,
+  "offered_per_s": 128302.60820980396,
+  "acked_per_s": 128315.73648241318,
+  "backlog_end": 1408,
+  "backlog_max": 2560,
+  "drained_at_ns": 60013862586,
+  "applied_per_s": 128105.60011331817,
+  "replicas": [
+    {
+      "node": "replica-0-0",
+      "applied_per_s": 128105.60011331817,
+      "max_rss_bytes": 716627968,
+      "max_heap_inuse_bytes": 598704128,
+      "entries_end": 1684224,
+      "keys_end": 1684224,
+      "scrapes": 14
+    }
+  ],
+  "extra": {
+    "configured_per_s": 128000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "parallelism": 4,
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 1,
+      "system_prompt_zipf": 1,
+      "workers": 256,
+      "workload": "mutations"
+    },
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261021T133052Z-8e80db5-3-18-cd0ba0",
+  "experiment": "routing-quality",
+  "mode": "des",
+  "seed": 3,
+  "git_commit": "8e80db5b1ee95a2d12d0d1b9cd07bd02109855a0",
+  "git_dirty": false,
+  "go_version": "go1.27.3",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8276 CPU @ 2.20GHz",
+    "cores": 2,
+    "memory_gb": 187.0050163269043,
+    "node_names": [
+      "d0100"
+    ]
+  },
+  "started_at": "2026-10-21T13:30:52Z",
+  "finished_at": "2026-10-21T13:39:53Z",
+  "workload": {
+    "kind": "mooncake",
+    "path": "traces/mooncake/mooncake_trace.jsonl",
+    "sha256": "b434f1816a707f4bac697235588184ebc374c9907cb981bb65fb0643471fe711"
+  },
+  "cost_model_provenance": "calibrated:20261021T131012Z-vllm-calibration",
+  "notes": "slurm job 11284825_18"
+}

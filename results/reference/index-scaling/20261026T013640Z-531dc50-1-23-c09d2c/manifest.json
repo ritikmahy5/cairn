@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261026T013640Z-531dc50-1-23-c09d2c",
+  "experiment": "index-scaling",
+  "mode": "live",
+  "seed": 1,
+  "git_commit": "531dc50388a874c7f32f374d458e8f1d812affc8",
+  "git_dirty": false,
+  "go_version": "go1.27.3",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "AMD EPYC 7702 64-Core Processor",
+    "cores": 128,
+    "memory_gb": 502.95203018188477,
+    "node_names": [
+      "d0142"
+    ]
+  },
+  "started_at": "2026-10-26T01:36:40Z",
+  "finished_at": "2026-10-26T01:39:41Z",
+  "workload": {
+    "kind": "mutations",
+    "path": "",
+    "sha256": ""
+  },
+  "cost_model_provenance": "synthetic",
+  "notes": "slurm job 11360587 on d0142: 8 x 1 replicas, 0 routers, one node"
+}

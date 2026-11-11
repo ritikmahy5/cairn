@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 2197800000,
+  "window_end_ns": 10988800000,
+  "requests": 19355,
+  "all_requests": 23588,
+  "time_unit": "wall",
+  "percentile_method": "exact nearest rank",
+  "block_size": 16,
+  "reuse_ratio": 0.3730193202658158,
+  "oracle_gap": 0.8560234427094051,
+  "false_positive_reuse": 0.0034500876968631385,
+  "false_negative_reuse": 0.15938276227711828,
+  "index_false_negative": 0.021385405191965808,
+  "ttft_ns": {
+    "n": 19355,
+    "mean": 4907360229.366314,
+    "p50": 4680625440,
+    "p90": 7488569694,
+    "p99": 12305663200,
+    "max": 24466946302
+  },
+  "queue_ns": {
+    "n": 19355,
+    "mean": 4647461574.786101,
+    "p50": 4514361420,
+    "p90": 7054089551,
+    "p99": 11058452762,
+    "max": 14408965271
+  },
+  "lookup_ns": {
+    "n": 19355,
+    "mean": 5443373.172255231,
+    "p50": 2615365,
+    "p90": 11372117,
+    "p99": 46364495,
+    "max": 50848357
+  },
+  "segments_per_request": 2.052027899767502,
+  "failed_segments": 127,
+  "dead_worker_chosen": 0,
+  "extra": {
+    "dispatch": {
+      "due_in_window": 19339,
+      "issued_in_window": 19313,
+      "late_ns": {
+        "n": 23588,
+        "mean": 16356500.832033237,
+        "p50": 9901134,
+        "p90": 35883385,
+        "p99": 117710716,
+        "max": 172880451
+      }
+    },
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "parallelism": 4,
+      "replicas": 2,
+      "segment_len": 256,
+      "shards": 8,
+      "system_prompt_zipf": 1,
+      "workers": 256,
+      "workload": "mooncake"
+    },
+    "map_epoch": 1,
+    "policy": "cairn",
+    "rejected": 0,
+    "route_errors": 0,
+    "routers": [
+      "router-1",
+      "router-2"
+    ],
+    "start_unix_ns": 1793250514144290047,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    },
+    "unfinished": 0
+  }
+}

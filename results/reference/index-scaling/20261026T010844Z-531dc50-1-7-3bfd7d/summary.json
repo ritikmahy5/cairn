@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 20000000000,
+  "window_end_ns": 60000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1792976924679376843,
+  "offer_end_ns": 60003191980,
+  "offered_per_s": 128234.50402045378,
+  "acked_per_s": 128272.65830647762,
+  "backlog_end": 1664,
+  "backlog_max": 3152,
+  "drained_at_ns": 61012505435,
+  "applied_per_s": 127941.09736631956,
+  "replicas": [
+    {
+      "node": "replica-0-0",
+      "applied_per_s": 58552.40837160237,
+      "max_rss_bytes": 353206272,
+      "max_heap_inuse_bytes": 253091840,
+      "entries_end": 746832,
+      "keys_end": 746832,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-1-0",
+      "applied_per_s": 69388.68899471719,
+      "max_rss_bytes": 391507968,
+      "max_heap_inuse_bytes": 305889280,
+      "entries_end": 876976,
+      "keys_end": 876976,
+      "scrapes": 14
+    }
+  ],
+  "extra": {
+    "configured_per_s": 128000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "parallelism": 4,
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 2,
+      "system_prompt_zipf": 1,
+      "workers": 256,
+      "workload": "mutations"
+    },
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

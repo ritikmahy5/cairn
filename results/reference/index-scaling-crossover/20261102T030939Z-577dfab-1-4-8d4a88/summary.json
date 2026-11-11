@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 90000000000,
+  "window_end_ns": 150000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1793589009000305343,
+  "offer_end_ns": 150171646045,
+  "offered_per_s": 10237989.709924107,
+  "acked_per_s": 10419918.818744393,
+  "backlog_end": 100480,
+  "backlog_max": 24712704,
+  "drained_at_ns": 151170140097,
+  "applied_per_s": 20648988.259014063,
+  "replicas": [
+    {
+      "node": "router-1",
+      "applied_per_s": 10384987.43016374,
+      "max_rss_bytes": 86436802560,
+      "max_heap_inuse_bytes": 78007418880,
+      "entries_end": 173671488,
+      "keys_end": 173671488,
+      "scrapes": 32
+    },
+    {
+      "node": "router-2",
+      "applied_per_s": 10264000.828850325,
+      "max_rss_bytes": 82421972992,
+      "max_heap_inuse_bytes": 79124062208,
+      "entries_end": 174167616,
+      "keys_end": 174167616,
+      "scrapes": 32
+    }
+  ],
+  "extra": {
+    "configured_per_s": 10240000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "full_replica_threads": 16,
+      "index_nodes": 2,
+      "index_shards": 1,
+      "parallelism": 4,
+      "policy": "full_replica",
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 1,
+      "system_prompt_zipf": 1,
+      "workers": 4096,
+      "workload": "mutations"
+    },
+    "load_connections": 16,
+    "load_parts": [
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts/point4-1793589009/index-scaling-crossover/20261102T030939Z-577dfab-1-4-8d4a88.part1of3",
+        "host": "d0010",
+        "part": 1,
+        "samples": 151,
+        "start_unix_ns": 1793589009023971017,
+        "workers": [
+          0,
+          1365
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts/point4-1793589009/index-scaling-crossover/20261102T030939Z-577dfab-1-4-8d4a88.part2of3",
+        "host": "d0017",
+        "part": 2,
+        "samples": 150,
+        "start_unix_ns": 1793589009000347983,
+        "workers": [
+          1365,
+          2730
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts/point4-1793589009/index-scaling-crossover/20261102T030939Z-577dfab-1-4-8d4a88.part3of3",
+        "host": "d0018",
+        "part": 3,
+        "samples": 150,
+        "start_unix_ns": 1793589009000305343,
+        "workers": [
+          2730,
+          4096
+        ]
+      }
+    ],
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

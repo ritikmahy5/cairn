@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "run_id": "20261104T173136Z-d27f065-2-5-186a63",
+  "experiment": "index-scaling-hosts",
+  "mode": "live",
+  "seed": 2,
+  "git_commit": "d27f0659c922ff6d79cd5394a2f3c2eaf0fbd262",
+  "git_dirty": false,
+  "go_version": "go1.27.3",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8276 CPU @ 2.20GHz",
+    "cores": 56,
+    "memory_gb": 186.99859619140625,
+    "node_names": [
+      "d0010",
+      "d0018",
+      "d0036",
+      "d0135"
+    ]
+  },
+  "started_at": "2026-11-04T17:31:36Z",
+  "finished_at": "2026-11-04T17:36:03Z",
+  "workload": {
+    "kind": "mutations",
+    "path": "",
+    "sha256": ""
+  },
+  "cost_model_provenance": "synthetic",
+  "notes": "5 hosts (index on 10.99.101.11, load on d0010 d0018 d0036 d0135): slurm job 11601160, index on d0011 (8 CPUs each), load on d0010 d0018 d0036 d0135: 0 x 1 replicas, 2 routers; load from 4 processes (d0010; d0018; d0036; d0135)"
+}

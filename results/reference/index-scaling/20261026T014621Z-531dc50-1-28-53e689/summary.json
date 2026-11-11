@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 20000000000,
+  "window_end_ns": 60000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1792979181092341634,
+  "offer_end_ns": 60228524913,
+  "offered_per_s": 2971905.575229123,
+  "acked_per_s": 2967945.104352733,
+  "backlog_end": 472272,
+  "backlog_max": 472272,
+  "drained_at_ns": 61154060690,
+  "applied_per_s": 2571556.418372278,
+  "replicas": [
+    {
+      "node": "replica-0-0",
+      "applied_per_s": 179174.6380262402,
+      "max_rss_bytes": 613662720,
+      "max_heap_inuse_bytes": 407871488,
+      "entries_end": 1154656,
+      "keys_end": 1154656,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-1-0",
+      "applied_per_s": 159271.99628499785,
+      "max_rss_bytes": 538337280,
+      "max_heap_inuse_bytes": 379928576,
+      "entries_end": 971376,
+      "keys_end": 971376,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-10-0",
+      "applied_per_s": 136991.47968508187,
+      "max_rss_bytes": 541544448,
+      "max_heap_inuse_bytes": 428892160,
+      "entries_end": 826704,
+      "keys_end": 826704,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-11-0",
+      "applied_per_s": 154705.799858862,
+      "max_rss_bytes": 558268416,
+      "max_heap_inuse_bytes": 400326656,
+      "entries_end": 955760,
+      "keys_end": 955760,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-12-0",
+      "applied_per_s": 148235.46244903083,
+      "max_rss_bytes": 557969408,
+      "max_heap_inuse_bytes": 369459200,
+      "entries_end": 900368,
+      "keys_end": 900368,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-13-0",
+      "applied_per_s": 154871.155339768,
+      "max_rss_bytes": 539123712,
+      "max_heap_inuse_bytes": 458285056,
+      "entries_end": 934848,
+      "keys_end": 934848,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-14-0",
+      "applied_per_s": 161114.4385329326,
+      "max_rss_bytes": 554340352,
+      "max_heap_inuse_bytes": 406601728,
+      "entries_end": 968688,
+      "keys_end": 968688,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-15-0",
+      "applied_per_s": 186727.31747644703,
+      "max_rss_bytes": 705867776,
+      "max_heap_inuse_bytes": 541564928,
+      "entries_end": 1108432,
+      "keys_end": 1108432,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-2-0",
+      "applied_per_s": 140555.7453656756,
+      "max_rss_bytes": 518823936,
+      "max_heap_inuse_bytes": 385515520,
+      "entries_end": 828432,
+      "keys_end": 828432,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-3-0",
+      "applied_per_s": 174606.43832160672,
+      "max_rss_bytes": 576905216,
+      "max_heap_inuse_bytes": 369500160,
+      "entries_end": 1114208,
+      "keys_end": 1114208,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-4-0",
+      "applied_per_s": 152795.00614596048,
+      "max_rss_bytes": 596180992,
+      "max_heap_inuse_bytes": 414900224,
+      "entries_end": 902624,
+      "keys_end": 902624,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-5-0",
+      "applied_per_s": 148868.1167621118,
+      "max_rss_bytes": 537853952,
+      "max_heap_inuse_bytes": 399884288,
+      "entries_end": 899072,
+      "keys_end": 899072,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-6-0",
+      "applied_per_s": 207021.52128663406,
+      "max_rss_bytes": 766722048,
+      "max_heap_inuse_bytes": 595091456,
+      "entries_end": 1148288,
+      "keys_end": 1148288,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-7-0",
+      "applied_per_s": 124603.00683812638,
+      "max_rss_bytes": 504569856,
+      "max_heap_inuse_bytes": 376815616,
+      "entries_end": 736640,
+      "keys_end": 736640,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-8-0",
+      "applied_per_s": 168250.93582479755,
+      "max_rss_bytes": 615874560,
+      "max_heap_inuse_bytes": 463560704,
+      "entries_end": 911552,
+      "keys_end": 911552,
+      "scrapes": 14
+    },
+    {
+      "node": "replica-9-0",
+      "applied_per_s": 173763.36017400472,
+      "max_rss_bytes": 596287488,
+      "max_heap_inuse_bytes": 473686016,
+      "entries_end": 983184,
+      "keys_end": 983184,
+      "scrapes": 14
+    }
+  ],
+  "extra": {
+    "configured_per_s": 2560000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "parallelism": 4,
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 16,
+      "system_prompt_zipf": 1,
+      "workers": 1024,
+      "workload": "mutations"
+    },
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 5,
+      "route_retries": 0
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261023T222315Z-cd1c555-3-3-f02087",
+  "experiment": "fault-recovery",
+  "mode": "des",
+  "seed": 3,
+  "git_commit": "cd1c555ce58ea50d5c355064255d29269fa588d8",
+  "git_dirty": false,
+  "go_version": "go1.27.3",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2690 v3 @ 2.60GHz",
+    "cores": 2,
+    "memory_gb": 124.6845703125,
+    "node_names": [
+      "c0281"
+    ]
+  },
+  "started_at": "2026-10-23T22:23:15Z",
+  "finished_at": "2026-10-23T22:53:17Z",
+  "workload": {
+    "kind": "synthetic",
+    "path": "",
+    "sha256": ""
+  },
+  "cost_model_provenance": "synthetic",
+  "notes": "slurm job 11335316_3"
+}

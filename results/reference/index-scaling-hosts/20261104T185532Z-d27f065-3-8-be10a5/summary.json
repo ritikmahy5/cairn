@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 90000000000,
+  "window_end_ns": 150000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1793818592000350820,
+  "offer_end_ns": 150098243343,
+  "offered_per_s": 4096399.735533535,
+  "acked_per_s": 4096557.023731862,
+  "backlog_end": 0,
+  "backlog_max": 3570688,
+  "drained_at_ns": 150105196460,
+  "applied_per_s": 8186587.459203843,
+  "replicas": [
+    {
+      "node": "router-1",
+      "applied_per_s": 4092805.7622749386,
+      "max_rss_bytes": 52224286720,
+      "max_heap_inuse_bytes": 48590929920,
+      "entries_end": 144374656,
+      "keys_end": 144374656,
+      "scrapes": 31
+    },
+    {
+      "node": "router-2",
+      "applied_per_s": 4093781.6969289044,
+      "max_rss_bytes": 52356751360,
+      "max_heap_inuse_bytes": 48807714816,
+      "entries_end": 144021312,
+      "keys_end": 144021312,
+      "scrapes": 29
+    }
+  ],
+  "extra": {
+    "configured_per_s": 4096000,
+    "index_hosts": [
+      "10.99.101.11",
+      "10.99.101.17"
+    ],
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "full_replica_threads": 16,
+      "index_nodes": 2,
+      "index_shards": 1,
+      "parallelism": 4,
+      "policy": "full_replica",
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 1,
+      "system_prompt_zipf": 1,
+      "workers": 4096,
+      "workload": "mutations"
+    },
+    "load_connections": 24,
+    "load_parts": [
+      {
+        "dir": "/scratch/<user>/cairn/d27f065/load-parts-hosts/point8-1793818592/index-scaling-hosts/20261104T185532Z-d27f065-3-8-be10a5.part1of4",
+        "host": "d0010",
+        "part": 1,
+        "samples": 150,
+        "start_unix_ns": 1793818592053974621,
+        "workers": [
+          0,
+          1024
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/d27f065/load-parts-hosts/point8-1793818592/index-scaling-hosts/20261104T185534Z-d27f065-3-8-be10a5.part2of4",
+        "host": "d0018",
+        "part": 2,
+        "samples": 150,
+        "start_unix_ns": 1793818592052246361,
+        "workers": [
+          1024,
+          2048
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/d27f065/load-parts-hosts/point8-1793818592/index-scaling-hosts/20261104T185549Z-d27f065-3-8-be10a5.part3of4",
+        "host": "d0036",
+        "part": 3,
+        "samples": 150,
+        "start_unix_ns": 1793818592000350820,
+        "workers": [
+          2048,
+          3072
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/d27f065/load-parts-hosts/point8-1793818592/index-scaling-hosts/20261104T185540Z-d27f065-3-8-be10a5.part4of4",
+        "host": "d0135",
+        "part": 4,
+        "samples": 150,
+        "start_unix_ns": 1793818592045519156,
+        "workers": [
+          3072,
+          4096
+        ]
+      }
+    ],
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

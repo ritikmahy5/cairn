@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 90000000000,
+  "window_end_ns": 150000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1793803422000342971,
+  "offer_end_ns": 150135248460,
+  "offered_per_s": 10238736.051316693,
+  "acked_per_s": 10528050.202079494,
+  "backlog_end": 13245376,
+  "backlog_max": 30315584,
+  "drained_at_ns": 151182270158,
+  "applied_per_s": 20923490.509480316,
+  "replicas": [
+    {
+      "node": "router-1",
+      "applied_per_s": 10550845.775417026,
+      "max_rss_bytes": 84027068416,
+      "max_heap_inuse_bytes": 81761648640,
+      "entries_end": 167612160,
+      "keys_end": 167612160,
+      "scrapes": 32
+    },
+    {
+      "node": "router-2",
+      "applied_per_s": 10372644.73406329,
+      "max_rss_bytes": 82239410176,
+      "max_heap_inuse_bytes": 78208770048,
+      "entries_end": 164567744,
+      "keys_end": 164567744,
+      "scrapes": 32
+    }
+  ],
+  "extra": {
+    "configured_per_s": 10240000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "full_replica_threads": 16,
+      "index_nodes": 2,
+      "index_shards": 1,
+      "parallelism": 4,
+      "policy": "full_replica",
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 1,
+      "system_prompt_zipf": 1,
+      "workers": 4096,
+      "workload": "mutations"
+    },
+    "load_connections": 19,
+    "load_parts": [
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts-machines/point4-1793803422/index-scaling-crossover/20261104T144242Z-577dfab-1-4-8d4a88.part1of5",
+        "host": "d0010",
+        "part": 1,
+        "samples": 151,
+        "start_unix_ns": 1793803422053583510,
+        "workers": [
+          0,
+          819
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts-machines/point4-1793803422/index-scaling-crossover/20261104T144255Z-577dfab-1-4-8d4a88.part2of5",
+        "host": "d0017",
+        "part": 2,
+        "samples": 151,
+        "start_unix_ns": 1793803422041129275,
+        "workers": [
+          819,
+          1638
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts-machines/point4-1793803422/index-scaling-crossover/20261104T144254Z-577dfab-1-4-8d4a88.part3of5",
+        "host": "d0018",
+        "part": 3,
+        "samples": 151,
+        "start_unix_ns": 1793803422041417877,
+        "workers": [
+          1638,
+          2457
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts-machines/point4-1793803422/index-scaling-crossover/20261104T144255Z-577dfab-1-4-8d4a88.part4of5",
+        "host": "d0036",
+        "part": 4,
+        "samples": 151,
+        "start_unix_ns": 1793803422000342971,
+        "workers": [
+          2457,
+          3276
+        ]
+      },
+      {
+        "dir": "/scratch/<user>/cairn/577dfab/load-parts-machines/point4-1793803422/index-scaling-crossover/20261104T144255Z-577dfab-1-4-8d4a88.part5of5",
+        "host": "d0135",
+        "part": 5,
+        "samples": 151,
+        "start_unix_ns": 1793803422040427113,
+        "workers": [
+          3276,
+          4096
+        ]
+      }
+    ],
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

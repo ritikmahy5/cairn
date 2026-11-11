@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 20000000000,
+  "window_end_ns": 60000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1792980735336945545,
+  "offer_end_ns": 60449896784,
+  "offered_per_s": 2030251.1191523778,
+  "acked_per_s": 641692.0404509542,
+  "backlog_end": 75939632,
+  "backlog_max": 75939632,
+  "drained_at_ns": null,
+  "applied_per_s": 624369.0502438867,
+  "replicas": [
+    {
+      "node": "replica-0-0",
+      "applied_per_s": 179120.94973131205,
+      "max_rss_bytes": 5676130304,
+      "max_heap_inuse_bytes": 5037547520,
+      "entries_end": 5143152,
+      "keys_end": 5143152,
+      "scrapes": 25
+    },
+    {
+      "node": "replica-1-0",
+      "applied_per_s": 149383.98996956495,
+      "max_rss_bytes": 5638328320,
+      "max_heap_inuse_bytes": 4898422784,
+      "entries_end": 4320224,
+      "keys_end": 4320224,
+      "scrapes": 22
+    },
+    {
+      "node": "replica-2-0",
+      "applied_per_s": 145519.31248873976,
+      "max_rss_bytes": 5471125504,
+      "max_heap_inuse_bytes": 4950302720,
+      "entries_end": 4093504,
+      "keys_end": 4093504,
+      "scrapes": 25
+    },
+    {
+      "node": "replica-3-0",
+      "applied_per_s": 150344.7980542699,
+      "max_rss_bytes": 5515436032,
+      "max_heap_inuse_bytes": 5132713984,
+      "entries_end": 4216256,
+      "keys_end": 4216256,
+      "scrapes": 25
+    }
+  ],
+  "extra": {
+    "configured_per_s": 2048000,
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "parallelism": 4,
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 4,
+      "system_prompt_zipf": 1,
+      "workers": 4096,
+      "workload": "mutations"
+    },
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}
