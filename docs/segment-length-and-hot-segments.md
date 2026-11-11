@@ -53,10 +53,6 @@ length 1, where most requests end at a lookup timeout (see below).
 - **Seeds**: 3 per point, short of the five the project's own method asks
   for.
 
-Calibration: one point (segment length 16, 4 lookups in flight) passed every
-check before the sweep: 99.9% of the requests due were issued
-(`20261029T035031Z-1c4eb66-1-22-51f871`).
-
 ## Segment length
 
 **Purpose and trade-off.** Short segments spread a chain over many shards,
