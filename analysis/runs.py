@@ -3,6 +3,12 @@
 A run is usable if it is complete, passes `cairn-sim check` (which recomputes
 its summary from the raw records) and passed every invariant; a run built
 from a modified source tree is usable only for debugging (include_dirty).
+
+Runs can also be read from summaries alone (results/reference/, written by
+analysis/export_reference.py): pass cairn_sim=None. Such a run has no raw
+records to check, so its summary is trusted as written, and the few values
+the tables compute from raw records (DERIVED) are read from the derived.json
+the export computed from them.
 """
 
 import json
@@ -12,17 +18,39 @@ import subprocess
 from pathlib import Path
 
 
-def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_failed=frozenset()):
-    """Loads usable runs. A run failing only invariants named in keep_failed is kept, marked as failed."""
+DERIVED = "derived.json"
+
+
+def derived(run: dict, name: str):
+    """The value the export computed as name for a run read from summaries
+    alone, or None for a run with its raw records."""
+    if "derived" not in run:
+        return None
+    if name not in run["derived"]:
+        raise SystemExit(f"runs: {run['dir']} has no {name} in its {DERIVED}; export it again")
+    return run["derived"][name]
+
+
+def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim, keep_failed=frozenset()):
+    """Loads usable runs. A run failing only invariants named in keep_failed is kept, marked as failed.
+    With cairn_sim None, runs are read from summaries alone (see the module doc)."""
     runs, excluded = [], []
     for d in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name != "figures"):
         if not (d / "summary.json").exists():
             excluded.append({"run_id": d.name, "reason": "incomplete: no summary.json"})
             continue
-        check = subprocess.run([cairn_sim, "check", str(d)], capture_output=True, text=True)
-        if check.returncode != 0:
-            excluded.append({"run_id": d.name, "reason": "fails cairn-sim check: " + check.stderr.strip()})
-            continue
+        if cairn_sim is None:
+            if not (d / DERIVED).exists():
+                raise SystemExit(f"runs: {d} has no {DERIVED}; it was not written by analysis/export_reference.py")
+            checked = json.loads((d / DERIVED).read_text())["check"]
+            if checked != "ok":
+                excluded.append({"run_id": d.name, "reason": "fails cairn-sim check: " + checked})
+                continue
+        else:
+            check = subprocess.run([cairn_sim, "check", str(d)], capture_output=True, text=True)
+            if check.returncode != 0:
+                excluded.append({"run_id": d.name, "reason": "fails cairn-sim check: " + check.stderr.strip()})
+                continue
         manifest = json.loads((d / "manifest.json").read_text())
         invariants = json.loads((d / "invariants.json").read_text())
         failed = [i["name"] for i in invariants if not i["passed"]]
@@ -32,8 +60,11 @@ def load_runs(experiment_dir: Path, include_dirty: bool, cairn_sim: str, keep_fa
         if manifest["git_dirty"] and not include_dirty:
             excluded.append({"run_id": d.name, "reason": "built from a modified source tree"})
             continue
-        runs.append({"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text()),
-                     "failed": failed})
+        run = {"dir": d, "manifest": manifest, "summary": json.loads((d / "summary.json").read_text()),
+               "failed": failed}
+        if cairn_sim is None:
+            run["derived"] = json.loads((d / DERIVED).read_text())
+        runs.append(run)
     return runs, excluded
 
 
@@ -211,6 +242,8 @@ def applied_per_s(run: dict) -> dict:
     """Mutations each replica applied per second over the measurement
     window, from its metrics scrapes (first and last scrape in the window),
     by node; a replica with fewer than two scrapes there is left out."""
+    if (stored := derived(run, "applied_per_s")) is not None:
+        return stored
     load = lookup_load(run)
     start, ws, we = load["start_unix_ns"], load["window_start_ns"], load["window_end_ns"]
     by_node = {}
@@ -249,6 +282,8 @@ TIMEOUT_BOUND = 0.10
 def timeout_share(run: dict) -> float:
     """Share of the measurement window's requests with at least one segment
     whose lookup timed out, from the request records."""
+    if (stored := derived(run, "timeout_share")) is not None:
+        return stored
     import gzip
     s = run["summary"]
     ws, we = s["window_start_ns"], s["window_end_ns"]
