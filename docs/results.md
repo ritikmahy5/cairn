@@ -376,22 +376,24 @@ fleet size, Cairn's routing quality is that of a full copy of the index on
 every router. Second, on this trace the gain from routing by cache is small:
 on the smaller fleets Cairn, the full replica and the oracle reuse a little
 more than random routing, and on the two largest fleets no index-based policy
-reuses more than random, and some reuse less, while time to first token is
-higher for all of them (requests queue at the workers that hold their
-prefixes). On the 256-worker fleet even the oracle reuses less than random;
+reuses more than random, and some reuse less, while median time to first
+token is higher for all of them (requests queue at the workers that hold
+their prefixes). On the 256-worker fleet even the oracle reuses less than random;
 these runs do not explain why (one candidate is evictions on the workers it
 concentrates requests on, which was not measured). Third, cells (independent
 groups of workers) reach the highest reuse on the largest fleets, by sending
-each prefix to few workers, at a time to first token far above every other
-policy. The reasons for the small gains are in the trace, not in the index. Almost every request begins with one
+each prefix to few workers, at a median time to first token far above every
+other policy. The reasons for the small gains are in the trace, not in the index. Almost every request begins with one
 of three system prompts, which every worker soon holds whatever the routing.
 And most of the rest of the trace's reuse comes from conversations continuing
 earlier requests, which a replay fast enough to load the fleet compresses so
 much that a continuation usually arrives before the request it continues has
 finished, so there is nothing cached to route to yet
-(`analysis/turn_timing.py` measures this per configuration). The slower first token is waiting, not computing: time to first token
-is the wait from a request's arrival to the start of its prefill plus the
-prefill itself, so their means add up exactly, and the tables show both.
+(`analysis/turn_timing.py` measures this per configuration). The slower first token is waiting, not computing, which the means show
+where the medians cannot: a request's time to first token is its wait from
+arrival to the start of its prefill plus the prefill itself, so the means
+of the two parts add up exactly to the mean time to first token (medians do
+not add up), and the tables show the means beside the medians.
 Every cache-aware policy has a higher mean wait than random routing at
 every fleet size, while the mean prefill time (the mean time to first token
 less the mean wait) is about the same for every policy. The median wait
