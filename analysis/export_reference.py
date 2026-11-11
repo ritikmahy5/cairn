@@ -7,12 +7,13 @@ For each run id cited in README.md, docs/results.md and the live
 segment-length page, and for every run of the experiments whose tables
 count the runs they set aside (COUNTED), the run's manifest, resolved
 configuration, summary, invariants, time series and lookup counts are
-copied, and derived.json records what the tables compute from raw records
-the set leaves out (metrics scrapes, request records): mutations applied
-per replica, the share of requests cut short by a lookup timeout, the CPUs
-each index process reported, and the run's `cairn-sim check` result, so a
-run the docs cite although it fails the check is left out of the tables as
-before. The fault-recovery curves the recovery rows read are copied too.
+copied, and derived.json records what the tables compute from raw records the set leaves out
+(metrics scrapes, request records): mutations applied per replica, the
+share of requests cut short by a lookup timeout, the mean wait before
+prefill split into routing and queueing, the CPUs each index process
+reported, and the run's `cairn-sim check` result, so a run the docs cite
+although it fails the check is left out of the tables as before. The
+fault-recovery curves the recovery rows read are copied too.
 `render_results.py --results results/reference --from-summaries` then
 builds the same tables from this set alone, trusting the summaries.
 
@@ -29,7 +30,7 @@ from pathlib import Path
 
 from redact import redact
 from render_results import LIVE_DOC, ROOT, RUN_ID, index_cpus
-from runs import DERIVED, applied_per_s, timeout_share
+from runs import DERIVED, applied_per_s, timeout_share, wait_split
 
 KEEP = ["manifest.json", "config.resolved.yaml", "summary.json", "invariants.json", "timeseries.jsonl.gz",
         "lookups.json"]
@@ -53,6 +54,7 @@ def derive(d: Path, cairn_sim: str) -> dict:
         out["applied_per_s"] = applied_per_s(run)
     if (d / "requests.jsonl.gz").exists():
         out["timeout_share"] = timeout_share(run)
+        out["wait_split"] = wait_split(run)
     if d.parent.name == "index-scaling-hosts":
         out["index_cpus"] = index_cpus(run)
     return out

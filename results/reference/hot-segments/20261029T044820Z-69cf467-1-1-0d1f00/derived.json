@@ -18,5 +18,9 @@
   "replica-7-1": 30993.696025101213
  },
  "check": "ok",
- "timeout_share": 0.8584221969147945
+ "timeout_share": 0.8584221969147945,
+ "wait_split": {
+  "queueing_ns": 5564990939.798478,
+  "routing_ns": 447940515.02432966
+ }
 }

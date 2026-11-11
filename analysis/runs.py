@@ -295,3 +295,33 @@ def timeout_share(run: dict) -> float:
                 n += 1
                 cut += r["segments_failed"] > 0
     return cut / n if n else 0.0
+
+
+def wait_split(run: dict) -> dict:
+    """The measurement window's mean wait from arrival to the start of
+    prefill, split at the routing decision: routing_ns (decision less
+    arrival, which includes the index lookups) and queueing_ns (start of
+    prefill less decision, the wait at the chosen worker), from the request
+    records. The two add up to the summary's queue_ns mean, which is
+    checked."""
+    if (stored := derived(run, "wait_split")) is not None:
+        return stored
+    if "wait_split" in run:
+        return run["wait_split"]
+    import gzip
+    s = run["summary"]
+    ws, we = s["window_start_ns"], s["window_end_ns"]
+    n = routing = queueing = 0
+    with gzip.open(run["dir"] / "requests.jsonl.gz", "rt") as f:
+        for line in f:
+            r = json.loads(line)
+            if ws <= r["arrive_ns"] <= we:
+                n += 1
+                routing += r["decide_ns"] - r["arrive_ns"]
+                queueing += r["start_ns"] - r["decide_ns"]
+    q = s["queue_ns"]
+    if n != q["n"] or n == 0 or abs((routing + queueing) / n - q["mean"]) > 1e-9 * max(1.0, abs(q["mean"])):
+        raise SystemExit(f"runs: {run['dir']}: the request records ({n} in the window) do not add up to the "
+                         f"summary's queue_ns (n {q['n']}, mean {q['mean']})")
+    run["wait_split"] = {"routing_ns": routing / n, "queueing_ns": queueing / n}
+    return run["wait_split"]
