@@ -15,7 +15,8 @@ usable run matches is an error, not a missing line. Rows about the trace
 itself are computed from the trace file, whose SHA-256 must be the one
 scripts/fetch_traces.sh records, and cite it.
 
---check exits non-zero if a file is not what the runs produce.
+--check exits non-zero if a file is not what the runs produce, or if a run
+id cited anywhere in them (in backquotes) names no run directory.
 """
 
 import argparse
@@ -524,6 +525,16 @@ def fill(text: str, begin: str, end: str, lines: list, name: str) -> str:
     return head + begin + "\n" + "\n".join(HEADER + lines) + "\n" + end + tail
 
 
+RUN_ID = re.compile(r"`(\d{8}T\d{6}Z-[0-9a-f]{7}(?:-[0-9a-z]+)*)`")
+
+
+def unresolved(texts: dict, results: Path) -> list:
+    """(file, run id) for every run id cited in texts with no directory
+    results/<experiment>/<run id>/."""
+    have = {d.name for d in results.glob("*/*") if d.is_dir()}
+    return [(f, i) for f, text in texts.items() for i in sorted(set(RUN_ID.findall(text))) if i not in have]
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--results", default=str(ROOT / "results"))
@@ -567,7 +578,11 @@ def main() -> int:
     if args.check:
         for f in stale:
             print(f"render_results: {f.relative_to(ROOT)} is not what the runs produce", file=sys.stderr)
-        return 1 if stale else 0
+        missing = unresolved({f: text for f, text in files.items()}, Path(args.results))
+        for f, i in missing:
+            print(f"render_results: {f.relative_to(ROOT)} cites run {i}, which has no directory under "
+                  f"{args.results}", file=sys.stderr)
+        return 1 if stale or missing else 0
     print("wrote " + (", ".join(str(f.relative_to(ROOT)) for f in stale) or "nothing (already up to date)"))
     return 0
 
