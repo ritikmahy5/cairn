@@ -1,6 +1,6 @@
 module github.com/ritikmahy5/cairn
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/go-zeromq/zmq4 v0.17.0
