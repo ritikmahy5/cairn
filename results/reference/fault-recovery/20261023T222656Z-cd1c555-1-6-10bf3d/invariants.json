@@ -1,0 +1,42 @@
+[
+  {
+    "name": "settled",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "worker-accounting",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "dead-worker-exclusion",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "agent-tracks-worker",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "convergence",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "stream-order",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "digest-upkeep",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "key-ownership",
+    "passed": true,
+    "detail": ""
+  }
+]

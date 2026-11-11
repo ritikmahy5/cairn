@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 2197800000,
+  "window_end_ns": 10988800000,
+  "requests": 19128,
+  "all_requests": 23588,
+  "time_unit": "wall",
+  "percentile_method": "exact nearest rank",
+  "block_size": 16,
+  "reuse_ratio": 0.35229444100896484,
+  "oracle_gap": 0.802793936467392,
+  "false_positive_reuse": 0.00039060203531560546,
+  "false_negative_reuse": 0.7735474102722633,
+  "index_false_negative": 0.718029588163835,
+  "ttft_ns": {
+    "n": 19128,
+    "mean": 6068997503.365485,
+    "p50": 6119596705,
+    "p90": 8504951431,
+    "p99": 12582446171,
+    "max": 25945169043
+  },
+  "queue_ns": {
+    "n": 19128,
+    "mean": 5800983450.30986,
+    "p50": 5950763084,
+    "p90": 8032579695,
+    "p99": 11453755449,
+    "max": 15788498526
+  },
+  "lookup_ns": {
+    "n": 19128,
+    "mean": 111540046.34765789,
+    "p50": 50690523,
+    "p90": 262353583,
+    "p99": 594745671,
+    "max": 887284412
+  },
+  "segments_per_request": 14.219468841488917,
+  "failed_segments": 14034,
+  "dead_worker_chosen": 0,
+  "extra": {
+    "dispatch": {
+      "due_in_window": 19339,
+      "issued_in_window": 19183,
+      "late_ns": {
+        "n": 23588,
+        "mean": 34210721.58661184,
+        "p50": 16378544,
+        "p90": 103699330,
+        "p99": 147715901,
+        "max": 176110631
+      }
+    },
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "hot_replicas": 4,
+      "hot_shards": [
+        3
+      ],
+      "parallelism": 4,
+      "replicas": 2,
+      "segment_len": 1,
+      "shards": 8,
+      "system_prompt_zipf": 1,
+      "workers": 256,
+      "workload": "mooncake"
+    },
+    "map_epoch": 1,
+    "policy": "cairn",
+    "rejected": 0,
+    "route_errors": 0,
+    "routers": [
+      "router-1",
+      "router-2"
+    ],
+    "start_unix_ns": 1793249438827547749,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    },
+    "unfinished": 0
+  }
+}

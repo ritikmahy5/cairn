@@ -1,0 +1,3 @@
+{
+ "check": "index-scaling/20261026T021537Z-531dc50-2-55-511de1: invalid run directory\n  timeseries.jsonl.gz: fewer than two load samples in the measurement window, so the run measured no rate"
+}
