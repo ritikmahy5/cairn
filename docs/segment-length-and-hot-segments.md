@@ -204,6 +204,34 @@ rather than as failures; the workers are simulated, so the cache's effect on
 real engines' batching is not measured; one trace, one load, one hardware
 type.
 
+## Length 256 rerun: before and after the per-key change
+
+**What was run.** The hot-segments point at segment length 256 with no
+mitigation, rerun with two builds of the index: `52f875b`, before the
+per-key change, and `3e9afb3`, after it (each key's entries kept sorted by
+worker and merged along the chain, and each entry's epoch read by worker
+slot; the shared-key benchmarks in the README measure the change alone). The
+two builds ran interleaved in one launch, seed by seed (`52f875b` seed 1,
+`3e9afb3` seed 1, `52f875b` seed 2, and so on), on the same two hosts, of
+the same instance type as the runs above. The only non-test code that
+differs between the two builds is the per-key change, in
+`internal/index/replica.go`. Config:
+`bench/configs/hot-segments-rerun/g256-baseline.yaml`, the length-256
+baseline above under its own experiment name, so these runs stay out of the
+tables above.
+
+<!-- table:hot-segments-rerun:begin -->
+| Build | Lookup p50 (ms) | Lookup p99 (ms) | Requests cut short by a timeout | Reuse ratio (live) | Runs used (set aside) | Source |
+|---|---|---|---|---|---|---|
+| `52f875b` (before the per-key change) | 3.92 [3.82–4.06] | 50.1 [26.3–50.2] | 2.3% [0.0%–4.1%] | 0.373 [0.371–0.375] | 3 (0) | `20261111T051529Z-52f875b-1-1-d82d71`, `20261111T051705Z-52f875b-2-2-fc0369`, `20261111T051850Z-52f875b-3-3-c39229` |
+| `3e9afb3` (after it: entries sorted, epoch by slot) | 1.29 [1.18–1.34] | 8.5 [8.2–49.8] | 0.0% [0.0%–0.9%] | 0.374 [0.372–0.378] | 3 (0) | `20261111T051616Z-3e9afb3-1-1-d82d71`, `20261111T051758Z-3e9afb3-2-2-fc0369`, `20261111T051939Z-3e9afb3-3-3-c39229` |
+<!-- table:hot-segments-rerun:end -->
+
+Each cell is the median over the runs used, then the range [min–max]. The
+lookup timeout in these runs is 50 ms, so a p99 at about 50 ms is the
+timeout, not a measured tail. **Limitations.** Three seeds per build, one
+launch, one load, one hardware type; the workers are simulated.
+
 ## What these results suggest
 
 The cost that dominates is the number of lookups a request makes. A router
