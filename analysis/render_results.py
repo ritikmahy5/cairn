@@ -2,6 +2,7 @@
 """Writes the results tables of the README and docs/results.md from the runs.
 
     python analysis/render_results.py [--results DIR] [--cairn-sim BIN] [--check]
+    python analysis/render_results.py --results results/reference --from-summaries [--check]
 
 Every number in those tables is written by this script, from summary.json
 files of runs that pass `cairn-sim check`, were built from a clean tree and
@@ -17,6 +18,11 @@ scripts/fetch_traces.sh records, and cite it.
 
 --check exits non-zero if a file is not what the runs produce, or if a run
 id cited anywhere in them (in backquotes) names no run directory.
+
+--from-summaries builds the same tables from results/reference/, which holds
+only the small files of every cited run (analysis/export_reference.py): the
+runs' summaries are trusted as written instead of being re-checked against
+their raw records, which that set does not include.
 """
 
 import argparse
@@ -29,7 +35,7 @@ from pathlib import Path
 
 from crossover import window_samples
 from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_BOUND, applied_per_s,
-                  batch_limits, bootstrap_ci, copy_load_state, dispatch_shortfall, load_runs, load_state,
+                  batch_limits, bootstrap_ci, copy_load_state, derived, dispatch_shortfall, load_runs, load_state,
                   lookup_load, only_lost_requests, timeout_share, unrouted_fraction)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -280,6 +286,8 @@ HOSTS_BUILD = "d27f065"
 
 def index_cpus(run: dict) -> int:
     """The one GOMAXPROCS every index process of the run reported."""
+    if (stored := derived(run, "index_cpus")) is not None:
+        return stored
     seen = set()
     for f in (run["dir"] / "metrics").iterdir():
         text = f.read_text()
@@ -540,12 +548,15 @@ def main() -> int:
     p.add_argument("--results", default=str(ROOT / "results"))
     p.add_argument("--cairn-sim", default=str(ROOT / "bin" / "cairn-sim"))
     p.add_argument("--check", action="store_true")
+    p.add_argument("--from-summaries", action="store_true",
+                   help="read runs exported by analysis/export_reference.py, trusting their summaries")
     args = p.parse_args()
-    if not Path(args.cairn_sim).is_file():
-        print(f"render_results: {args.cairn_sim} not found; run `make build` first", file=sys.stderr)
+    cairn_sim = None if args.from_summaries else args.cairn_sim
+    if cairn_sim is not None and not Path(cairn_sim).is_file():
+        print(f"render_results: {cairn_sim} not found; run `make build` first", file=sys.stderr)
         return 1
-    rows = render(Path(args.results), args.cairn_sim)
-    detail = render(Path(args.results), args.cairn_sim, DETAIL) + scaling_rows(Path(args.results), args.cairn_sim, None)
+    rows = render(Path(args.results), cairn_sim)
+    detail = render(Path(args.results), cairn_sim, DETAIL) + scaling_rows(Path(args.results), cairn_sim, None)
     stale = []
     readme = ROOT / "README.md"
     files = {readme: fill(readme.read_text(), BEGIN, END, [line for _, line in rows], "README.md")}
@@ -568,7 +579,7 @@ def main() -> int:
             if b in text:
                 head, rest = text.split(b)
                 _, tail = rest.split(e)
-                text = head + b + "\n" + "\n".join(rows_of(Path(args.results), args.cairn_sim)) + "\n" + e + tail
+                text = head + b + "\n" + "\n".join(rows_of(Path(args.results), cairn_sim)) + "\n" + e + tail
         files[LIVE_DOC] = text
     for f, text in files.items():
         if f.read_text() != text:

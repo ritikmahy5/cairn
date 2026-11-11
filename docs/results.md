@@ -35,6 +35,15 @@ routers on two hosts, have their own page:
   `bin/cairn-sim run <config>` writes the runs and `analysis/plot.py <experiment>`
   draws the figures. The sweeps here ran as Slurm job arrays
   (`deploy/slurm/des-sweep.sbatch`).
+- **From summaries alone.** `results/reference/` keeps the small files of
+  every run these tables cite (manifest, resolved configuration, summary,
+  invariants, time series), written by `analysis/export_reference.py`, and
+  `analysis/render_results.py --results results/reference --from-summaries`
+  rebuilds every table from them. That mode trusts each run's summary as
+  written: the raw request records and metrics scrapes that `cairn-sim
+  check` recomputes it from are not in the set, so the few values the tables
+  take from raw records, and each run's check result, are stored beside the
+  summary when the set is exported.
 
 ## How stale may the index be?
 
