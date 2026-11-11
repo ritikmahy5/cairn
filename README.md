@@ -120,23 +120,30 @@ links; no number in this README is typed by hand.
   answers removed most lookups at little cost in routing quality, while
   extra replicas for hot shards helped little. From the longer segment
   lengths up, the router's lookup timeout caps the tail, so those lengths
-  cannot be told apart there
-  ([details](docs/segment-length-and-hot-segments.md)).
-- **Lookups on prefixes many workers share.** A benchmark of one replica
-  in which every worker holds the same 16-block chain, each to a random
-  depth from 1 to 16 (`BenchmarkLongestPrefixSharedChain`), or the same
-  single key (`BenchmarkApplySharedKey`, in
+  cannot be told apart there; at length 256, the fix to lookups on shared
+  prefixes (below) lowered that tail
+  ([details](docs/segment-length-and-hot-segments.md),
+  [rerun](docs/segment-length-and-hot-segments.md#length-256-rerun-before-and-after-the-per-key-change)).
+- **Lookups on prefixes many workers share cost the square of the fleet
+  size; a fix made them linear and cut live lookup latency.** A benchmark of
+  one replica in which every worker holds the same 16-block chain, each to a
+  random depth from 1 to 16 (`BenchmarkLongestPrefixSharedChain`), or the
+  same single key (`BenchmarkApplySharedKey`, in
   `internal/index/bench_test.go`), measured how the cost of a lookup and of
   an update grows with the number of workers. Before the change, a lookup
-  grew roughly with the square of the number of workers; keeping each
-  key's entries sorted by worker and merging them along the chain made it
-  grow roughly in proportion, and reading each entry's epoch from a slot
-  per worker instead of a map cut it further. An update grows roughly in
-  proportion to the workers holding the key throughout, and the slot made
-  it cheaper too. The growth exponents in the table are the measured
-  values. These are microbenchmarks of one replica in one process, on one
-  CPU type (Intel Xeon E5-2680 v4), with every commit run in the same job
-  on the same machine; they do not measure the effect on a running system.
+  grew roughly with the square of the number of workers; keeping each key's
+  entries sorted by worker and merging them along the chain made it grow
+  roughly in proportion, and reading each entry's epoch from a slot per
+  worker instead of a map cut it further. An update grows roughly in
+  proportion to the workers holding the key throughout, and the slot made it
+  cheaper too. The growth exponents in the table are the measured values.
+  These are microbenchmarks of one replica in one process, on one CPU type
+  (Intel Xeon E5-2680 v4), with every commit run in the same job on the same
+  machine.
+
+  <!-- results:shared-key-live:begin -->
+  Over 3 seeds per build, in a live rerun of the hot-segments point at segment length 256 with both builds interleaved in one launch ([details](docs/segment-length-and-hot-segments.md#length-256-rerun-before-and-after-the-per-key-change)), the median lookup p50 fell about threefold, from 3.92 ms to 1.29 ms; the lookup p99 fell below 9 ms in two of three seeds, while one still reached the 50 ms lookup timeout; the median share of requests cut short by a timeout fell from 2.3% to 0.0%; and the median reuse was unchanged (0.373 before, 0.374 after, the ranges overlapping). Runs `20261111T051529Z-52f875b-1-1-d82d71`, `20261111T051705Z-52f875b-2-2-fc0369`, `20261111T051850Z-52f875b-3-3-c39229`, `20261111T051616Z-3e9afb3-1-1-d82d71`, `20261111T051758Z-3e9afb3-2-2-fc0369`, `20261111T051939Z-3e9afb3-3-3-c39229`.
+  <!-- results:shared-key-live:end -->
 
   <!-- results:shared-key-benchmark:begin -->
   | benchmark | workers | before (`52f875b`) | sorted and merged (`316cbc4`) | + epoch by slot (`3e9afb3`) |

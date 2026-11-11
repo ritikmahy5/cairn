@@ -603,8 +603,92 @@ def cache_cost_rows(results: Path, cairn_sim: str) -> list:
     return lines
 
 
+# The rerun of the segment-length-256 point with no mitigation, two builds
+# of the index alternating seed by seed in one launch: the build before the
+# per-key change and the build after it. Each cell is the median over the
+# runs used, then the range [min–max]; runs are set aside by the same rules
+# as the other live tables.
+RERUN_BUILDS = [("52f875b", "before the per-key change"), ("3e9afb3", "after it: entries sorted, epoch by slot")]
+
+
+def median_range(values, fmt) -> str:
+    return f"{fmt.format(statistics.median(values))} [{fmt.format(min(values))}–{fmt.format(max(values))}]"
+
+
+def hot_rerun_rows(results: Path, cairn_sim: str) -> list:
+    used, aside = live_runs(results, "hot-segments-rerun", cairn_sim)
+    lines = ["| Build | Lookup p50 (ms) | Lookup p99 (ms) | Requests cut short by a timeout | Reuse ratio (live) | "
+             "Runs used (set aside) | Source |", "|---|---|---|---|---|---|---|"]
+    for commit, what in RERUN_BUILDS:
+        rs = [r for r in used if r["manifest"]["git_commit"].startswith(commit)]
+        n_aside = sum(1 for r in aside if r["manifest"]["git_commit"].startswith(commit))
+        if not rs:
+            raise SystemExit(f"render_results: no usable hot-segments-rerun run of {commit}")
+        lines.append(f"| `{commit}` ({what}) | {median_range([r['summary']['lookup_ns']['p50'] / 1e6 for r in rs], '{:,.2f}')} | "
+                     f"{median_range([r['summary']['lookup_ns']['p99'] / 1e6 for r in rs], '{:,.1f}')} | "
+                     f"{median_range([timeout_share(r) for r in rs], '{:.1%}')} | "
+                     f"{median_range([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | {len(rs)} ({n_aside}) | {ids_of(rs)} |")
+    return lines
+
+
+# The README's sentence on the rerun, from the same runs. The wording is
+# checked against them: the fold is said in words only when the ratio is
+# close to a whole number, "reached the timeout" means a p99 within 10% of
+# the lookup timeout, and reuse is called unchanged only when the two
+# builds' ranges overlap; otherwise the render stops.
+RERUN_LIVE_BEGIN, RERUN_LIVE_END = "<!-- results:shared-key-live:begin -->", "<!-- results:shared-key-live:end -->"
+RERUN_SECTION = "docs/segment-length-and-hot-segments.md#length-256-rerun-before-and-after-the-per-key-change"
+FOLD = {2: "twofold", 3: "threefold", 4: "fourfold", 5: "fivefold"}
+COUNT = {1: "one", 2: "two", 3: "three"}
+
+
+def lookup_timeout_ms(run: dict) -> int:
+    m = re.search(r"^\s+lookup:\n(?:\s+.*\n)*?\s+timeout_ms: (\d+)$", (run["dir"] / "config.resolved.yaml").read_text(), re.M)
+    if m is None:
+        raise SystemExit(f"render_results: {run['dir'].name} has no router lookup timeout_ms")
+    return int(m.group(1))
+
+
+def rerun_sentence(results: Path, cairn_sim) -> list:
+    used, aside = live_runs(results, "hot-segments-rerun", cairn_sim)
+    if aside:
+        raise SystemExit(f"render_results: the README's rerun sentence assumes no run set aside; {len(aside)} were")
+    before, after = ([r for r in used if r["manifest"]["git_commit"].startswith(c)] for c, _ in RERUN_BUILDS)
+    if not before or len(before) != len(after):
+        raise SystemExit("render_results: the rerun needs the same number of runs of each build")
+    timeouts = {lookup_timeout_ms(r) for r in used}
+    if len(timeouts) != 1:
+        raise SystemExit(f"render_results: rerun runs disagree on the lookup timeout: {sorted(timeouts)}")
+    timeout = timeouts.pop()
+    p50 = [statistics.median(r["summary"]["lookup_ns"]["p50"] / 1e6 for r in rs) for rs in (before, after)]
+    fold = p50[0] / p50[1]
+    if round(fold) not in FOLD or abs(fold - round(fold)) > 0.25:
+        raise SystemExit(f"render_results: lookup p50 fell {fold:.2f}-fold, which the README's wording does not cover")
+    p99 = [r["summary"]["lookup_ns"]["p99"] / 1e6 for r in after]
+    capped = [v for v in p99 if v >= 0.9 * timeout]
+    below = [v for v in p99 if v < 0.9 * timeout]
+    if len(capped) not in COUNT or len(below) not in COUNT:
+        raise SystemExit(f"render_results: the README's wording needs seeds both below and at the timeout: {p99}")
+    cut = [statistics.median(timeout_share(r) for r in rs) for rs in (before, after)]
+    if cut[1] >= cut[0]:
+        raise SystemExit(f"render_results: the share cut short by a timeout did not fall: {cut}")
+    reuse = [[r["summary"]["reuse_ratio"] for r in rs] for rs in (before, after)]
+    if max(min(reuse[0]), min(reuse[1])) > min(max(reuse[0]), max(reuse[1])):
+        raise SystemExit(f"render_results: the reuse ranges do not overlap, so the README cannot call reuse unchanged: {reuse}")
+    ids = ", ".join(f"`{r['dir'].name}`" for r in before + after)
+    return [f"  Over {len(after)} seeds per build, in a live rerun of the hot-segments point at segment length 256 with "
+            f"both builds interleaved in one launch ([details]({RERUN_SECTION})), the median lookup p50 fell about "
+            f"{FOLD[round(fold)]}, from {p50[0]:.2f} ms to {p50[1]:.2f} ms; the lookup p99 fell below "
+            f"{math.ceil(max(below)):.0f} ms in {COUNT[len(below)]} of {COUNT[len(after)]} seeds, while "
+            f"{COUNT[len(capped)]} still reached the {timeout} ms lookup timeout; the median share of requests cut short "
+            f"by a timeout fell from {cut[0]:.1%} to {cut[1]:.1%}; and the median reuse was unchanged "
+            f"({statistics.median(reuse[0]):.3f} before, {statistics.median(reuse[1]):.3f} after, the ranges "
+            f"overlapping). Runs {ids}."]
+
+
 LIVE_DOC = ROOT / "docs" / "segment-length-and-hot-segments.md"
-LIVE_TABLES = {"segment-length-live": seglen_live_rows, "hot-segments": hot_rows, "hot-segments-cache-cost": cache_cost_rows}
+LIVE_TABLES = {"segment-length-live": seglen_live_rows, "hot-segments": hot_rows, "hot-segments-cache-cost": cache_cost_rows,
+               "hot-segments-rerun": hot_rerun_rows}
 
 
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]
@@ -733,8 +817,10 @@ def main() -> int:
     stale = []
     readme = ROOT / "README.md"
     text = fill(readme.read_text(), HEADLINE_BEGIN, HEADLINE_END, headline([line for _, line in rows + detail]), "README.md")
-    files = {readme: fill(text, SHARED_KEY_BEGIN, SHARED_KEY_END, shared_key_block(Path(args.results), cairn_sim),
-                          "README.md", header=[])}
+    text = fill(text, SHARED_KEY_BEGIN, SHARED_KEY_END, shared_key_block(Path(args.results), cairn_sim), "README.md",
+                header=[])
+    files = {readme: fill(text, RERUN_LIVE_BEGIN, RERUN_LIVE_END, rerun_sentence(Path(args.results), cairn_sim), "README.md",
+                          header=[])}
     doc = ROOT / "docs" / "results.md"
     if doc.exists():
         text = fill(doc.read_text(), BEGIN, END, [line for _, line in rows], "docs/results.md")
