@@ -1,0 +1,7 @@
+build: "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c, from a clean checkout of the commit"
+index_binary_sha256: "c63cc931357b55894ade7b2fc3d942b116d1b29811122adbc54b362bcf8cdc38"
+route_binary_sha256: "237fa9e6abd24356ccd791bd93f4807fe03219dd3776512ab791f140362587d7"
+index_command: "./index.test -test.run '^$' -test.bench . -test.benchmem -test.count 1 -test.benchtime 1s"
+route_command: "./route.test -test.run '^$' -test.bench '^BenchmarkSubmitFullReplica$' -test.benchmem -test.count 1 -test.benchtime 1s"
+repetitions: "6, as 6 rounds; each round runs the three commits' binaries in turn, the order rotating each round"
+builds_in_job: "52f875b4f1810df8275d508fd021b83a54aeeeeb 316cbc4ada3e56c10513faa3c50b4f2486ed0780 3e9afb3ea3fb53b4b6a9b8242a6b9d1bd99d46ea"

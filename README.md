@@ -123,18 +123,35 @@ links; no number in this README is typed by hand.
   cannot be told apart there
   ([details](docs/segment-length-and-hot-segments.md)).
 - **Lookups on prefixes many workers share.** A benchmark of one replica
-  with many workers holding the same chain of blocks measured how the cost
-  of a lookup and of an update grows with the number of workers, before and
-  after keeping each key's entries sorted by worker and merging them along
-  the chain.
+  in which every worker holds the same 16-block chain, each to a random
+  depth from 1 to 16 (`BenchmarkLongestPrefixSharedChain`), or the same
+  single key (`BenchmarkApplySharedKey`, in
+  `internal/index/bench_test.go`), measured how the cost of a lookup and of
+  an update grows with the number of workers. Before the change, a lookup
+  grew roughly with the square of the number of workers; keeping each
+  key's entries sorted by worker and merging them along the chain made it
+  grow roughly in proportion, and reading each entry's epoch from a slot
+  per worker instead of a map cut it further. An update grows roughly in
+  proportion to the workers holding the key throughout, and the slot made
+  it cheaper too. The growth exponents in the table are the measured
+  values. These are microbenchmarks of one replica in one process, on one
+  CPU type (Intel Xeon E5-2680 v4), with every commit run in the same job
+  on the same machine; they do not measure the effect on a running system.
 
-  <!-- placeholder:shared-key-benchmark:begin -->
-  > **Placeholder.** Before-and-after numbers for the shared-key benchmarks
-  > (`BenchmarkLongestPrefixSharedChain`, `BenchmarkApplySharedKey` in
-  > `internal/index/bench_test.go`) go here once the after-fix run is done,
-  > written by `analysis/render_results.py` from the benchmark output, with
-  > the run they come from. No numbers until then.
-  <!-- placeholder:shared-key-benchmark:end -->
+  <!-- results:shared-key-benchmark:begin -->
+  | benchmark | workers | before (`52f875b`) | sorted and merged (`316cbc4`) | + epoch by slot (`3e9afb3`) |
+  |---|--:|--:|--:|--:|
+  | lookup of a 16-block chain shared by every worker, each to a random depth | 256 | 200 µs | 48.4 µs | 16.8 µs |
+  | lookup of a 16-block chain shared by every worker, each to a random depth | 1,024 | 2.38 ms | 220 µs | 68.6 µs |
+  | lookup of a 16-block chain shared by every worker, each to a random depth | 4,096 | 34.3 ms | 902 µs | 265 µs |
+  | lookup of a 16-block chain shared by every worker, each to a random depth: growth exponent | 256→1,024, 1,024→4,096 | 1.78, 1.93 | 1.09, 1.02 | 1.01, 0.97 |
+  | update (a delete and a put) of one key every worker holds | 256 | 9.00 µs | 8.98 µs | 4.03 µs |
+  | update (a delete and a put) of one key every worker holds | 1,024 | 40.2 µs | 39.4 µs | 14.5 µs |
+  | update (a delete and a put) of one key every worker holds | 4,096 | 168 µs | 164 µs | 56.4 µs |
+  | update (a delete and a put) of one key every worker holds: growth exponent | 256→1,024, 1,024→4,096 | 1.08, 1.03 | 1.07, 1.03 | 0.93, 0.98 |
+
+  Median time per call over 6 repetitions; a growth exponent k means the time grows as workers^k between the two sizes. Runs `20261111T033147Z-52f875b-1`, `20261111T033147Z-316cbc4-1`, `20261111T033147Z-3e9afb3-1`.
+  <!-- results:shared-key-benchmark:end -->
 
 ### Headline numbers
 

@@ -1,0 +1,1046 @@
+{
+  "format": "go test -bench",
+  "params": {
+    "build": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c, from a clean checkout of the commit",
+    "index_binary_sha256": "e1772d84713b2faa1bda121a86ef3c4d5516370122da11a49e5e2b07692e6ed8",
+    "route_binary_sha256": "e9e2bb521d5441dcae530497c9cfe26036fa83b24890953792f24a1faa19aa11",
+    "index_command": "./index.test -test.run '^$' -test.bench . -test.benchmem -test.count 1 -test.benchtime 1s",
+    "route_command": "./route.test -test.run '^$' -test.bench '^BenchmarkSubmitFullReplica$' -test.benchmem -test.count 1 -test.benchtime 1s",
+    "repetitions": "6, as 6 rounds; each round runs the three commits' binaries in turn, the order rotating each round",
+    "builds_in_job": "52f875b4f1810df8275d508fd021b83a54aeeeeb 316cbc4ada3e56c10513faa3c50b4f2486ed0780 3e9afb3ea3fb53b4b6a9b8242a6b9d1bd99d46ea"
+  },
+  "benchmarks": [
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 15270,
+      "metrics": {
+        "ns/mutation": 289.7
+      },
+      "ns_per_op": 74166.0,
+      "bytes_per_op": 14992,
+      "allocs_per_op": 72
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 434758,
+      "metrics": {},
+      "ns_per_op": 2690.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 196897,
+      "metrics": {},
+      "ns_per_op": 6314.0,
+      "bytes_per_op": 2122,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 184066,
+      "metrics": {},
+      "ns_per_op": 7479.0,
+      "bytes_per_op": 2130,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5787,
+      "metrics": {},
+      "ns_per_op": 200687.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2377844.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34353402.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2118104,
+      "metrics": {},
+      "ns_per_op": 565.1,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1629481,
+      "metrics": {},
+      "ns_per_op": 733.1,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1496684,
+      "metrics": {},
+      "ns_per_op": 802.8,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 132877,
+      "metrics": {},
+      "ns_per_op": 8975.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 29803,
+      "metrics": {},
+      "ns_per_op": 40314.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 6801,
+      "metrics": {},
+      "ns_per_op": 181352.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2613928,
+      "metrics": {},
+      "ns_per_op": 456.8,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2018738,
+      "metrics": {},
+      "ns_per_op": 589.3,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1929550,
+      "metrics": {},
+      "ns_per_op": 620.5,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 15379,
+      "metrics": {
+        "ns/mutation": 285.1
+      },
+      "ns_per_op": 72988.0,
+      "bytes_per_op": 14887,
+      "allocs_per_op": 71
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 445976,
+      "metrics": {},
+      "ns_per_op": 2698.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 215386,
+      "metrics": {},
+      "ns_per_op": 6692.0,
+      "bytes_per_op": 2024,
+      "allocs_per_op": 11
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 183993,
+      "metrics": {},
+      "ns_per_op": 7564.0,
+      "bytes_per_op": 2130,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5742,
+      "metrics": {},
+      "ns_per_op": 200361.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2375229.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34303301.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2075512,
+      "metrics": {},
+      "ns_per_op": 575.9,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1660971,
+      "metrics": {},
+      "ns_per_op": 720.5,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1522996,
+      "metrics": {},
+      "ns_per_op": 788.3,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 133378,
+      "metrics": {},
+      "ns_per_op": 8947.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 29949,
+      "metrics": {},
+      "ns_per_op": 40132.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 6856,
+      "metrics": {},
+      "ns_per_op": 178112.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2591217,
+      "metrics": {},
+      "ns_per_op": 460.1,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2131114,
+      "metrics": {},
+      "ns_per_op": 564.6,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1915306,
+      "metrics": {},
+      "ns_per_op": 630.6,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 14932,
+      "metrics": {
+        "ns/mutation": 296.8
+      },
+      "ns_per_op": 75973.0,
+      "bytes_per_op": 15329,
+      "allocs_per_op": 73
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 450206,
+      "metrics": {},
+      "ns_per_op": 2742.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 198996,
+      "metrics": {},
+      "ns_per_op": 6474.0,
+      "bytes_per_op": 2110,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 174985,
+      "metrics": {},
+      "ns_per_op": 7557.0,
+      "bytes_per_op": 2190,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5826,
+      "metrics": {},
+      "ns_per_op": 199186.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2376672.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34352839.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2086238,
+      "metrics": {},
+      "ns_per_op": 573.5,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1662841,
+      "metrics": {},
+      "ns_per_op": 720.1,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1521180,
+      "metrics": {},
+      "ns_per_op": 789.5,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 125300,
+      "metrics": {},
+      "ns_per_op": 9529.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 29935,
+      "metrics": {},
+      "ns_per_op": 40115.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 7320,
+      "metrics": {},
+      "ns_per_op": 167578.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2632842,
+      "metrics": {},
+      "ns_per_op": 453.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2140893,
+      "metrics": {},
+      "ns_per_op": 571.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1965939,
+      "metrics": {},
+      "ns_per_op": 599.7,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 16576,
+      "metrics": {
+        "ns/mutation": 260.2
+      },
+      "ns_per_op": 66603.0,
+      "bytes_per_op": 13823,
+      "allocs_per_op": 66
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 445371,
+      "metrics": {},
+      "ns_per_op": 2691.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 213344,
+      "metrics": {},
+      "ns_per_op": 6480.0,
+      "bytes_per_op": 2034,
+      "allocs_per_op": 11
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 177685,
+      "metrics": {},
+      "ns_per_op": 7232.0,
+      "bytes_per_op": 2171,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5601,
+      "metrics": {},
+      "ns_per_op": 203035.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2377754.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34275754.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2110120,
+      "metrics": {},
+      "ns_per_op": 567.2,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1653894,
+      "metrics": {},
+      "ns_per_op": 726.4,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1491513,
+      "metrics": {},
+      "ns_per_op": 804.3,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 131962,
+      "metrics": {},
+      "ns_per_op": 9029.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 30198,
+      "metrics": {},
+      "ns_per_op": 39763.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 7338,
+      "metrics": {},
+      "ns_per_op": 167090.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2569161,
+      "metrics": {},
+      "ns_per_op": 464.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2108023,
+      "metrics": {},
+      "ns_per_op": 558.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1888510,
+      "metrics": {},
+      "ns_per_op": 619.2,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 15901,
+      "metrics": {
+        "ns/mutation": 271.4
+      },
+      "ns_per_op": 69481.0,
+      "bytes_per_op": 14403,
+      "allocs_per_op": 69
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 432553,
+      "metrics": {},
+      "ns_per_op": 2737.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 215356,
+      "metrics": {},
+      "ns_per_op": 6252.0,
+      "bytes_per_op": 2024,
+      "allocs_per_op": 11
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 179404,
+      "metrics": {},
+      "ns_per_op": 7384.0,
+      "bytes_per_op": 2160,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5760,
+      "metrics": {},
+      "ns_per_op": 198866.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2377077.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34266004.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2076867,
+      "metrics": {},
+      "ns_per_op": 576.7,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1656351,
+      "metrics": {},
+      "ns_per_op": 723.4,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1505348,
+      "metrics": {},
+      "ns_per_op": 795.6,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 129370,
+      "metrics": {},
+      "ns_per_op": 9221.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 29864,
+      "metrics": {},
+      "ns_per_op": 40312.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 7318,
+      "metrics": {},
+      "ns_per_op": 167394.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2611608,
+      "metrics": {},
+      "ns_per_op": 456.8,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2158135,
+      "metrics": {},
+      "ns_per_op": 555.7,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 2028000,
+      "metrics": {},
+      "ns_per_op": 598.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "Apply",
+      "procs": 28,
+      "n": 15290,
+      "metrics": {
+        "ns/mutation": 287.3
+      },
+      "ns_per_op": 73553.0,
+      "bytes_per_op": 14973,
+      "allocs_per_op": 72
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefix",
+      "procs": 28,
+      "n": 430072,
+      "metrics": {},
+      "ns_per_op": 2739.0,
+      "bytes_per_op": 184,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=256",
+      "procs": 28,
+      "n": 211964,
+      "metrics": {},
+      "ns_per_op": 6211.0,
+      "bytes_per_op": 2041,
+      "allocs_per_op": 11
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "BatchAmongStreams/streams=4096",
+      "procs": 28,
+      "n": 192397,
+      "metrics": {},
+      "ns_per_op": 7327.0,
+      "bytes_per_op": 2080,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=256",
+      "procs": 28,
+      "n": 5833,
+      "metrics": {},
+      "ns_per_op": 200047.0,
+      "bytes_per_op": 6136,
+      "allocs_per_op": 9
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 501,
+      "metrics": {},
+      "ns_per_op": 2377068.0,
+      "bytes_per_op": 38904,
+      "allocs_per_op": 12
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 34,
+      "metrics": {},
+      "ns_per_op": 34221514.0,
+      "bytes_per_op": 161784,
+      "allocs_per_op": 15
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2122867,
+      "metrics": {},
+      "ns_per_op": 569.0,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 1667942,
+      "metrics": {},
+      "ns_per_op": 714.8,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "LongestPrefixSharedChain/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 1503542,
+      "metrics": {},
+      "ns_per_op": 799.0,
+      "bytes_per_op": 16,
+      "allocs_per_op": 1
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=256",
+      "procs": 28,
+      "n": 133201,
+      "metrics": {},
+      "ns_per_op": 8960.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=1024",
+      "procs": 28,
+      "n": 29833,
+      "metrics": {},
+      "ns_per_op": 40260.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=shared/workers=4096",
+      "procs": 28,
+      "n": 7293,
+      "metrics": {},
+      "ns_per_op": 167479.0,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=256",
+      "procs": 28,
+      "n": 2620261,
+      "metrics": {},
+      "ns_per_op": 453.9,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=1024",
+      "procs": 28,
+      "n": 2090052,
+      "metrics": {},
+      "ns_per_op": 572.5,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/index",
+      "name": "ApplySharedKey/keys=unique/workers=4096",
+      "procs": 28,
+      "n": 2061352,
+      "metrics": {},
+      "ns_per_op": 605.4,
+      "bytes_per_op": 144,
+      "allocs_per_op": 3
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2094,
+      "metrics": {},
+      "ns_per_op": 569434.0,
+      "bytes_per_op": 24789,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2070,
+      "metrics": {},
+      "ns_per_op": 570014.0,
+      "bytes_per_op": 24786,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2079,
+      "metrics": {},
+      "ns_per_op": 570098.0,
+      "bytes_per_op": 24788,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2094,
+      "metrics": {},
+      "ns_per_op": 568518.0,
+      "bytes_per_op": 24789,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2112,
+      "metrics": {},
+      "ns_per_op": 569475.0,
+      "bytes_per_op": 24791,
+      "allocs_per_op": 4
+    },
+    {
+      "package": "github.com/ritikmahy5/cairn/internal/route",
+      "name": "SubmitFullReplica",
+      "procs": 28,
+      "n": 2100,
+      "metrics": {},
+      "ns_per_op": 569575.0,
+      "bytes_per_op": 24790,
+      "allocs_per_op": 4
+    }
+  ]
+}
