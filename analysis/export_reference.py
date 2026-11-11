@@ -6,8 +6,9 @@
 For each run id cited in README.md, docs/results.md and the live
 segment-length page, and for every run of the experiments whose tables
 count the runs they set aside (COUNTED), the run's manifest, resolved
-configuration, summary, invariants, time series and lookup counts are
-copied, and derived.json records what the tables compute from raw records the set leaves out
+configuration, summary, invariants, time series, lookup counts and (for a
+microbenchmark run) raw benchmark output are copied, and derived.json
+records what the tables compute from raw records the set leaves out
 (metrics scrapes, request records): mutations applied per replica, the
 share of requests cut short by a lookup timeout, the mean wait before
 prefill split into routing and queueing, the CPUs each index process
@@ -33,7 +34,7 @@ from render_results import LIVE_DOC, ROOT, RUN_ID, index_cpus
 from runs import DERIVED, applied_per_s, timeout_share, wait_split
 
 KEEP = ["manifest.json", "config.resolved.yaml", "summary.json", "invariants.json", "timeseries.jsonl.gz",
-        "lookups.json"]
+        "lookups.json", "bench.txt"]
 FIGURES = [Path("fault-recovery") / "figures" / "recovery.json"]
 COUNTED = {"segment-length-live", "hot-segments"}
 

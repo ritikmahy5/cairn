@@ -1,0 +1,162 @@
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   14750	     77219 ns/op	       301.6 ns/mutation	   15515 B/op	      74 allocs/op
+BenchmarkLongestPrefix-28               	  516292	      2356 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  201729	      6637 ns/op	    2095 B/op	      12 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  167691	      7896 ns/op	    2243 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24627	     48634 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5166	    220654 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1300	    891079 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2143897	       558.6 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1647462	       726.9 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1476583	       808.6 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  130988	      9146 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30850	     38919 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    7328	    163612 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2452124	       486.1 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 1991889	       599.2 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1833266	       649.1 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   14888	     75743 ns/op	       295.9 ns/mutation	   15373 B/op	      73 allocs/op
+BenchmarkLongestPrefix-28               	  493916	      2357 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  204709	      6600 ns/op	    2078 B/op	      12 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  173424	      7771 ns/op	    2201 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24759	     48256 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5284	    220441 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1252	    917408 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2033126	       588.1 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1652539	       724.0 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1496414	       800.5 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  134398	      8894 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30422	     39454 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    7311	    163750 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2483784	       487.8 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 2056293	       576.0 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1885399	       631.0 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   14762	     77352 ns/op	       302.2 ns/mutation	   15504 B/op	      74 allocs/op
+BenchmarkLongestPrefix-28               	  516145	      2339 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  196188	      6684 ns/op	    2126 B/op	      12 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  172563	      7860 ns/op	    2207 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24938	     48172 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5110	    221251 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1294	    904359 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2147511	       557.5 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1670365	       717.2 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1488840	       808.8 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  132692	      8999 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30679	     39106 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    6985	    172726 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2452147	       486.1 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 2006881	       592.5 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1858078	       631.0 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   15628	     70763 ns/op	       276.4 ns/mutation	   14652 B/op	      70 allocs/op
+BenchmarkLongestPrefix-28               	  504660	      2358 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  211821	      6676 ns/op	    2041 B/op	      11 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  176059	      7850 ns/op	    2182 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24783	     48231 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5178	    217914 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1287	    907299 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2088464	       573.9 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1668577	       716.5 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1503181	       803.1 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  132766	      8965 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30418	     39382 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    7358	    162738 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2470647	       487.6 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 2059953	       581.9 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1901782	       631.5 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   15438	     72202 ns/op	       282.0 ns/mutation	   14831 B/op	      71 allocs/op
+BenchmarkLongestPrefix-28               	  512205	      2342 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  205113	      6263 ns/op	    2076 B/op	      12 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  177722	      7659 ns/op	    2171 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24558	     48515 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5217	    217317 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1317	    900088 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2128191	       561.8 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1668926	       717.3 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1504132	       795.9 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  134463	      8864 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30092	     39901 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    7339	    163877 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2512011	       474.9 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 2170573	       567.4 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1879390	       641.3 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/index
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkApply-28                       	   14845	     76457 ns/op	       298.7 ns/mutation	   15418 B/op	      74 allocs/op
+BenchmarkLongestPrefix-28               	  501387	      2348 ns/op	     208 B/op	       3 allocs/op
+BenchmarkBatchAmongStreams/streams=256-28         	  194079	      6668 ns/op	    2139 B/op	      12 allocs/op
+BenchmarkBatchAmongStreams/streams=4096-28        	  169191	      7738 ns/op	    2231 B/op	      12 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=256-28         	   24673	     48548 ns/op	    8144 B/op	       8 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=1024-28        	    5235	    218795 ns/op	   47056 B/op	      11 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=shared/workers=4096-28        	    1314	    899810 ns/op	  194512 B/op	      14 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=256-28         	 2099026	       570.3 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=1024-28        	 1659844	       723.8 ns/op	      16 B/op	       1 allocs/op
+BenchmarkLongestPrefixSharedChain/keys=unique/workers=4096-28        	 1535388	       784.2 ns/op	      16 B/op	       1 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=256-28                   	  128521	      9290 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=1024-28                  	   30344	     39547 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=shared/workers=4096-28                  	    7314	    163903 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=256-28                   	 2459565	       487.7 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=1024-28                  	 2049884	       577.4 ns/op	     144 B/op	       3 allocs/op
+BenchmarkApplySharedKey/keys=unique/workers=4096-28                  	 1969458	       609.7 ns/op	     144 B/op	       3 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2121	    570031 ns/op	   24797 B/op	       4 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2104	    570141 ns/op	   24788 B/op	       4 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2098	    570172 ns/op	   24787 B/op	       4 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2092	    569598 ns/op	   24791 B/op	       4 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2115	    570479 ns/op	   24789 B/op	       4 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/ritikmahy5/cairn/internal/route
+cpu: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+BenchmarkSubmitFullReplica-28    	    2104	    569294 ns/op	   24788 B/op	       4 allocs/op
+PASS
