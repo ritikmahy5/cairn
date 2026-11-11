@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -248,6 +249,8 @@ func mustJSON(v any) []byte {
 
 // validateMicrobench checks the microbenchmark variant of a run directory:
 // manifest, parameters, raw output and a summary with benchmark results.
+// For a run of go test benchmarks the summary is also recomputed from the
+// raw output.
 func validateMicrobench(dir string) error {
 	var errs []error
 	for _, name := range []string{"manifest.json", "config.resolved.yaml", "bench.txt", "summary.json"} {
@@ -267,6 +270,7 @@ func validateMicrobench(dir string) error {
 		errs = append(errs, fmt.Errorf("manifest: schema, run id, experiment or commit inconsistent with the directory"))
 	}
 	var sum struct {
+		Format     string            `json:"format"`
 		Benchmarks []json.RawMessage `json:"benchmarks"`
 		Memory     []json.RawMessage `json:"memory"`
 		Params     json.RawMessage   `json:"params"`
@@ -280,6 +284,45 @@ func validateMicrobench(dir string) error {
 		errs = append(errs, fmt.Errorf("summary.json: %w", err))
 	case len(sum.Benchmarks) == 0:
 		errs = append(errs, errors.New("summary.json has no benchmark results"))
+	case sum.Format == GoBenchFormat:
+		errs = append(errs, validateGoBench(dir, m, sum.Benchmarks))
+	case sum.Format != "":
+		errs = append(errs, fmt.Errorf("summary.json: unknown format %q", sum.Format))
 	}
 	return errors.Join(errs...)
+}
+
+// validateGoBench checks a run of go test benchmarks: its summary must list
+// exactly the result lines bench.txt holds, so a number in it cannot have
+// been edited, and every "cpu:" line must name the manifest's CPU.
+func validateGoBench(dir string, m Manifest, listed []json.RawMessage) error {
+	raw, err := os.ReadFile(filepath.Join(dir, "bench.txt"))
+	if err != nil {
+		return err
+	}
+	want, cpus, err := ParseGoBench(raw)
+	if err != nil {
+		return fmt.Errorf("bench.txt: %w", err)
+	}
+	if len(cpus) == 0 {
+		return errors.New("bench.txt: no cpu: line, so the CPU it ran on is unknown")
+	}
+	for _, c := range cpus {
+		if c != m.Host.CPUModel {
+			return fmt.Errorf("bench.txt: ran on %q, manifest says %q", c, m.Host.CPUModel)
+		}
+	}
+	if len(listed) != len(want) {
+		return fmt.Errorf("summary.json lists %d results, bench.txt has %d", len(listed), len(want))
+	}
+	for i, r := range listed {
+		var got GoBench
+		if err := unmarshalStrict(r, &got); err != nil {
+			return fmt.Errorf("summary.json result %d: %w", i, err)
+		}
+		if !reflect.DeepEqual(got, want[i]) {
+			return fmt.Errorf("summary.json result %d is %+v, bench.txt line says %+v", i, got, want[i])
+		}
+	}
+	return nil
 }
