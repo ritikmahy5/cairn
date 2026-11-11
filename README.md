@@ -88,9 +88,10 @@ links; no number in this README is typed by hand.
   Mooncake replay, every cache-aware policy, Cairn included, had a higher
   median simulated time to first token than random routing at every fleet
   size (the oracle only just, on the largest fleet), because requests queue
-  at the workers that hold their prefixes: the mean wait from arrival to
-  the start of prefill is higher for every cache-aware policy at every
-  size, while prefill itself takes about as long
+  at the workers that hold their prefixes. That shows in means, which,
+  unlike medians, split exactly into waiting and computing: the mean wait
+  from arrival to the start of prefill is higher for every cache-aware
+  policy at every size, while the mean prefill takes about as long
   ([rows](docs/results.md#does-routing-with-the-index-help)).
 - **Staleness costs missed reuse, not wrong claims.** As ingest lag grows,
   the index misses blocks workers already hold, but almost never claims one
