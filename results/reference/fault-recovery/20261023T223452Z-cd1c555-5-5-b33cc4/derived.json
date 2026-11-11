@@ -1,4 +1,8 @@
 {
  "check": "ok",
- "timeout_share": 0.09013872099007768
+ "timeout_share": 0.09013872099007768,
+ "wait_split": {
+  "queueing_ns": 324993.3612490874,
+  "routing_ns": 6755464.219272522
+ }
 }

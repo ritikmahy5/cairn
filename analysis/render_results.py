@@ -38,7 +38,7 @@ from pathlib import Path
 from crossover import window_samples
 from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_BOUND, applied_per_s,
                   batch_limits, bootstrap_ci, copy_load_state, derived, dispatch_shortfall, load_runs, load_state,
-                  lookup_load, only_lost_requests, timeout_share, unrouted_fraction)
+                  lookup_load, only_lost_requests, timeout_share, unrouted_fraction, wait_split)
 
 ROOT = Path(__file__).resolve().parent.parent
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
@@ -72,6 +72,14 @@ CAL = "simulation, cost model calibrated on vLLM"
 
 def ms(v):
     return f"{v / 1e6:,.0f} ms"
+
+
+def ms1(v):
+    return f"{v / 1e6:,.1f} ms"
+
+
+def s1(v):
+    return f"{v / 1e9:,.1f} s"
 
 
 def sel(workers, policy):
@@ -146,10 +154,24 @@ def headline(lines: list) -> list:
 
 POLICIES = [("random", "random"), ("least_loaded", "least-loaded"), ("full_replica", "full replica of the index"),
             ("cells", "cells"), ("cairn", "cairn"), ("oracle", "oracle")]
+ROUTING_SIZES = (("routing-quality-sensitivity", (8, 16, 32, 64)), ("routing-quality", (256, 1024)))
 DETAIL = [(exp, f"{n:,} workers, {name}", sel(n, pol), metric, fmt, CAL)
-          for exp, sizes in (("routing-quality-sensitivity", (8, 16, 32, 64)), ("routing-quality", (256, 1024)))
-          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms), ("ttft_ns.mean", ms), ("queue_ns.mean", ms))
+          for exp, sizes in ROUTING_SIZES
+          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms), ("ttft_ns.mean", ms1), ("queue_ns.mean", ms1),
+                              ("routing_ns.mean", ms1), ("queueing_ns.mean", ms1), ("queue_ns.max", s1))
           for n in sizes for pol, name in POLICIES]
+# How long each fleet size's compressed replay lasts (requests arrive until
+# the end of the measurement window), to read the waits against: a wait
+# longer than the whole replay means the queues never drained. Every policy
+# replays the same trace in the same time; the random-routing runs show it.
+DETAIL += [(exp, f"{n:,} workers", sel(n, "random"), "window_end_ns", s1, CAL)
+           for exp, sizes in ROUTING_SIZES for n in sizes]
+
+# Rows combined as the mean over the seeds of each run's mean rather than
+# the median: means of means add, so the routing and queueing rows add up
+# to the wait row, and the wait to the time to first token less the
+# prefill, in the table itself.
+MEAN_OVER_SEEDS = {"ttft_ns.mean", "queue_ns.mean", "routing_ns.mean", "queueing_ns.mean"}
 
 METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
@@ -157,9 +179,27 @@ METRIC_NAMES = {
     "ttft_ns.p50": "simulated time to first token, median",
     # Means, because only means split exactly: time to first token is the
     # wait from arrival to the start of prefill plus the prefill itself.
-    "ttft_ns.mean": "simulated time to first token, mean",
-    "queue_ns.mean": "simulated wait from arrival to the start of prefill, mean",
+    "ttft_ns.mean": "simulated time to first token, mean over seeds of each run's mean",
+    "queue_ns.mean": "simulated wait from arrival to the start of prefill, mean over seeds of each run's mean",
+    # That wait split at the routing decision, so the index lookups and the
+    # queueing at the chosen worker show apart.
+    "routing_ns.mean": "simulated routing time, arrival to the routing decision, mean over seeds of each run's mean",
+    "queueing_ns.mean": "simulated queueing, routing decision to the start of prefill (includes the hop to the worker), "
+                        "mean over seeds of each run's mean",
+    "queue_ns.max": "simulated wait from arrival to the start of prefill, longest",
+    "window_end_ns": "length of the compressed replay, the same for every policy (requests arrive until then)",
 }
+
+# Metrics computed from a run's request records instead of read from its
+# summary.
+FROM_RECORDS = {
+    "routing_ns.mean": lambda run: wait_split(run)["routing_ns"],
+    "queueing_ns.mean": lambda run: wait_split(run)["queueing_ns"],
+}
+
+
+def metric_value(run: dict, metric: str):
+    return FROM_RECORDS[metric](run) if metric in FROM_RECORDS else path(run["summary"], metric)
 
 
 # Recovery times come from analysis/recovery.py, which applies the same rules
@@ -414,11 +454,12 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
         if experiment not in cache:
             cache[experiment], _ = load_runs(results / experiment, False, cairn_sim)
         runs = [r for r in cache[experiment] if all(path(r["summary"], k) == v for k, v in where.items())]
-        values = [path(r["summary"], metric) for r in runs]
+        values = [metric_value(r, metric) for r in runs]
         if not runs or any(v is None for v in values):
             raise SystemExit(f"render_results: no usable {experiment} run has {metric} for {where}")
-        value = statistics.median(values)
-        shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" (median of {len(runs)})" if len(runs) > 1 else "")
+        how = "mean" if metric in MEAN_OVER_SEEDS else "median"
+        value = statistics.fmean(values) if how == "mean" else statistics.median(values)
+        shown = (fmt(value) if callable(fmt) else fmt.format(value)) + (f" ({how} of {len(runs)})" if len(runs) > 1 else "")
         ids = ", ".join(f"`{r['dir'].name}`" for r in runs)
         out.append((experiment, f"| {experiment} | {setting} | {METRIC_NAMES.get(metric, metric)} | {shown} | {mode} | {ids} |"))
     if rows is not None:

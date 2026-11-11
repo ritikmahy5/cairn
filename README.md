@@ -85,13 +85,24 @@ links; no number in this README is typed by hand.
   than random routing, and on the largest fleets no more
   ([details](docs/results.md#does-routing-with-the-index-help)).
 - **Routing by cache made the first token slower.** On the compressed
-  Mooncake replay, every cache-aware policy, Cairn included, had a higher
-  median simulated time to first token than random routing at every fleet
-  size (the oracle only just, on the largest fleet), because requests queue
-  at the workers that hold their prefixes. That shows in means, which,
-  unlike medians, split exactly into waiting and computing: the mean wait
-  from arrival to the start of prefill is higher for every cache-aware
-  policy at every size, while the mean prefill takes about as long
+  Mooncake replay, Cairn, the full copy of the index and the oracle each had
+  a higher median simulated time to first token than random routing at every
+  fleet size (the oracle only just, on the largest fleet). The means, which
+  unlike medians split exactly, show where the time goes: the mean prefill
+  takes about as long under every policy, since reuse barely differed on
+  this trace (previous bullet), and the extra is waiting before prefill. For
+  the full copy and the oracle, that extra wait is all queueing, because
+  requests queue at the workers that hold their prefixes; their routers
+  decide the moment a request arrives. Cairn's wait also includes routing,
+  the simulated round trips to the index shards: most of its extra wait is
+  still queueing on fleets of up to 256 workers, while on 1,024 workers,
+  where every policy but cells queues briefly, its routing time is nearly as
+  large as its extra queueing. Least-loaded routing, which ignores the
+  cache, had the lowest wait at every fleet size. Cells (independent groups
+  of workers) overloaded its workers: at every fleet size some of its
+  requests waited longer than the whole compressed replay lasts, so its
+  backlog kept growing while requests arrived, and its waits measure
+  overload, not a latency to compare with the others
   ([rows](docs/results.md#does-routing-with-the-index-help)).
 - **Staleness costs missed reuse, not wrong claims.** As ingest lag grows,
   the index misses blocks workers already hold, but almost never claims one
