@@ -64,7 +64,7 @@ func ReadRecording(r io.Reader) ([]Message, error) {
 			if !msgpcode.IsBin(c) {
 				return nil, fmt.Errorf("vllm: recording message %d frame %d: want bytes, got msgpack type 0x%02x", i, j, c)
 			}
-			if frames[j], err = dec.DecodeBytes(); err != nil {
+			if frames[j], err = readFrame(dec); err != nil {
 				return nil, fmt.Errorf("vllm: recording message %d frame %d: %w", i, j, err)
 			}
 		}
@@ -74,4 +74,33 @@ func ReadRecording(r io.Reader) ([]Message, error) {
 		}
 		out = append(out, m)
 	}
+}
+
+// MaxRecordedFrame is the longest frame ReadRecording accepts. A recorded
+// frame is one ZMQ frame of vLLM's event stream: a topic, a sequence number
+// or a batch of events, kilobytes in practice.
+const MaxRecordedFrame = 64 << 20
+
+// readFrame reads one bin value. Not DecodeBytes: msgpack allocates the
+// length a bin header claims before reading any of it, so a few bytes
+// claiming 4 GB would allocate 4 GB. A recording is a stream of unknown
+// length, so the claimed length is capped, and the frame is read in pieces
+// that grow with the bytes actually read.
+func readFrame(dec *msgpack.Decoder) ([]byte, error) {
+	n, err := dec.DecodeBytesLen()
+	if err != nil {
+		return nil, err
+	}
+	if n > MaxRecordedFrame {
+		return nil, fmt.Errorf("frame of %d bytes, longer than the %d accepted", n, MaxRecordedFrame)
+	}
+	b := make([]byte, 0, min(n, 64<<10))
+	for len(b) < n {
+		start := len(b)
+		b = append(b, make([]byte, min(n-start, max(start, 64<<10)))...)
+		if err := dec.ReadFull(b[start:]); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
 }
