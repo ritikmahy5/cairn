@@ -103,7 +103,8 @@ type ExtraItem struct {
 // Decode decodes one payload. unknown lists, once each, the fields and
 // event types the payload carries that this package does not know.
 func Decode(payload []byte) (b *Batch, unknown []string, err error) {
-	d := &decoder{dec: msgpack.NewDecoder(bytes.NewReader(payload)), size: len(payload), seen: map[string]bool{}}
+	r := bytes.NewReader(payload)
+	d := &decoder{dec: msgpack.NewDecoder(r), r: r, seen: map[string]bool{}}
 	b, err = d.batch()
 	if err != nil {
 		return nil, nil, err
@@ -115,8 +116,13 @@ func Decode(payload []byte) (b *Batch, unknown []string, err error) {
 }
 
 type decoder struct {
-	dec     *msgpack.Decoder
-	size    int // payload bytes, which bounds every length
+	dec *msgpack.Decoder
+	// r is the payload the decoder reads, used directly (a bytes.Reader
+	// needs no buffering), so r.Len() is the bytes not yet decoded. Every
+	// element takes at least one byte, so no length may exceed it: checking
+	// a claimed length against it keeps a short payload from making the
+	// decoder allocate for elements or bytes that are not there.
+	r       *bytes.Reader
 	seen    map[string]bool
 	unknown []string
 }
@@ -165,8 +171,8 @@ func (d *decoder) arrayLen(field string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("vllm: %s: %w", field, err)
 	}
-	if n > d.size {
-		return 0, fmt.Errorf("vllm: %s: array of %d elements in a %d-byte payload", field, n, d.size)
+	if n > d.r.Len() {
+		return 0, fmt.Errorf("vllm: %s: array of %d elements with %d bytes left", field, n, d.r.Len())
 	}
 	return n, nil
 }
@@ -246,8 +252,18 @@ func (d *decoder) hash(field string) (uint64, error) {
 	}
 	switch {
 	case isBin(c):
-		h, err := d.dec.DecodeBytes()
+		// Not DecodeBytes: msgpack allocates the length a bin header
+		// claims before reading any of it, so a few bytes claiming 4 GB
+		// would allocate 4 GB. The length is checked against what is left.
+		n, err := d.dec.DecodeBytesLen()
 		if err != nil {
+			return 0, fmt.Errorf("vllm: %s: %w", field, err)
+		}
+		if n > d.r.Len() {
+			return 0, fmt.Errorf("vllm: %s: %d-byte digest with %d bytes left", field, n, d.r.Len())
+		}
+		h := make([]byte, n)
+		if err := d.dec.ReadFull(h); err != nil {
 			return 0, fmt.Errorf("vllm: %s: %w", field, err)
 		}
 		if len(h) < 8 {
@@ -333,8 +349,8 @@ func (d *decoder) event(field string) (e Event, known bool, err error) {
 	if err != nil {
 		return e, false, fmt.Errorf("vllm: %s: %w", field, err)
 	}
-	if n > d.size {
-		return e, false, fmt.Errorf("vllm: %s: map of %d entries in a %d-byte payload", field, n, d.size)
+	if n > d.r.Len() {
+		return e, false, fmt.Errorf("vllm: %s: map of %d entries with %d bytes left", field, n, d.r.Len())
 	}
 	// msgspec writes the tag first, but nothing requires it: collect the
 	// fields, then interpret them once the type is known.

@@ -24,6 +24,7 @@ func FuzzDecode(f *testing.F) {
 	for _, m := range msgs {
 		f.Add(m.Payload)
 	}
+	f.Add(claimsHugeHash(f))
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		b, unknown, err := Decode(payload)
 		b2, unknown2, err2 := Decode(payload)
@@ -51,6 +52,7 @@ func FuzzReadRecording(f *testing.F) {
 	}
 	f.Add(data)
 	f.Add(data[:len(data)/2])
+	f.Add(claimsHugeFrame)
 	f.Fuzz(func(_ *testing.T, data []byte) {
 		_, _ = ReadRecording(bytesReader(data))
 	})
