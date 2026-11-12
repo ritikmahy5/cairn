@@ -8,8 +8,9 @@
 # Usage: scripts/fetch_results.sh [results directory]
 set -euo pipefail
 
-url=""   # set when the archive is published
-want=de068cc109069d45d967a8679b21537982460aadeee34bac6bebc38497438d97
+# The archive is a release asset of this repository.
+url="https://github.com/ritikmahy5/cairn/releases/download/live-runs-2026-11-11/cairn-live-runs.tar.gz"
+want=a5c4f9f86e4c8fcb3d54fa8553feb94ed2061ec50ae13e94616efb742901f185
 dest=${1:-results}
 
 if [ -z "$url" ]; then
