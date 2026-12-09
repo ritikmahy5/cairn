@@ -5,6 +5,8 @@
     scripts/routing_quality_configs.py --cost results/cost-calibration/<run-id>/fit.json
     scripts/routing_quality_configs.py --cost <fit.json> --workers 8,16,32,64 \
         --experiment routing-quality-sensitivity
+    scripts/routing_quality_configs.py --cost <fit.json> --workload conversations \
+        --workers 16,64,256 --experiment routing-quality-conversations
 
 Every routing policy runs on the Mooncake trace (traces/mooncake/
 mooncake_trace.jsonl, from scripts/fetch_traces.sh) at 256 and 1,024 workers
@@ -20,6 +22,15 @@ latency target follow from the trace and the cost model:
   * the time-to-first-token target is twice the prefill of the median prompt
     on an idle worker with nothing cached.
 
+With --workload conversations the generated conversations workload (many
+long conversations over private contexts) replaces the trace, with the same
+rules: the start rate is chosen so the offered load with nothing cached is
+within half a percent of 70% of C(N), as measured by `cairn-sim workload` on
+the configuration itself (rescaling the rate until it is), and the target
+uses the median prompt it reports. Its
+warm-up and length are fixed (CONVERSATION_WARMUP_S, CONVERSATION_DURATION_S)
+because conversations, unlike the trace, have no natural end.
+
 The configurations are written to bench/configs/<experiment>/, with these
 numbers in their comments, and the target and cost model to slo.json beside
 them for the analysis.
@@ -28,6 +39,8 @@ them for the analysis.
 import argparse
 import json
 import statistics
+import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +50,14 @@ MAX_CONCURRENCY, CAPACITY_BLOCKS, LOAD = 16, 30000, 0.7
 # The synthetic placeholder in internal/config (Default), for a pipeline check.
 SYNTHETIC = {"a_ms": 5.0, "b_us_per_tok": 60.0, "c_ns_per_tok2": 0.5, "d_us_per_ctx_tok": 0.0, "t_decode_ms": 20.0,
              "provenance": "synthetic"}
+
+
+# The conversations workload, written out in full so later changes to the
+# defaults in internal/config cannot change the experiment.
+CONVERSATIONS = {"system_prompts": "{ count: 4, zipf_s: 1.0, tokens: 256 }", "context_tokens_min": 2048,
+                 "context_tokens_max": 8192, "mean_turns": 8, "user_tokens_min": 32, "user_tokens_max": 256,
+                 "output_tokens_min": 64, "output_tokens_max": 512, "think_time_s": 5, "max_context_tokens": 16384}
+CONVERSATION_WARMUP_S, CONVERSATION_DURATION_S = 120, 360
 
 
 def prefill_ms(c, new, ctx):
@@ -49,8 +70,13 @@ def main():
     p.add_argument("--cost", required=True, help='"synthetic", or a fit.json from analysis/fit_cost_model.py')
     p.add_argument("--workers", default="256,1024", help="comma-separated fleet sizes")
     p.add_argument("--experiment", default="routing-quality")
+    p.add_argument("--workload", choices=["mooncake", "conversations"], default="mooncake")
+    p.add_argument("--cairn-sim", default=str(ROOT / "bin" / "cairn-sim"), help="measures the conversations workload")
     args = p.parse_args()
     cost = SYNTHETIC if args.cost == "synthetic" else json.loads(Path(args.cost).read_text())["cost_model"]
+    if args.workload == "conversations":
+        write_conversations(args, cost)
+        return
 
     rows = [json.loads(line) for line in (ROOT / TRACE).read_text().splitlines() if line.strip()]
     ts = [r["timestamp"] for r in rows]
@@ -73,18 +99,7 @@ def main():
 #   replayed at {LOAD:.0%} of capacity: time_scale {scale:.6g}, {duration:.2f} s of virtual time
 #   time-to-first-token target: 2 x prefill of the median prompt ({median_in:.0f} tokens) = {slo_ms:.1f} ms
 # Cost model provenance: {cost['provenance']}. Times are virtual.
-experiment: {args.experiment}
-mode: des
-seed: 1
-duration_s: {duration:.4f}
-warmup_s: {0.2 * duration:.4f}
-fleet:
-  workers: {n}
-  capacity_blocks: {CAPACITY_BLOCKS}
-  max_concurrency: {MAX_CONCURRENCY}
-  cost_model: {{ kind: linear_attn, a_ms: {cost['a_ms']}, b_us_per_tok: {cost['b_us_per_tok']}, c_ns_per_tok2: {cost['c_ns_per_tok2']}, d_us_per_ctx_tok: {cost.get('d_us_per_ctx_tok', 0.0)}, t_decode_ms: {cost['t_decode_ms']}, provenance: "{cost['provenance']}" }}
-namespace: {{ model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }}
-workload:
+{common_yaml(args.experiment, n, duration, 0.2 * duration, cost)}workload:
   kind: mooncake
   path: {TRACE}
   time_scale: {scale:.6g}
@@ -105,6 +120,90 @@ sweep:
         print(f"wrote {path.relative_to(ROOT)}: time_scale {scale:.6g}, {duration:.1f} s, target {slo_ms:.1f} ms")
     (out_dir / "slo.json").write_text(json.dumps({"ttft_slo_ms": slo_ms, "cost_model": cost, "load": LOAD,
                                                   "median_input_tokens": median_in}, indent=2) + "\n")
+
+
+def common_yaml(experiment, n, duration, warmup, cost):
+    """The parts of a routing-quality configuration that do not depend on the workload."""
+    return f"""experiment: {experiment}
+mode: des
+seed: 1
+duration_s: {duration:.4f}
+warmup_s: {warmup:.4f}
+fleet:
+  workers: {n}
+  capacity_blocks: {CAPACITY_BLOCKS}
+  max_concurrency: {MAX_CONCURRENCY}
+  cost_model: {{ kind: linear_attn, a_ms: {cost['a_ms']}, b_us_per_tok: {cost['b_us_per_tok']}, c_ns_per_tok2: {cost['c_ns_per_tok2']}, d_us_per_ctx_tok: {cost.get('d_us_per_ctx_tok', 0.0)}, t_decode_ms: {cost['t_decode_ms']}, provenance: "{cost['provenance']}" }}
+namespace: {{ model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }}
+"""
+
+
+def conversations_yaml(experiment, n, rate, cost, header=""):
+    fields = "\n".join(f"    {k}: {v}" for k, v in CONVERSATIONS.items())
+    return header + common_yaml(experiment, n, CONVERSATION_DURATION_S, CONVERSATION_WARMUP_S, cost) + f"""workload:
+  kind: conversations
+  conversations:
+    rate_per_s: {rate:.6g}
+{fields}
+index:
+  shards: 8
+  replicas: 2
+  segment_len: 16
+router:
+  replicas: 4
+network:
+  latency: {{ dist: lognormal, median_us: 200, p99_us: 2000 }}
+sweep:
+  router.policy: [{", ".join(POLICIES)}]
+  seed: [1, 2, 3]
+"""
+
+
+def measure(cairn_sim, text):
+    """Runs `cairn-sim workload` on the first point of a configuration."""
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
+        f.write(text)
+        f.flush()
+        out = subprocess.run([cairn_sim, "workload", f.name], check=True, capture_output=True, text=True).stdout
+    return json.loads(out)
+
+
+def write_conversations(args, cost):
+    out_dir = ROOT / "bench" / "configs" / args.experiment
+    out_dir.mkdir(parents=True, exist_ok=True)
+    median_in = None
+    for n in (int(w) for w in args.workers.split(",")):
+        # The offered load is close to proportional to the start rate:
+        # measure it, rescale, and repeat until within half a percent.
+        rate = 1.0
+        for _ in range(4):
+            st = measure(args.cairn_sim, conversations_yaml(args.experiment, n, rate, cost))
+            if abs(st["offered_load_nothing_cached"] - LOAD) < 0.005:
+                break
+            rate *= LOAD / st["offered_load_nothing_cached"]
+        else:
+            raise SystemExit(f"{n} workers: offered load {st['offered_load_nothing_cached']:.3f} after 4 rescales")
+        median_in = st["median_prompt_tokens"]
+        slo_ms = 2 * prefill_ms(cost, median_in, median_in)
+        header = f"""# Routing quality: every policy on the conversations workload, {n} workers.
+# Written by scripts/routing_quality_configs.py --workload conversations --cost {args.cost}; do not edit.
+#   measured by cairn-sim workload (seed 1, window {st['window_s']:.0f} s): {st['conversations']} conversations,
+#   {st['turns_per_conversation']:.2f} turns each; {st['requests_per_s']:.1f} requests/s, median prompt
+#   {median_in:.0f} tokens, mean output {st['mean_output_tokens']:.0f} tokens
+#   mean service time with nothing cached: {st['mean_service_s_nothing_cached']:.3f} s; offered load with nothing
+#   cached {st['offered_load_nothing_cached']:.1%} of {n} x {MAX_CONCURRENCY} slots (target {LOAD:.0%})
+#   time-to-first-token target: 2 x prefill of the median prompt ({median_in:.0f} tokens) = {slo_ms:.1f} ms
+# Cost model provenance: {cost['provenance']}. Times are virtual.
+"""
+        path = out_dir / f"n{n}.yaml"
+        path.write_text(conversations_yaml(args.experiment, n, rate, cost, header))
+        print(f"wrote {path.relative_to(ROOT)}: {rate:.4g} conversations/s, offered load "
+              f"{st['offered_load_nothing_cached']:.3f}, median prompt {median_in:.0f}, target {slo_ms:.1f} ms")
+    # The target uses the largest fleet's median prompt, the one measured
+    # over the most requests.
+    (out_dir / "slo.json").write_text(json.dumps({"ttft_slo_ms": 2 * prefill_ms(cost, median_in, median_in),
+                                                  "cost_model": cost, "load": LOAD, "median_input_tokens": median_in},
+                                                 indent=2) + "\n")
 
 
 if __name__ == "__main__":

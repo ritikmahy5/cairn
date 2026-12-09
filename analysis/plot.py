@@ -648,7 +648,7 @@ def main() -> int:
     segment_lens = {r["summary"]["extra"].get("labels", {}).get("segment_len") for r in runs}
     if args.experiment == "staleness":
         png = plot_staleness(args.experiment, runs, excluded, experiment_dir / "figures")
-    elif args.experiment in ("routing-quality", "routing-quality-sensitivity"):
+    elif args.experiment in ("routing-quality", "routing-quality-sensitivity", "routing-quality-conversations"):
         png = plot_routing_quality(args.experiment, runs, excluded, experiment_dir / "figures")
     elif args.experiment == "hot-segments":
         png = plot_hot_segments(args.experiment, runs, excluded, experiment_dir / "figures")
