@@ -88,6 +88,34 @@ type LookupResponse struct {
 	Cold bool
 }
 
+// LookupSegment is one segment of a LookupBatchRequest: consecutive keys of
+// one chain starting at FirstDepth.
+type LookupSegment struct {
+	Keys       []keys.BlockKey
+	FirstDepth uint32
+}
+
+// LookupBatchRequest asks a replica the question of a LookupRequest for
+// several segments of one chain at once, all owned by the replica's shard:
+// one call in place of one LookupRequest per segment.
+type LookupBatchRequest struct {
+	ID        uint64 // chosen by the router to match the response
+	Namespace keys.NamespaceID
+	Segments  []LookupSegment
+	MapEpoch  uint64
+}
+
+// LookupBatchResponse answers a LookupBatchRequest: Matches[i] answers
+// Segments[i] as a LookupResponse would. A replica serving another shard
+// map answers with its epoch only and no Matches.
+type LookupBatchResponse struct {
+	ID             uint64
+	Matches        [][]WorkerMatch
+	ServedMapEpoch uint64
+	// Cold is as in LookupResponse.
+	Cold bool
+}
+
 // LoadSample is a worker's load as reported by its agent to the routers.
 type LoadSample struct {
 	Worker      WorkerID
@@ -172,6 +200,8 @@ func (*Snapshot) isMessage()            {}
 func (*Ack) isMessage()                 {}
 func (*LookupRequest) isMessage()       {}
 func (*LookupResponse) isMessage()      {}
+func (*LookupBatchRequest) isMessage()  {}
+func (*LookupBatchResponse) isMessage() {}
 func (*LoadSample) isMessage()          {}
 func (*LeaseRenew) isMessage()          {}
 func (*MembershipUpdate) isMessage()    {}

@@ -215,6 +215,7 @@ func runPoint(ctx context.Context, cfg *config.Config, suffix, root, notes strin
 	}
 	summary.Extra["retries"] = out.Retries
 	summary.Extra["hedges"] = out.Hedges
+	summary.Extra["lookups_sent"], summary.Extra["segments_sent"] = out.LookupsSent, out.SegmentsSent
 	if cfg.Router.Lookup.CacheTTLMs > 0 {
 		summary.Extra["cache_hits"], summary.Extra["cache_misses"] = out.CacheHits, out.CacheMisses
 	}

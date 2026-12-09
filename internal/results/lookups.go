@@ -47,7 +47,12 @@ type ReplicaLookups struct {
 	// first scrape at or after the window start and the last at or before
 	// its end; nil without two such scrapes.
 	LookupsPerS *float64 `json:"lookups_per_s"`
-	Scrapes     int      `json:"scrapes"`
+	// SegmentsPerS is the same rate for segments looked up, which differs
+	// from LookupsPerS when lookups are batched by shard. It is left out
+	// when the replica did not export the counter (runs recorded before
+	// it existed), so their lookups.json stays as it was.
+	SegmentsPerS *float64 `json:"segments_per_s,omitempty"`
+	Scrapes      int      `json:"scrapes"`
 }
 
 // RouterLookups is what one router counted between the first and last of
@@ -109,11 +114,18 @@ func ComputeLookupLoad(scrapes []Scrape, cfg *config.Config, startUnixNs int64) 
 		named = named && r.Shard != nil
 		w := inWindow(replicas[node])
 		if len(w) >= 2 && w[len(w)-1].AtNs > w[0].AtNs {
-			v := counterBetween(w, "cairn_replica_lookups_total") / (float64(w[len(w)-1].AtNs-w[0].AtNs) / 1e9)
+			secs := float64(w[len(w)-1].AtNs-w[0].AtNs) / 1e9
+			v := counterBetween(w, "cairn_replica_lookups_total") / secs
 			r.LookupsPerS = &v
 			rates = append(rates, v)
 			if r.Shard != nil {
 				byShard[*r.Shard] += v
+			}
+			// Only from scrapes that all carry the segment counter: a missing
+			// value would read as zero, which looks like a restart.
+			if !slices.ContainsFunc(w, func(s *Scrape) bool { _, ok := s.Value["cairn_replica_lookup_segments_total"]; return !ok }) {
+				sv := counterBetween(w, "cairn_replica_lookup_segments_total") / secs
+				r.SegmentsPerS = &sv
 			}
 		} else {
 			measured = false

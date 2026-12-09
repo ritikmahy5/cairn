@@ -115,6 +115,26 @@ func (s *SharedStore) LongestPrefix(ctx context.Context, in *cairnv1.LongestPref
 	return resp, nil
 }
 
+// LongestPrefixBatch answers each segment as LongestPrefix would, one
+// pipeline per segment: the batch saves the router calls, not the store
+// round trips.
+func (s *SharedStore) LongestPrefixBatch(ctx context.Context, in *cairnv1.LongestPrefixBatchRequest, _ ...grpc.CallOption) (*cairnv1.LongestPrefixBatchResponse, error) {
+	resp := &cairnv1.LongestPrefixBatchResponse{ServedMapEpoch: in.MapEpoch,
+		Segments: make([]*cairnv1.LongestPrefixBatchResponse_SegmentMatches, len(in.Segments))}
+	for i, seg := range in.Segments {
+		if seg == nil {
+			return nil, fmt.Errorf("shared store: segment %d is missing", i)
+		}
+		r, err := s.LongestPrefix(ctx, &cairnv1.LongestPrefixRequest{NamespaceId: in.NamespaceId, Keys: seg.Keys,
+			FirstDepth: seg.FirstDepth, MapEpoch: in.MapEpoch})
+		if err != nil {
+			return nil, err
+		}
+		resp.Segments[i] = &cairnv1.LongestPrefixBatchResponse_SegmentMatches{Matches: r.Matches}
+	}
+	return resp, nil
+}
+
 // Ingest returns a stream that applies each batch to the store as it is
 // sent and acknowledges it, with the same sequence rules as a replica: a
 // batch past a gap asks for a replay, and one already applied is only

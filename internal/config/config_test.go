@@ -93,6 +93,8 @@ func assertAllDiffer(t *testing.T, path string, got, def reflect.Value) {
 				continue // must stay empty for the synthetic workload the fixture uses
 			case "workload.mutations":
 				continue // only valid for the load generator; see TestLoadGeneratorConfig
+			case "router.lookup.batch_by_shard":
+				continue // not valid with the fixture's policy; see TestBatchByShard
 			}
 			assertAllDiffer(t, joinPath(path, name), got.Field(i), def.Field(i))
 		}
@@ -232,6 +234,8 @@ func TestValidationRules(t *testing.T) {
 		{base + "router:\n  lookup:\n    cache_ttl_ms: 100\n", "router.lookup.cache_entries"},
 		{base + "router:\n  lookup:\n    cache_entries: 10\n", "router.lookup.cache_entries"},
 		{base + "router:\n  lookup:\n    cache_ttl_ms: -1\n", "router.lookup.cache_ttl_ms"},
+		{base + "router:\n  policy: least_loaded\n  lookup:\n    batch_by_shard: true\n", "router.lookup.batch_by_shard"},
+		{base + "router:\n  policy: full_replica\n  lookup:\n    batch_by_shard: true\n", "router.lookup.batch_by_shard"},
 		{base + "router:\n  policy: shared_store\n", "router.policy"},
 		{base + "router:\n  score:\n    alpha: -1\n", "router.score.alpha"},
 		{base + "router:\n  score:\n    epsilon: -0.1\n", "router.score.epsilon"},
@@ -656,5 +660,51 @@ func TestUnusedHotShardsAreLeftOutOfAResolvedConfig(t *testing.T) {
 	}
 	if strings.Contains(string(out), "hot_") {
 		t.Fatalf("resolved configuration mentions hot shards:\n%s", out)
+	}
+}
+
+// Batching is read, kept in a resolved configuration when on and left out
+// when off (so configurations without it, and their run ids, do not
+// change), and can be swept like any other setting.
+func TestBatchByShard(t *testing.T) {
+	on, err := Parse([]byte(base + "router:\n  lookup:\n    batch_by_shard: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.Router.Lookup.BatchByShard {
+		t.Fatal("batch_by_shard: true was not read")
+	}
+	out, err := on.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "batch_by_shard: true") {
+		t.Fatalf("resolved configuration lost batch_by_shard:\n%s", out)
+	}
+	off, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = off.Marshal(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "batch_by_shard") {
+		t.Fatalf("resolved configuration mentions batch_by_shard while it is off:\n%s", out)
+	}
+	swept, err := Parse([]byte(base + "sweep:\n  seed: [1, 2]\n  router.lookup.batch_by_shard: [false, true]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	points, err := swept.Expand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []bool
+	for _, p := range points {
+		got = append(got, p.Router.Lookup.BatchByShard)
+	}
+	// The last axis advances first, so off and on alternate within a seed.
+	if !slices.Equal(got, []bool{false, true, false, true}) {
+		t.Fatalf("points batch %v, want off and on alternating", got)
 	}
 }

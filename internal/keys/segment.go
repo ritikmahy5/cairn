@@ -10,9 +10,10 @@ import "fmt"
 // prefix before it. Requests that diverge therefore spread over different
 // segments and shards, while a long prompt shared by many requests is split
 // into ⌈n/g⌉ segments instead of landing on one shard. The segment length g
-// trades lookup fan-out (one request per segment) against how much related
-// load concentrates on a single shard: g = 1 hashes every block
-// independently, a very large g keeps whole chains together.
+// trades lookup fan-out (one request per segment, unless the router batches
+// a request's segments by shard) against how much related load concentrates
+// on a single shard: g = 1 hashes every block independently, a very large g
+// keeps whole chains together.
 type Segment struct {
 	First int        // depth of Keys[0] within the chain
 	Keys  []BlockKey // a sub-slice of the chain, not a copy

@@ -97,6 +97,7 @@ func Router(c *config.Config, node sm.NodeID, workers []sm.WorkerID, source rout
 		Timeout: Ms(c.Router.Lookup.TimeoutMs), Map: m,
 		ReplicaChoice: route.ReplicaChoice(c.Router.Lookup.ReplicaChoice), ChoiceSeed: binary.LittleEndian.Uint64(h[:8]),
 		CacheTTL: Ms(c.Router.Lookup.CacheTTLMs), CacheEntries: c.Router.Lookup.CacheEntries,
+		BatchByShard:  c.Router.Lookup.BatchByShard,
 		HedgeQuantile: c.Router.Lookup.HedgeAfterQuantile, MaxFreeze: Ms(c.Membership.MaxFreezeMs),
 		ApproxCapacity: c.Fleet.CapacityBlocks, Replica: Replica(c, 0, 1),
 	}

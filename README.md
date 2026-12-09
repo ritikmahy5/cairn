@@ -32,7 +32,7 @@ flowchart LR
     A2 --> index
     A1 -.->|"digests; snapshots of what differs"| index
     Q["request"] --> R["cairn-router"]
-    R -->|"longest-prefix lookups,<br/>one per segment of the prompt"| index
+    R -->|"longest-prefix lookups,<br/>one per segment of the prompt<br/>(or one per shard, batched)"| index
     R -->|"pick a worker<br/>by reuse and load"| workers
     etcd[("etcd: shard map,<br/>worker leases, who is serving")] --- R
     etcd --- index
@@ -49,9 +49,10 @@ flowchart LR
   resending cannot (anti-entropy). A replica answers which workers hold how
   many leading blocks of a prompt.
 - **Routers** (`cairn-router`) split a prompt's blocks into segments, ask
-  the shard of each segment, and pick a worker by how much of the prompt it
-  would have to compute and how many requests and tokens it already has
-  queued.
+  the shard of each segment (one call per segment, or, with
+  `router.lookup.batch_by_shard`, one call per shard for all its segments),
+  and pick a worker by how much of the prompt it would have to compute and
+  how many requests and tokens it already has queued.
 - **etcd** holds only control data: the shard map, worker leases and which
   components are serving. It is never on the path of an update or a lookup.
 - **The simulator** (`cairn-sim`) runs the same agent, replica and router

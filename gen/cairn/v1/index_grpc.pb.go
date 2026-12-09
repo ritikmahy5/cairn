@@ -19,8 +19,9 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	IndexService_Ingest_FullMethodName        = "/cairn.v1.IndexService/Ingest"
-	IndexService_LongestPrefix_FullMethodName = "/cairn.v1.IndexService/LongestPrefix"
+	IndexService_Ingest_FullMethodName             = "/cairn.v1.IndexService/Ingest"
+	IndexService_LongestPrefix_FullMethodName      = "/cairn.v1.IndexService/LongestPrefix"
+	IndexService_LongestPrefixBatch_FullMethodName = "/cairn.v1.IndexService/LongestPrefixBatch"
 )
 
 // IndexServiceClient is the client API for IndexService service.
@@ -35,6 +36,10 @@ type IndexServiceClient interface {
 	// LongestPrefix reports, for every worker, how many leading keys of the
 	// request it holds.
 	LongestPrefix(ctx context.Context, in *LongestPrefixRequest, opts ...grpc.CallOption) (*LongestPrefixResponse, error)
+	// LongestPrefixBatch answers the question of LongestPrefix for several
+	// segments of one chain at once, all owned by this replica's shard: one
+	// call where LongestPrefix would take one per segment.
+	LongestPrefixBatch(ctx context.Context, in *LongestPrefixBatchRequest, opts ...grpc.CallOption) (*LongestPrefixBatchResponse, error)
 }
 
 type indexServiceClient struct {
@@ -68,6 +73,16 @@ func (c *indexServiceClient) LongestPrefix(ctx context.Context, in *LongestPrefi
 	return out, nil
 }
 
+func (c *indexServiceClient) LongestPrefixBatch(ctx context.Context, in *LongestPrefixBatchRequest, opts ...grpc.CallOption) (*LongestPrefixBatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LongestPrefixBatchResponse)
+	err := c.cc.Invoke(ctx, IndexService_LongestPrefixBatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // IndexServiceServer is the server API for IndexService service.
 // All implementations must embed UnimplementedIndexServiceServer
 // for forward compatibility.
@@ -80,6 +95,10 @@ type IndexServiceServer interface {
 	// LongestPrefix reports, for every worker, how many leading keys of the
 	// request it holds.
 	LongestPrefix(context.Context, *LongestPrefixRequest) (*LongestPrefixResponse, error)
+	// LongestPrefixBatch answers the question of LongestPrefix for several
+	// segments of one chain at once, all owned by this replica's shard: one
+	// call where LongestPrefix would take one per segment.
+	LongestPrefixBatch(context.Context, *LongestPrefixBatchRequest) (*LongestPrefixBatchResponse, error)
 	mustEmbedUnimplementedIndexServiceServer()
 }
 
@@ -95,6 +114,9 @@ func (UnimplementedIndexServiceServer) Ingest(grpc.BidiStreamingServer[IngestReq
 }
 func (UnimplementedIndexServiceServer) LongestPrefix(context.Context, *LongestPrefixRequest) (*LongestPrefixResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method LongestPrefix not implemented")
+}
+func (UnimplementedIndexServiceServer) LongestPrefixBatch(context.Context, *LongestPrefixBatchRequest) (*LongestPrefixBatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LongestPrefixBatch not implemented")
 }
 func (UnimplementedIndexServiceServer) mustEmbedUnimplementedIndexServiceServer() {}
 func (UnimplementedIndexServiceServer) testEmbeddedByValue()                      {}
@@ -142,6 +164,24 @@ func _IndexService_LongestPrefix_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _IndexService_LongestPrefixBatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LongestPrefixBatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IndexServiceServer).LongestPrefixBatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IndexService_LongestPrefixBatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IndexServiceServer).LongestPrefixBatch(ctx, req.(*LongestPrefixBatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // IndexService_ServiceDesc is the grpc.ServiceDesc for IndexService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -152,6 +192,10 @@ var IndexService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "LongestPrefix",
 			Handler:    _IndexService_LongestPrefix_Handler,
+		},
+		{
+			MethodName: "LongestPrefixBatch",
+			Handler:    _IndexService_LongestPrefixBatch_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

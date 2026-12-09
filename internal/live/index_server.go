@@ -200,6 +200,32 @@ func (s *IndexServer) LongestPrefix(ctx context.Context, req *cairnv1.LongestPre
 	}
 }
 
+// LongestPrefixBatch implements IndexService.
+func (s *IndexServer) LongestPrefixBatch(ctx context.Context, req *cairnv1.LongestPrefixBatchRequest) (*cairnv1.LongestPrefixBatchResponse, error) {
+	id, reply := s.register("lookup-", 1)
+	defer s.unregister(id)
+	b, err := lookupBatchFromWire(req, 0)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "longest prefix batch: %v", err)
+	}
+	if err := s.loop.Deliver(ctx, s.handle, id, b); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	select {
+	case m := <-reply:
+		r, ok := m.(*sm.LookupBatchResponse)
+		if !ok {
+			return nil, status.Errorf(codes.Internal, "replica answered a batch lookup with %T", m)
+		}
+		if r.ServedMapEpoch != req.MapEpoch {
+			return nil, wrongEpoch(r.ServedMapEpoch)
+		}
+		return lookupBatchResponseToWire(r), nil
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+}
+
 // wrongEpoch is the error for a request under a shard map the server has
 // not adopted; the caller refreshes its map and retries.
 func wrongEpoch(served uint64) error {

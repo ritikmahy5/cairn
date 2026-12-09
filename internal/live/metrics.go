@@ -85,7 +85,8 @@ func replicaMetrics(labels prometheus.Labels, snap *replicaSnapshot, dropped fun
 		counter("cairn_replica_early_batches_total", "Batches held because an earlier batch of their stream was missing.", labels, u(func() uint64 { return snap.st.EarlyHeld })),
 		counter("cairn_replica_replay_requests_total", "Requests to agents to resend a stream from a gap.", labels, u(func() uint64 { return snap.st.ReplayRequests })),
 		counter("cairn_replica_wrong_epoch_total", "Batches and lookups under a shard map this replica does not serve.", labels, u(func() uint64 { return snap.st.WrongShardOrEpoch })),
-		counter("cairn_replica_lookups_total", "Lookups answered.", labels, u(func() uint64 { return snap.st.Lookups })),
+		counter("cairn_replica_lookups_total", "Lookup calls answered (a batched call counts once).", labels, u(func() uint64 { return snap.st.Lookups })),
+		counter("cairn_replica_lookup_segments_total", "Segments looked up under this replica's shard map (a batched call carries several).", labels, u(func() uint64 { return snap.st.LookupSegments })),
 		counter("cairn_replica_digest_offers_total", "Digest offers received from agents.", labels, u(func() uint64 { return snap.st.DigestOffers })),
 		counter("cairn_replica_snapshots_total", "Snapshots applied to repair mismatched buckets.", labels, u(func() uint64 { return snap.st.Snapshots })),
 		counter("cairn_replica_snapshot_buckets_total", "Mismatched buckets repaired by snapshots.", labels, u(func() uint64 { return snap.st.SnapshotBuckets })),
@@ -134,8 +135,9 @@ func (s *RouterServer) RouterCollector(labels prometheus.Labels) prometheus.Coll
 	u := func(f func() uint64) func() float64 { return func() float64 { return float64(f()) } }
 	c.metrics = []metric{
 		counter("cairn_router_decisions_total", "Requests routed.", labels, u(func() uint64 { return st.Decisions })),
-		counter("cairn_router_lookups_sent_total", "Segment lookups sent to replicas, hedges included.", labels, u(func() uint64 { return st.LookupsSent })),
-		counter("cairn_router_lookup_responses_total", "Segment lookup answers used.", labels, u(func() uint64 { return st.LookupResponses })),
+		counter("cairn_router_lookups_sent_total", "Lookup calls sent to replicas, hedges included: one per segment, or one per shard when batched.", labels, u(func() uint64 { return st.LookupsSent })),
+		counter("cairn_router_lookup_segments_sent_total", "Segments carried by the lookup calls sent, hedges included.", labels, u(func() uint64 { return st.SegmentsSent })),
+		counter("cairn_router_lookup_responses_total", "Lookup answers used.", labels, u(func() uint64 { return st.LookupResponses })),
 		counter("cairn_router_lookup_late_total", "Lookup answers that arrived after their segment was settled.", labels, u(func() uint64 { return st.LateResponses })),
 		counter("cairn_router_lookup_timeouts_total", "Segments counted as unmatched because no answer came in time.", labels, u(func() uint64 { return st.LookupTimeouts })),
 		counter("cairn_router_hedges_total", "Second lookups sent to another replica of a slow segment.", labels, u(func() uint64 { return st.Hedges })),

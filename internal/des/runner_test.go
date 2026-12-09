@@ -273,6 +273,29 @@ func TestRecordsCountTheHedgesRoutersSent(t *testing.T) {
 	}
 }
 
+// Unbatched, every lookup call carries one segment; batched by shard, calls
+// carry several segments each, and the system invariants still hold.
+func TestBatchedLookupsCarrySeveralSegmentsPerCall(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		cfg := smallConfig(t, "cairn")
+		cfg.Router.Lookup.BatchByShard = batch
+		out, _ := runCollect(t, cfg, nil)
+		for _, inv := range out.Invariants {
+			if !inv.Passed {
+				t.Fatalf("batch=%v: invariant %s failed", batch, inv.Name)
+			}
+		}
+		switch {
+		case out.LookupsSent == 0:
+			t.Fatalf("batch=%v: no lookups sent", batch)
+		case !batch && out.SegmentsSent != out.LookupsSent:
+			t.Fatalf("unbatched: %d calls carried %d segments", out.LookupsSent, out.SegmentsSent)
+		case batch && out.SegmentsSent <= out.LookupsSent:
+			t.Fatalf("batched: %d calls carried only %d segments", out.LookupsSent, out.SegmentsSent)
+		}
+	}
+}
+
 // Under the cells baseline a request is routed only within its cell, and
 // each cell's routers know only that cell's workers.
 func TestCellsRouteWithinTheCellOfTheFirstBlock(t *testing.T) {
