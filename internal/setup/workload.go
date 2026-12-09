@@ -11,10 +11,17 @@ import (
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
-// Workload returns the configured request source: the synthetic generator
-// drawing from the run's workload stream, or the Mooncake trace read from
-// trace. A simulated and a live run with the same seed therefore issue the
-// same requests.
+// Workload returns the configured request source: the synthetic or
+// conversations generator drawing from the run's workload stream, or the
+// Mooncake trace read from trace.
+//
+// For one seed, the trace and the conversations generator issue the same
+// requests however they are routed and in either mode; a later turn of a
+// conversation arrives a fixed think time after the earlier one completes,
+// so only its arrival time can differ. The synthetic generator draws start
+// times, turn lengths and think times from one stream as requests
+// complete, so with conversations of more than one turn two runs see
+// workloads that are alike in distribution but not the same requests.
 func Workload(c *config.Config, streams *detrand.Streams, trace io.Reader) (sim.Source, error) {
 	bs, ns := int(c.Namespace.BlockSize), Namespace(c).ID()
 	switch c.Workload.Kind {
@@ -37,6 +44,26 @@ func Workload(c *config.Config, streams *detrand.Streams, trace io.Reader) (sim.
 			return nil, err
 		}
 		return &scaled{src: gen, scale: c.Workload.TimeScale}, nil
+	case "conversations":
+		cv := c.Workload.Conversations
+		gen, err := sim.NewConversations(sim.ConversationParams{
+			Rate:          cv.RatePerS,
+			SystemPrompts: cv.SystemPrompts.Count, SystemPromptTokens: cv.SystemPrompts.Tokens, SystemPromptZipf: cv.SystemPrompts.ZipfS,
+			ContextTokensMin: cv.ContextTokensMin, ContextTokensMax: cv.ContextTokensMax,
+			MeanTurns:     cv.MeanTurns,
+			UserTokensMin: cv.UserTokensMin, UserTokensMax: cv.UserTokensMax,
+			OutputTokensMin: cv.OutputTokensMin, OutputTokensMax: cv.OutputTokensMax,
+			ThinkTime: S(cv.ThinkTimeS), MaxContextTokens: cv.MaxContextTokens,
+			HistoryWithoutOutput: cv.HistoryWithoutOutput, TokenMin: cv.TokenMin, TokenMax: cv.TokenMax,
+			// Content is keyed by the run's seed, so every policy run with
+			// one seed sees the same conversations.
+			Seed:     c.Seed,
+			Duration: S(c.DurationS / c.Workload.TimeScale), BlockSize: bs, Namespace: ns,
+		}, streams.Stream(detrand.StreamWorkload))
+		if err != nil {
+			return nil, err
+		}
+		return &scaled{src: gen, scale: c.Workload.TimeScale}, nil
 	case "mooncake":
 		if trace == nil {
 			return nil, errors.New("setup: a Mooncake workload needs the trace")
@@ -46,7 +73,7 @@ func Workload(c *config.Config, streams *detrand.Streams, trace io.Reader) (sim.
 	return nil, fmt.Errorf("setup: unknown workload kind %q", c.Workload.Kind)
 }
 
-// scaled multiplies a synthetic workload's arrival times by the time scale
+// scaled multiplies a generated workload's arrival times by the time scale
 // so time_scale means the same for both workload kinds: below 1 replays the
 // same requests faster. Follow-up turns are generated in unscaled time too.
 type scaled struct {

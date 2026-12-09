@@ -268,6 +268,11 @@ func labels(cfg *config.Config) map[string]any {
 		"system_prompt_zipf": cfg.Workload.Synthetic.SystemPrompts.ZipfS, "workload": cfg.Workload.Kind,
 		"anti_entropy_interval_s": cfg.Index.AntiEntropyIntervalS, "faults": faults,
 	}
+	if cfg.Workload.Kind == "conversations" {
+		cv := cfg.Workload.Conversations
+		l["system_prompt_zipf"] = cv.SystemPrompts.ZipfS
+		l["conversations_per_s"], l["mean_turns"] = cv.RatePerS, cv.MeanTurns
+	}
 	if len(cfg.Index.HotShards) > 0 {
 		l["hot_shards"], l["hot_replicas"] = cfg.Index.HotShards, cfg.Index.HotReplicas
 	}

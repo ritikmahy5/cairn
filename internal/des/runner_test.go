@@ -296,6 +296,62 @@ func TestBatchedLookupsCarrySeveralSegmentsPerCall(t *testing.T) {
 	}
 }
 
+// conversationConfig is smallConfig with the conversations workload: few
+// shared system prompts and long private contexts.
+func conversationConfig(t *testing.T, policy string) *config.Config {
+	t.Helper()
+	doc := fmt.Sprintf(`experiment: des-test
+mode: des
+seed: 7
+duration_s: 30
+warmup_s: 0
+fleet: {workers: 8, capacity_blocks: 4000, max_concurrency: 8}
+namespace: {block_size: 16}
+workload:
+  kind: conversations
+  conversations:
+    rate_per_s: 1
+    system_prompts: {count: 4, tokens: 128}
+    context_tokens_min: 512
+    context_tokens_max: 2048
+    mean_turns: 4
+    user_tokens_min: 16
+    user_tokens_max: 64
+    output_tokens_min: 8
+    output_tokens_max: 32
+    think_time_s: 1
+    max_context_tokens: 4096
+index: {shards: 2, replicas: 2, segment_len: 4}
+router: {replicas: 2, policy: %s}
+network: {latency: {median_us: 200, p99_us: 2000}}
+`, policy)
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestConversationsRunUnderEveryPolicy(t *testing.T) {
+	for _, p := range policies {
+		out, recs := runCollect(t, conversationConfig(t, p), nil)
+		if out.Requests == 0 || len(recs) != out.Requests || out.Rejected != 0 {
+			t.Fatalf("%s: %d requests, %d records, %d rejected", p, out.Requests, len(recs), out.Rejected)
+		}
+		// A later turn can reuse its whole history, far more than the
+		// 128-token (8-block) system prompt.
+		beyond := 0
+		for _, r := range recs {
+			if r.OracleBlocks > 8 {
+				beyond++
+			}
+		}
+		if beyond == 0 {
+			t.Fatalf("%s: no request could reuse more than a system prompt", p)
+		}
+	}
+}
+
 // Under the cells baseline a request is routed only within its cell, and
 // each cell's routers know only that cell's workers.
 func TestCellsRouteWithinTheCellOfTheFirstBlock(t *testing.T) {
