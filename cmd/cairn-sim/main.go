@@ -29,6 +29,7 @@ commands:
   check <run-dir>...       validate run directories against the results format
   merge <part-dir>...      join the parts of a load-generator run split with run -part into one run
   points <config.yaml>     list sweep points: point, shards, replicas, routers, policy, workload
+  workload <config.yaml>   describe one point's workload as JSON: requests, lengths, offered load
   microbench               run the microbenchmark suite into results/microbench/<run-id>/
 `
 
@@ -58,6 +59,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return mergeCmd(args[1:], stdout, stderr)
 	case "points":
 		return pointsCmd(args[1:], stdout, stderr)
+	case "workload":
+		return workloadCmd(args[1:], stdout, stderr)
 	case "microbench":
 		return microbenchCmd(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
