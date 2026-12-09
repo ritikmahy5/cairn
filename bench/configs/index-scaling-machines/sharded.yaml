@@ -1,0 +1,24 @@
+# Does a sharded index keep gaining ingest capacity as it spreads over more
+# machines, past the point where a full copy per router stops? 16 shards
+# with one replica each, 4,096 workers at three rates, three seeds each.
+# Run it with every index machine capped at 4 CPUs (INDEX_CPU_LIMIT in
+# deploy/live-two-host.sh) and the index on one, two and three machines,
+# with the same load generator setup each time. At 8 CPUs per machine
+# (index-scaling-hosts) two machines already absorbed the most load the
+# generators could offer, so a smaller cap is what lets a third machine
+# show its effect. full-replica.yaml holds the same points for a full
+# copy of the index in each of two routers.
+experiment: index-scaling-machines
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 250, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 16, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [250, 500, 1000]
