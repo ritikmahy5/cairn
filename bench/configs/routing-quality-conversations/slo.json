@@ -1,0 +1,14 @@
+{
+  "ttft_slo_ms": 423.738705889664,
+  "cost_model": {
+    "kind": "linear_attn",
+    "a_ms": 8.2863,
+    "b_us_per_tok": 17.5354,
+    "c_ns_per_tok2": 0.965593,
+    "d_us_per_ctx_tok": 0.895826,
+    "t_decode_ms": 5.3808,
+    "provenance": "calibrated:20261021T131012Z-vllm-calibration"
+  },
+  "load": 0.7,
+  "median_input_tokens": 7832
+}
