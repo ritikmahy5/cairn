@@ -68,13 +68,13 @@ func (c *Config) validateFields() []error {
 		v.add("namespace.block_size", "must be at least 1")
 	}
 
-	v.oneOf("workload.kind", c.Workload.Kind, "mooncake", "synthetic", "mutations")
+	v.oneOf("workload.kind", c.Workload.Kind, "mooncake", "synthetic", "conversations", "mutations")
 	switch c.Workload.Kind {
 	case "mooncake":
 		if c.Workload.Path == "" {
 			v.add("workload.path", `is required when workload.kind is "mooncake"`)
 		}
-	case "synthetic", "mutations":
+	case "synthetic", "conversations", "mutations":
 		if c.Workload.Path != "" {
 			v.add("workload.path", `must be empty when workload.kind is %q; got %q`, c.Workload.Kind, c.Workload.Path)
 		}
@@ -91,6 +91,9 @@ func (c *Config) validateFields() []error {
 	v.positive("workload.time_scale", c.Workload.TimeScale)
 	if c.Workload.Kind == "synthetic" {
 		v.synthetic(&c.Workload.Synthetic)
+	}
+	if c.Workload.Kind == "conversations" {
+		v.conversations(&c.Workload.Conversations, c.Fleet.CapacityBlocks*int(c.Namespace.BlockSize))
 	}
 
 	ix := c.Index
@@ -226,6 +229,45 @@ func (c *Config) validateFields() []error {
 }
 
 // synthetic checks the synthetic workload generator's settings.
+// conversations checks kind "conversations"; cacheTokens is one worker's
+// cache in tokens, which every request must fit in.
+func (v *validator) conversations(w *ConversationWorkload, cacheTokens int) {
+	const p = "workload.conversations."
+	v.positive(p+"rate_per_s", w.RatePerS)
+	v.atLeast(p+"system_prompts.count", w.SystemPrompts.Count, 1)
+	v.nonNegative(p+"system_prompts.zipf_s", w.SystemPrompts.ZipfS)
+	v.atLeast(p+"system_prompts.tokens", w.SystemPrompts.Tokens, 0)
+	v.atLeast(p+"context_tokens_min", w.ContextTokensMin, 0)
+	if w.ContextTokensMax < w.ContextTokensMin {
+		v.add(p+"context_tokens_max", "must be at least context_tokens_min (%d); got %d", w.ContextTokensMin, w.ContextTokensMax)
+	}
+	if !(w.MeanTurns >= 1) || math.IsInf(w.MeanTurns, 0) {
+		v.add(p+"mean_turns", "must be a finite number of at least 1; got %g", w.MeanTurns)
+	}
+	v.atLeast(p+"user_tokens_min", w.UserTokensMin, 1)
+	if w.UserTokensMax < w.UserTokensMin {
+		v.add(p+"user_tokens_max", "must be at least user_tokens_min (%d); got %d", w.UserTokensMin, w.UserTokensMax)
+	}
+	v.atLeast(p+"output_tokens_min", w.OutputTokensMin, 0)
+	if w.OutputTokensMax < w.OutputTokensMin {
+		v.add(p+"output_tokens_max", "must be at least output_tokens_min (%d); got %d", w.OutputTokensMin, w.OutputTokensMax)
+	}
+	v.nonNegative(p+"think_time_s", w.ThinkTimeS)
+	v.fitsNanos(p+"think_time_s", w.ThinkTimeS, 1e9)
+	first := w.SystemPrompts.Tokens + w.ContextTokensMax + w.UserTokensMax + w.OutputTokensMax
+	switch {
+	case w.MaxContextTokens < first:
+		v.add(p+"max_context_tokens", "must leave room for the longest first turn (system prompt + context_tokens_max + "+
+			"user_tokens_max + output_tokens_max = %d); got %d", first, w.MaxContextTokens)
+	case w.MaxContextTokens > cacheTokens:
+		v.add(p+"max_context_tokens", "must fit in one worker's cache (fleet.capacity_blocks × namespace.block_size = %d tokens); got %d",
+			cacheTokens, w.MaxContextTokens)
+	}
+	if w.TokenMax < w.TokenMin {
+		v.add(p+"token_max", "must be at least token_min (%d); got %d", w.TokenMin, w.TokenMax)
+	}
+}
+
 func (v *validator) synthetic(s *Synthetic) {
 	const p = "workload.synthetic."
 	a := s.Arrival

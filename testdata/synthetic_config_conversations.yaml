@@ -1,0 +1,25 @@
+# Conversations workload used by the config tests: every field of the
+# section is set to a value other than its default.
+experiment: routing-quality
+mode: des
+seed: 7
+duration_s: 120
+warmup_s: 30
+fleet: { workers: 16, capacity_blocks: 4096 }
+workload:
+  kind: conversations
+  conversations:
+    rate_per_s: 3.5
+    system_prompts: { count: 6, zipf_s: 0.8, tokens: 128 }
+    context_tokens_min: 1024
+    context_tokens_max: 4096
+    mean_turns: 5
+    user_tokens_min: 16
+    user_tokens_max: 128
+    output_tokens_min: 32
+    output_tokens_max: 256
+    think_time_s: 2.5
+    max_context_tokens: 12288
+    history_without_output: true
+    token_min: 100
+    token_max: 32000

@@ -93,6 +93,8 @@ func assertAllDiffer(t *testing.T, path string, got, def reflect.Value) {
 				continue // must stay empty for the synthetic workload the fixture uses
 			case "workload.mutations":
 				continue // only valid for the load generator; see TestLoadGeneratorConfig
+			case "workload.conversations":
+				continue // only valid for its own kind; see TestConversationsConfig
 			case "router.lookup.batch_by_shard":
 				continue // not valid with the fixture's policy; see TestBatchByShard
 			}
@@ -418,6 +420,7 @@ func TestTimeValuesMustFitNanoseconds(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	for _, name := range []string{
 		"synthetic_config_minimal.yaml", "synthetic_config_full.yaml", "synthetic_config_unknown_field.yaml",
+		"synthetic_config_conversations.yaml",
 	} {
 		data, err := os.ReadFile(fixtures + name)
 		if err != nil {
@@ -533,6 +536,56 @@ func TestLoadGeneratorConfig(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { _ = fieldError(t, c.doc, c.field) })
 	}
+}
+
+func TestConversationsConfig(t *testing.T) {
+	cfg, err := Load(fixtures + "synthetic_config_conversations.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAllDiffer(t, "workload.conversations", reflect.ValueOf(cfg.Workload.Conversations),
+		reflect.ValueOf(Default().Workload.Conversations))
+	data, err := cfg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(data)
+	if err != nil {
+		t.Fatalf("resolved conversations config does not parse: %v\n%s", err, data)
+	}
+	if !reflect.DeepEqual(back.Workload, cfg.Workload) {
+		t.Fatalf("round trip changed the workload:\n%s", data)
+	}
+	// A synthetic run's resolved config leaves the section out, or it
+	// would not load again.
+	syn := *cfg
+	syn.Workload.Kind = "synthetic"
+	if data, err = syn.Marshal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("resolved synthetic config does not parse: %v\n%s", err, data)
+	}
+
+	base := "experiment: x\nseed: 1\nmode: des\nworkload:\n  kind: %s\n  conversations: {%s}\n"
+	for name, c := range map[string]struct{ kind, set, field string }{
+		"section for synthetic": {"synthetic", "rate_per_s: 3", "workload.conversations"},
+		"zero rate":             {"conversations", "rate_per_s: 0", "workload.conversations.rate_per_s"},
+		"no system prompts":     {"conversations", "system_prompts: {count: 0}", "workload.conversations.system_prompts.count"},
+		"context range":         {"conversations", "context_tokens_min: 900, context_tokens_max: 800", "workload.conversations.context_tokens_max"},
+		"fewer than one turn":   {"conversations", "mean_turns: 0.5", "workload.conversations.mean_turns"},
+		"user range":            {"conversations", "user_tokens_min: 10, user_tokens_max: 5", "workload.conversations.user_tokens_max"},
+		"output range":          {"conversations", "output_tokens_min: 10, output_tokens_max: 5", "workload.conversations.output_tokens_max"},
+		"negative think time":   {"conversations", "think_time_s: -1", "workload.conversations.think_time_s"},
+		"first turn too long":   {"conversations", "max_context_tokens: 9000", "workload.conversations.max_context_tokens"},
+		"token range":           {"conversations", "token_min: 50, token_max: 10", "workload.conversations.token_max"},
+	} {
+		t.Run(name, func(t *testing.T) { _ = fieldError(t, fmt.Sprintf(base, c.kind, c.set), c.field) })
+	}
+	t.Run("longer than a worker's cache", func(t *testing.T) {
+		doc := fmt.Sprintf(base, "conversations", "max_context_tokens: 20000") + "fleet: {capacity_blocks: 1000}\n"
+		_ = fieldError(t, doc, "workload.conversations.max_context_tokens")
+	})
 }
 
 func TestFaultsOfEveryKindAreRead(t *testing.T) {

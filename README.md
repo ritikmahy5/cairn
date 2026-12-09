@@ -243,6 +243,15 @@ SHA-256 hashes, not stored in this repository:
 scripts/fetch_traces.sh   # into traces/mooncake/
 ```
 
+Two generators make workloads from the run's seed instead. `synthetic`
+mixes a few shared system prompts and documents with short multi-turn
+conversations. `conversations` is many long conversations, each over a
+private context of its own, so most reusable tokens belong to one
+conversation and routing that does not know where a conversation's history
+lives loses most of its reuse; every policy run with one seed sees the same
+conversations. `testdata/synthetic_config_conversations.yaml` sets every
+field of the latter.
+
 ## Connecting a vLLM engine
 
 `cairn-agent` is the agent of one vLLM worker. It reads the engine's

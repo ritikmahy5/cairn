@@ -103,8 +103,9 @@ type Namespace struct {
 
 // Workload says where requests come from.
 type Workload struct {
-	// Kind is "mooncake" (replay a recorded trace), "synthetic", or
-	// "mutations" (the index load generator; live mode only).
+	// Kind is "mooncake" (replay a recorded trace), "synthetic",
+	// "conversations", or "mutations" (the index load generator; live mode
+	// only).
 	Kind string `yaml:"kind"`
 	// Path is the trace file for kind "mooncake".
 	Path string `yaml:"path"`
@@ -112,8 +113,43 @@ type Workload struct {
 	TimeScale float64 `yaml:"time_scale"`
 	// Synthetic configures the generator for kind "synthetic".
 	Synthetic Synthetic `yaml:"synthetic"`
+	// Conversations configures the generator for kind "conversations".
+	Conversations ConversationWorkload `yaml:"conversations"`
 	// Mutations configures the load generator for kind "mutations".
 	Mutations Mutations `yaml:"mutations"`
+}
+
+// ConversationWorkload configures kind "conversations": many long
+// conversations, each opening with a short shared system prompt and then a
+// long context of its own, so that most reusable tokens belong to a single
+// conversation. Turns are closed loop (each sent a think time after the
+// previous answer), and everything about a conversation is drawn when it
+// starts, so every routing policy sees the same conversations for a seed.
+type ConversationWorkload struct {
+	// RatePerS is the number of conversations started per second (Poisson).
+	RatePerS      float64    `yaml:"rate_per_s"`
+	SystemPrompts PromptPool `yaml:"system_prompts"`
+	// Each conversation's private context is between ContextTokensMin and
+	// ContextTokensMax tokens long.
+	ContextTokensMin int     `yaml:"context_tokens_min"`
+	ContextTokensMax int     `yaml:"context_tokens_max"`
+	MeanTurns        float64 `yaml:"mean_turns"`
+	UserTokensMin    int     `yaml:"user_tokens_min"`
+	UserTokensMax    int     `yaml:"user_tokens_max"`
+	OutputTokensMin  int     `yaml:"output_tokens_min"`
+	OutputTokensMax  int     `yaml:"output_tokens_max"`
+	ThinkTimeS       float64 `yaml:"think_time_s"`
+	// MaxContextTokens ends a conversation before a turn whose prompt plus
+	// output would exceed it. It must leave room for the longest first turn
+	// and fit in one worker's cache.
+	MaxContextTokens int `yaml:"max_context_tokens"`
+	// HistoryWithoutOutput leaves each answer out of the next prompt, for a
+	// real engine whose answers cannot be fixed in advance.
+	HistoryWithoutOutput bool `yaml:"history_without_output,omitempty"`
+	// TokenMin and TokenMax, if set, keep token IDs within a model's
+	// vocabulary; left out, IDs use the full 32-bit range.
+	TokenMin uint32 `yaml:"token_min,omitempty"`
+	TokenMax uint32 `yaml:"token_max,omitempty"`
 }
 
 // Mutations configures the index load generator: every worker's agent is
@@ -358,6 +394,11 @@ func Default() Config {
 				MeanTurns: 3, UserTokensMin: 64, UserTokensMax: 512, OutputTokensMin: 64, OutputTokensMax: 512,
 				ThinkTimeS: 10,
 			},
+		}, Conversations: ConversationWorkload{
+			RatePerS: 2, SystemPrompts: PromptPool{Count: 4, ZipfS: 1.0, Tokens: 256},
+			ContextTokensMin: 2048, ContextTokensMax: 8192, MeanTurns: 8,
+			UserTokensMin: 32, UserTokensMax: 256, OutputTokensMin: 64, OutputTokensMax: 512,
+			ThinkTimeS: 5, MaxContextTokens: 16384,
 		}, Mutations: Mutations{RatePerWorker: 500, BlocksPerWorker: 30000, ChainBlocks: 64}},
 		Index: Index{
 			Shards: 8, Replicas: 2, SegmentLen: 16, VnodesPerNode: 64,
@@ -395,6 +436,9 @@ func (c *Config) Marshal() ([]byte, error) {
 	if w := mappingValue(&doc, "workload"); w != nil {
 		if c.Workload.Kind != "synthetic" {
 			dropKey(w, "synthetic")
+		}
+		if c.Workload.Kind != "conversations" {
+			dropKey(w, "conversations")
 		}
 		if c.Workload.Kind != "mutations" {
 			dropKey(w, "mutations")
