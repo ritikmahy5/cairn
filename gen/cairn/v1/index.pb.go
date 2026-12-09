@@ -261,6 +261,120 @@ func (x *LongestPrefixResponse) GetServedMapEpoch() uint64 {
 	return 0
 }
 
+type LongestPrefixBatchRequest struct {
+	state         protoimpl.MessageState               `protogen:"open.v1"`
+	NamespaceId   uint64                               `protobuf:"varint,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
+	Segments      []*LongestPrefixBatchRequest_Segment `protobuf:"bytes,2,rep,name=segments,proto3" json:"segments,omitempty"`
+	MapEpoch      uint64                               `protobuf:"varint,3,opt,name=map_epoch,json=mapEpoch,proto3" json:"map_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LongestPrefixBatchRequest) Reset() {
+	*x = LongestPrefixBatchRequest{}
+	mi := &file_cairn_v1_index_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LongestPrefixBatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LongestPrefixBatchRequest) ProtoMessage() {}
+
+func (x *LongestPrefixBatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_index_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LongestPrefixBatchRequest.ProtoReflect.Descriptor instead.
+func (*LongestPrefixBatchRequest) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_index_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *LongestPrefixBatchRequest) GetNamespaceId() uint64 {
+	if x != nil {
+		return x.NamespaceId
+	}
+	return 0
+}
+
+func (x *LongestPrefixBatchRequest) GetSegments() []*LongestPrefixBatchRequest_Segment {
+	if x != nil {
+		return x.Segments
+	}
+	return nil
+}
+
+func (x *LongestPrefixBatchRequest) GetMapEpoch() uint64 {
+	if x != nil {
+		return x.MapEpoch
+	}
+	return 0
+}
+
+type LongestPrefixBatchResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// One entry per segment of the request, in the same order.
+	Segments []*LongestPrefixBatchResponse_SegmentMatches `protobuf:"bytes,1,rep,name=segments,proto3" json:"segments,omitempty"`
+	// Shard-map epoch the replica served the request under.
+	ServedMapEpoch uint64 `protobuf:"varint,2,opt,name=served_map_epoch,json=servedMapEpoch,proto3" json:"served_map_epoch,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *LongestPrefixBatchResponse) Reset() {
+	*x = LongestPrefixBatchResponse{}
+	mi := &file_cairn_v1_index_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LongestPrefixBatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LongestPrefixBatchResponse) ProtoMessage() {}
+
+func (x *LongestPrefixBatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_index_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LongestPrefixBatchResponse.ProtoReflect.Descriptor instead.
+func (*LongestPrefixBatchResponse) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_index_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *LongestPrefixBatchResponse) GetSegments() []*LongestPrefixBatchResponse_SegmentMatches {
+	if x != nil {
+		return x.Segments
+	}
+	return nil
+}
+
+func (x *LongestPrefixBatchResponse) GetServedMapEpoch() uint64 {
+	if x != nil {
+		return x.ServedMapEpoch
+	}
+	return 0
+}
+
 type LongestPrefixResponse_WorkerMatch struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId uint32                 `protobuf:"varint,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -278,7 +392,7 @@ type LongestPrefixResponse_WorkerMatch struct {
 
 func (x *LongestPrefixResponse_WorkerMatch) Reset() {
 	*x = LongestPrefixResponse_WorkerMatch{}
-	mi := &file_cairn_v1_index_proto_msgTypes[4]
+	mi := &file_cairn_v1_index_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -290,7 +404,7 @@ func (x *LongestPrefixResponse_WorkerMatch) String() string {
 func (*LongestPrefixResponse_WorkerMatch) ProtoMessage() {}
 
 func (x *LongestPrefixResponse_WorkerMatch) ProtoReflect() protoreflect.Message {
-	mi := &file_cairn_v1_index_proto_msgTypes[4]
+	mi := &file_cairn_v1_index_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -334,6 +448,105 @@ func (x *LongestPrefixResponse_WorkerMatch) GetWorkerEpoch() uint32 {
 	return 0
 }
 
+// One segment: consecutive 16-byte block keys of the chain, starting at
+// first_depth.
+type LongestPrefixBatchRequest_Segment struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Keys          [][]byte               `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	FirstDepth    uint32                 `protobuf:"varint,2,opt,name=first_depth,json=firstDepth,proto3" json:"first_depth,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LongestPrefixBatchRequest_Segment) Reset() {
+	*x = LongestPrefixBatchRequest_Segment{}
+	mi := &file_cairn_v1_index_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LongestPrefixBatchRequest_Segment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LongestPrefixBatchRequest_Segment) ProtoMessage() {}
+
+func (x *LongestPrefixBatchRequest_Segment) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_index_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LongestPrefixBatchRequest_Segment.ProtoReflect.Descriptor instead.
+func (*LongestPrefixBatchRequest_Segment) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_index_proto_rawDescGZIP(), []int{4, 0}
+}
+
+func (x *LongestPrefixBatchRequest_Segment) GetKeys() [][]byte {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+func (x *LongestPrefixBatchRequest_Segment) GetFirstDepth() uint32 {
+	if x != nil {
+		return x.FirstDepth
+	}
+	return 0
+}
+
+// The workers matching one segment, as in LongestPrefixResponse.
+type LongestPrefixBatchResponse_SegmentMatches struct {
+	state         protoimpl.MessageState               `protogen:"open.v1"`
+	Matches       []*LongestPrefixResponse_WorkerMatch `protobuf:"bytes,1,rep,name=matches,proto3" json:"matches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LongestPrefixBatchResponse_SegmentMatches) Reset() {
+	*x = LongestPrefixBatchResponse_SegmentMatches{}
+	mi := &file_cairn_v1_index_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LongestPrefixBatchResponse_SegmentMatches) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LongestPrefixBatchResponse_SegmentMatches) ProtoMessage() {}
+
+func (x *LongestPrefixBatchResponse_SegmentMatches) ProtoReflect() protoreflect.Message {
+	mi := &file_cairn_v1_index_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LongestPrefixBatchResponse_SegmentMatches.ProtoReflect.Descriptor instead.
+func (*LongestPrefixBatchResponse_SegmentMatches) Descriptor() ([]byte, []int) {
+	return file_cairn_v1_index_proto_rawDescGZIP(), []int{5, 0}
+}
+
+func (x *LongestPrefixBatchResponse_SegmentMatches) GetMatches() []*LongestPrefixResponse_WorkerMatch {
+	if x != nil {
+		return x.Matches
+	}
+	return nil
+}
+
 var File_cairn_v1_index_proto protoreflect.FileDescriptor
 
 const file_cairn_v1_index_proto_rawDesc = "" +
@@ -359,10 +572,24 @@ const file_cairn_v1_index_proto_rawDesc = "" +
 	"\tworker_id\x18\x01 \x01(\rR\bworkerId\x12\x18\n" +
 	"\amatched\x18\x02 \x01(\rR\amatched\x12\x14\n" +
 	"\x05tiers\x18\x03 \x03(\rR\x05tiers\x12!\n" +
-	"\fworker_epoch\x18\x04 \x01(\rR\vworkerEpoch2\xa1\x01\n" +
+	"\fworker_epoch\x18\x04 \x01(\rR\vworkerEpoch\"\xe4\x01\n" +
+	"\x19LongestPrefixBatchRequest\x12!\n" +
+	"\fnamespace_id\x18\x01 \x01(\x04R\vnamespaceId\x12G\n" +
+	"\bsegments\x18\x02 \x03(\v2+.cairn.v1.LongestPrefixBatchRequest.SegmentR\bsegments\x12\x1b\n" +
+	"\tmap_epoch\x18\x03 \x01(\x04R\bmapEpoch\x1a>\n" +
+	"\aSegment\x12\x12\n" +
+	"\x04keys\x18\x01 \x03(\fR\x04keys\x12\x1f\n" +
+	"\vfirst_depth\x18\x02 \x01(\rR\n" +
+	"firstDepth\"\xf0\x01\n" +
+	"\x1aLongestPrefixBatchResponse\x12O\n" +
+	"\bsegments\x18\x01 \x03(\v23.cairn.v1.LongestPrefixBatchResponse.SegmentMatchesR\bsegments\x12(\n" +
+	"\x10served_map_epoch\x18\x02 \x01(\x04R\x0eservedMapEpoch\x1aW\n" +
+	"\x0eSegmentMatches\x12E\n" +
+	"\amatches\x18\x01 \x03(\v2+.cairn.v1.LongestPrefixResponse.WorkerMatchR\amatches2\x82\x02\n" +
 	"\fIndexService\x12?\n" +
 	"\x06Ingest\x12\x17.cairn.v1.IngestRequest\x1a\x18.cairn.v1.IngestResponse(\x010\x01\x12P\n" +
-	"\rLongestPrefix\x12\x1e.cairn.v1.LongestPrefixRequest\x1a\x1f.cairn.v1.LongestPrefixResponseB\x8d\x01\n" +
+	"\rLongestPrefix\x12\x1e.cairn.v1.LongestPrefixRequest\x1a\x1f.cairn.v1.LongestPrefixResponse\x12_\n" +
+	"\x12LongestPrefixBatch\x12#.cairn.v1.LongestPrefixBatchRequest\x1a$.cairn.v1.LongestPrefixBatchResponseB\x8d\x01\n" +
 	"\fcom.cairn.v1B\n" +
 	"IndexProtoP\x01Z0github.com/ritikmahy5/cairn/gen/cairn/v1;cairnv1\xa2\x02\x03CXX\xaa\x02\bCairn.V1\xca\x02\bCairn\\V1\xe2\x02\x14Cairn\\V1\\GPBMetadata\xea\x02\tCairn::V1b\x06proto3"
 
@@ -378,35 +605,44 @@ func file_cairn_v1_index_proto_rawDescGZIP() []byte {
 	return file_cairn_v1_index_proto_rawDescData
 }
 
-var file_cairn_v1_index_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_cairn_v1_index_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_cairn_v1_index_proto_goTypes = []any{
-	(*IngestRequest)(nil),                     // 0: cairn.v1.IngestRequest
-	(*IngestResponse)(nil),                    // 1: cairn.v1.IngestResponse
-	(*LongestPrefixRequest)(nil),              // 2: cairn.v1.LongestPrefixRequest
-	(*LongestPrefixResponse)(nil),             // 3: cairn.v1.LongestPrefixResponse
-	(*LongestPrefixResponse_WorkerMatch)(nil), // 4: cairn.v1.LongestPrefixResponse.WorkerMatch
-	(*MutationBatch)(nil),                     // 5: cairn.v1.MutationBatch
-	(*DigestOffer)(nil),                       // 6: cairn.v1.DigestOffer
-	(*Snapshot)(nil),                          // 7: cairn.v1.Snapshot
-	(*Ack)(nil),                               // 8: cairn.v1.Ack
-	(*SnapshotRequest)(nil),                   // 9: cairn.v1.SnapshotRequest
+	(*IngestRequest)(nil),                             // 0: cairn.v1.IngestRequest
+	(*IngestResponse)(nil),                            // 1: cairn.v1.IngestResponse
+	(*LongestPrefixRequest)(nil),                      // 2: cairn.v1.LongestPrefixRequest
+	(*LongestPrefixResponse)(nil),                     // 3: cairn.v1.LongestPrefixResponse
+	(*LongestPrefixBatchRequest)(nil),                 // 4: cairn.v1.LongestPrefixBatchRequest
+	(*LongestPrefixBatchResponse)(nil),                // 5: cairn.v1.LongestPrefixBatchResponse
+	(*LongestPrefixResponse_WorkerMatch)(nil),         // 6: cairn.v1.LongestPrefixResponse.WorkerMatch
+	(*LongestPrefixBatchRequest_Segment)(nil),         // 7: cairn.v1.LongestPrefixBatchRequest.Segment
+	(*LongestPrefixBatchResponse_SegmentMatches)(nil), // 8: cairn.v1.LongestPrefixBatchResponse.SegmentMatches
+	(*MutationBatch)(nil),                             // 9: cairn.v1.MutationBatch
+	(*DigestOffer)(nil),                               // 10: cairn.v1.DigestOffer
+	(*Snapshot)(nil),                                  // 11: cairn.v1.Snapshot
+	(*Ack)(nil),                                       // 12: cairn.v1.Ack
+	(*SnapshotRequest)(nil),                           // 13: cairn.v1.SnapshotRequest
 }
 var file_cairn_v1_index_proto_depIdxs = []int32{
-	5, // 0: cairn.v1.IngestRequest.batch:type_name -> cairn.v1.MutationBatch
-	6, // 1: cairn.v1.IngestRequest.digest:type_name -> cairn.v1.DigestOffer
-	7, // 2: cairn.v1.IngestRequest.snapshot:type_name -> cairn.v1.Snapshot
-	8, // 3: cairn.v1.IngestResponse.ack:type_name -> cairn.v1.Ack
-	9, // 4: cairn.v1.IngestResponse.snapshot_request:type_name -> cairn.v1.SnapshotRequest
-	4, // 5: cairn.v1.LongestPrefixResponse.matches:type_name -> cairn.v1.LongestPrefixResponse.WorkerMatch
-	0, // 6: cairn.v1.IndexService.Ingest:input_type -> cairn.v1.IngestRequest
-	2, // 7: cairn.v1.IndexService.LongestPrefix:input_type -> cairn.v1.LongestPrefixRequest
-	1, // 8: cairn.v1.IndexService.Ingest:output_type -> cairn.v1.IngestResponse
-	3, // 9: cairn.v1.IndexService.LongestPrefix:output_type -> cairn.v1.LongestPrefixResponse
-	8, // [8:10] is the sub-list for method output_type
-	6, // [6:8] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	9,  // 0: cairn.v1.IngestRequest.batch:type_name -> cairn.v1.MutationBatch
+	10, // 1: cairn.v1.IngestRequest.digest:type_name -> cairn.v1.DigestOffer
+	11, // 2: cairn.v1.IngestRequest.snapshot:type_name -> cairn.v1.Snapshot
+	12, // 3: cairn.v1.IngestResponse.ack:type_name -> cairn.v1.Ack
+	13, // 4: cairn.v1.IngestResponse.snapshot_request:type_name -> cairn.v1.SnapshotRequest
+	6,  // 5: cairn.v1.LongestPrefixResponse.matches:type_name -> cairn.v1.LongestPrefixResponse.WorkerMatch
+	7,  // 6: cairn.v1.LongestPrefixBatchRequest.segments:type_name -> cairn.v1.LongestPrefixBatchRequest.Segment
+	8,  // 7: cairn.v1.LongestPrefixBatchResponse.segments:type_name -> cairn.v1.LongestPrefixBatchResponse.SegmentMatches
+	6,  // 8: cairn.v1.LongestPrefixBatchResponse.SegmentMatches.matches:type_name -> cairn.v1.LongestPrefixResponse.WorkerMatch
+	0,  // 9: cairn.v1.IndexService.Ingest:input_type -> cairn.v1.IngestRequest
+	2,  // 10: cairn.v1.IndexService.LongestPrefix:input_type -> cairn.v1.LongestPrefixRequest
+	4,  // 11: cairn.v1.IndexService.LongestPrefixBatch:input_type -> cairn.v1.LongestPrefixBatchRequest
+	1,  // 12: cairn.v1.IndexService.Ingest:output_type -> cairn.v1.IngestResponse
+	3,  // 13: cairn.v1.IndexService.LongestPrefix:output_type -> cairn.v1.LongestPrefixResponse
+	5,  // 14: cairn.v1.IndexService.LongestPrefixBatch:output_type -> cairn.v1.LongestPrefixBatchResponse
+	12, // [12:15] is the sub-list for method output_type
+	9,  // [9:12] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_cairn_v1_index_proto_init() }
@@ -422,7 +658,7 @@ func file_cairn_v1_index_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cairn_v1_index_proto_rawDesc), len(file_cairn_v1_index_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

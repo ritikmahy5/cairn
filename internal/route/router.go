@@ -12,13 +12,14 @@
 //   - SourceFullReplica: the router keeps a complete index replica of its
 //     own, fed by every agent.
 //   - SourceIndex: the router asks the sharded index, one lookup per segment
-//     of the chain.
+//     of the chain, or one per owning shard when lookups are batched.
 //   - SourceOracle: the router reads the workers' true caches (simulation
 //     only; an upper bound, not a baseline).
 //
-// Index lookups go out in segment order with at most Parallelism in flight.
-// Because a worker's match ends at its first missing block, the router
-// stops as soon as no worker fully matches a segment. A segment that does
+// Index lookups go out in segment order with at most Parallelism in flight
+// (or, batched by shard, all at once, one call per shard). Because a
+// worker's match ends at its first missing block, the router stops as soon
+// as no worker fully matches a segment. A segment that does
 // not answer within Timeout counts as unmatched for every worker: the
 // router can only underestimate reuse, never act on data it did not get.
 // The router is a sans-I/O state machine.
@@ -82,6 +83,13 @@ type Config struct {
 	// to another replica of the shard once the first has been waiting
 	// longer than this quantile of the replica's recent latencies.
 	HedgeQuantile float64
+	// BatchByShard sends all of a request's segments the cache cannot
+	// answer at once, one LookupBatchRequest per owning shard, instead of
+	// one LookupRequest per segment with at most Parallelism in flight.
+	// Answers are merged exactly as before, so decisions do not change;
+	// what changes is the number of calls, and that segments past the
+	// first one no worker fully matches are asked about anyway.
+	BatchByShard bool
 
 	// For SourceApproximate: the assumed cache size of each worker, in
 	// blocks.
@@ -195,6 +203,10 @@ type Stats struct {
 	// CacheHits counts segments answered from the segment cache, and
 	// CacheMisses segments looked up in the index while the cache is on.
 	CacheHits, CacheMisses uint64
+	// SegmentsSent counts the segments carried by the lookups sent (hedges
+	// and retries included): equal to LookupsSent unless lookups are
+	// batched by shard. LookupTimeouts counts segments too.
+	SegmentsSent uint64
 }
 
 type load struct {
@@ -236,12 +248,20 @@ type pendingRequest struct {
 	lookups [][]uint64
 }
 
+// lookup is one call to a replica about some of a request's segments, all
+// owned by one shard: one segment, or, batched by shard, every segment of
+// the request that the shard owns and the cache did not answer. A hedge or
+// a retry of a lookup asks about exactly the same segments, so all the
+// outstanding lookups of a segment cover the same segments.
 type lookup struct {
-	request   uint64
-	segment   int
+	request  uint64
+	segments []int
+	// one backs segments for a lookup of a single segment, so that the
+	// unbatched path allocates nothing more than the lookup itself.
+	one       [1]int
 	replica   sm.NodeID
 	sentAt    sm.Time
-	deadline  sm.Time // the segment's timeout
+	deadline  sm.Time // the segments' timeout
 	hedgeAt   sm.Time
 	hedgeable bool
 }
@@ -412,31 +432,89 @@ func fromMatches(ms []sm.WorkerMatch) map[sm.WorkerID]int {
 // limit, and answers from the segment cache those it can; it returns the
 // lookups and how many segments the cache answered.
 func (r *Router) issue(now sm.Time, p *pendingRequest) ([]sm.Envelope, int) {
+	if r.cfg.BatchByShard {
+		return r.issueBatched(now, p)
+	}
 	var out []sm.Envelope
 	hits := 0
 	for p.inflight < r.cfg.Parallelism && p.issued < len(p.segs) {
-		if r.cache != nil {
-			if ms, ok := r.cache.get(now, p.m.Epoch(), p.segs[p.issued]); ok {
-				p.results[p.issued] = segment{done: true, matches: r.current(ms)}
-				p.issued++
-				p.cached++
-				hits++
-				r.stats.CacheHits++
-				continue
-			}
-			r.stats.CacheMisses++
+		if r.cached(now, p) {
+			hits++
+			continue
 		}
 		replicas := p.m.Owner(p.segs[p.issued].Keys[0]).Replicas
-		primary := r.choose(p.m.Epoch(), replicas)
-		l := &lookup{request: p.req.ID, segment: p.issued, deadline: now.Add(r.cfg.Timeout)}
-		if r.cfg.HedgeQuantile > 0 && len(replicas) > 1 {
-			l.hedgeable, l.hedgeAt = true, now.Add(r.hedgeDelay(primary))
-		}
-		out = append(out, r.send(now, p, l, primary))
+		l := &lookup{request: p.req.ID, one: [1]int{p.issued}}
+		l.segments = l.one[:]
+		out = append(out, r.start(now, p, l, replicas))
 		p.issued++
-		p.inflight++
 	}
 	return out, hits
+}
+
+// cached answers segment p.issued from the segment cache if it can, and
+// reports whether it did; the segment then counts as issued.
+func (r *Router) cached(now sm.Time, p *pendingRequest) bool {
+	if r.cache == nil {
+		return false
+	}
+	ms, ok := r.cache.get(now, p.m.Epoch(), p.segs[p.issued])
+	if !ok {
+		r.stats.CacheMisses++
+		return false
+	}
+	p.results[p.issued] = segment{done: true, matches: r.current(ms)}
+	p.issued++
+	p.cached++
+	r.stats.CacheHits++
+	return true
+}
+
+// issueBatched sends every remaining segment of p the cache cannot answer,
+// one lookup per owning shard, shards in the order of their first segment;
+// it returns the lookups and how many segments the cache answered.
+func (r *Router) issueBatched(now sm.Time, p *pendingRequest) ([]sm.Envelope, int) {
+	type group struct {
+		replicas []sm.NodeID
+		segments []int
+	}
+	var groups []group
+	var at map[uint32]int // shard id → its index in groups
+	hits := 0
+	for p.issued < len(p.segs) {
+		if r.cached(now, p) {
+			hits++
+			continue
+		}
+		s := p.m.Owner(p.segs[p.issued].Keys[0])
+		g, ok := at[s.ID]
+		if !ok {
+			if at == nil {
+				at = map[uint32]int{}
+			}
+			g = len(groups)
+			at[s.ID] = g
+			groups = append(groups, group{replicas: s.Replicas})
+		}
+		groups[g].segments = append(groups[g].segments, p.issued)
+		p.issued++
+	}
+	out := make([]sm.Envelope, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, r.start(now, p, &lookup{request: p.req.ID, segments: g.segments}, g.replicas))
+	}
+	return out, hits
+}
+
+// start sends the first copy of lookup l to one of replicas, with its
+// timeout and, if hedging is on, its hedge time.
+func (r *Router) start(now sm.Time, p *pendingRequest, l *lookup, replicas []sm.NodeID) sm.Envelope {
+	primary := r.choose(p.m.Epoch(), replicas)
+	l.deadline = now.Add(r.cfg.Timeout)
+	if r.cfg.HedgeQuantile > 0 && len(replicas) > 1 {
+		l.hedgeable, l.hedgeAt = true, now.Add(r.hedgeDelay(primary))
+	}
+	p.inflight += len(l.segments)
+	return r.send(now, p, l, primary)
 }
 
 // send records lookup l to replica and returns its message.
@@ -451,12 +529,23 @@ func (r *Router) send(now sm.Time, p *pendingRequest, l *lookup, replica sm.Node
 		heap.Push(&r.deadlines, deadline{at: l.hedgeAt, id: r.lookupID, kind: hedgeDue})
 	}
 	r.inflight[replica]++
-	p.lookups[l.segment] = append(p.lookups[l.segment], r.lookupID)
+	for _, s := range l.segments {
+		p.lookups[s] = append(p.lookups[s], r.lookupID)
+	}
 	r.stats.LookupsSent++
-	seg := p.segs[l.segment]
-	return sm.Envelope{To: replica, Msg: &sm.LookupRequest{
-		ID: r.lookupID, Namespace: r.ns, Keys: seg.Keys, FirstDepth: uint32(seg.First), MapEpoch: p.m.Epoch(),
-	}}
+	r.stats.SegmentsSent += uint64(len(l.segments))
+	if !r.cfg.BatchByShard {
+		seg := p.segs[l.segments[0]]
+		return sm.Envelope{To: replica, Msg: &sm.LookupRequest{
+			ID: r.lookupID, Namespace: r.ns, Keys: seg.Keys, FirstDepth: uint32(seg.First), MapEpoch: p.m.Epoch(),
+		}}
+	}
+	b := &sm.LookupBatchRequest{ID: r.lookupID, Namespace: r.ns, MapEpoch: p.m.Epoch(),
+		Segments: make([]sm.LookupSegment, len(l.segments))}
+	for i, s := range l.segments {
+		b.Segments[i] = sm.LookupSegment{Keys: p.segs[s].Keys, FirstDepth: uint32(p.segs[s].First)}
+	}
+	return sm.Envelope{To: replica, Msg: b}
 }
 
 // sent is one lookup awaiting its answer.
@@ -666,27 +755,31 @@ func (r *Router) current(ms []sm.WorkerMatch) []sm.WorkerMatch {
 // true but may miss blocks, so while a warm peer exists the router waits
 // for (or asks) that peer instead; it reports whether it did, with the
 // lookup to send.
-func (r *Router) coldAnswer(now sm.Time, p *pendingRequest, l *lookup, from sm.NodeID, m *sm.LookupResponse) ([]sm.Envelope, bool) {
+func (r *Router) coldAnswer(now sm.Time, p *pendingRequest, l *lookup, id uint64, from sm.NodeID, cold bool) ([]sm.Envelope, bool) {
 	k := epochNode{p.m.Epoch(), from}
-	if !m.Cold {
+	if !cold {
 		delete(r.cold, k)
 		return nil, false
 	}
 	r.stats.ColdAnswers++
 	r.cold[k] = true
-	others := len(p.lookups[l.segment]) > 1
-	replicas := p.m.Owner(p.segs[l.segment].Keys[0]).Replicas
+	// Every outstanding lookup of a segment covers the same segments, so
+	// the first one stands for all of them.
+	others := len(p.lookups[l.segments[0]]) > 1
+	replicas := p.m.Owner(p.segs[l.segments[0]].Keys[0]).Replicas
 	peer := r.fastest(p.m.Epoch(), replicas, from)
 	if !others && (peer == "" || r.cold[epochNode{p.m.Epoch(), peer}]) {
 		return nil, false // no warm replica to ask: the cold answer is the best there is
 	}
 	r.stats.ColdRetries++
-	delete(r.lookups, m.ID)
-	p.lookups[l.segment] = slices.DeleteFunc(p.lookups[l.segment], func(id uint64) bool { return id == m.ID })
+	delete(r.lookups, id)
+	for _, s := range l.segments {
+		p.lookups[s] = slices.DeleteFunc(p.lookups[s], func(x uint64) bool { return x == id })
+	}
 	if others {
 		return nil, true // another replica was already asked
 	}
-	retry := &lookup{request: l.request, segment: l.segment, deadline: l.deadline}
+	retry := &lookup{request: l.request, segments: l.segments, deadline: l.deadline}
 	return []sm.Envelope{r.send(now, p, retry, peer)}, true
 }
 
@@ -699,52 +792,70 @@ func (r *Router) finishSegment(p *pendingRequest, segment int, res segment) {
 	p.results[segment] = res
 }
 
+// answer handles a replica's answer to lookup id, served under shard map
+// epoch served: n match lists, matches(i) answering the lookup's i-th
+// segment (n is ignored under another map, where the answer has none).
+func (r *Router) answer(now sm.Time, from sm.NodeID, id, served uint64, cold bool, n int, matches func(i int) []sm.WorkerMatch) ([]Decision, []sm.Envelope) {
+	// Every answer measures its replica, even one too late to use:
+	// otherwise a replica whose answers always lose to a hedge would never
+	// be measured, and would keep looking fastest.
+	if s, ok := r.outstanding[id]; ok {
+		r.answered(id, s)
+		r.measure(s.replica, now.Sub(s.at))
+	}
+	l, ok := r.lookups[id]
+	if !ok {
+		// Timed out, answered first by the other replica, or the request
+		// was already decided.
+		r.stats.LateResponses++
+		return nil, nil
+	}
+	r.stats.LookupResponses++
+	p := r.pending[l.request]
+	current := served == p.m.Epoch()
+	if current && n != len(l.segments) {
+		panic(fmt.Sprintf("route: replica %s answered %d segments of lookup %d, which asked about %d", from, n, id, len(l.segments)))
+	}
+	if current {
+		if retry, ok := r.coldAnswer(now, p, l, id, from, cold); ok {
+			return nil, retry
+		}
+	}
+	if r.next != nil && served == r.next.Epoch() {
+		// The replica has moved on to the next map: so must the router, for
+		// requests from now on.
+		r.stats.ForcedSwitches++
+		r.adopt()
+	}
+	if !current {
+		// Answered under another shard map: the replica may not own these
+		// keys, so the segments count as unmatched.
+		r.stats.WrongEpochResponses++
+	}
+	for i, s := range l.segments {
+		res := segment{done: true, failed: true}
+		if current {
+			ms := matches(i)
+			res = segment{done: true, matches: r.current(ms)}
+			if r.cache != nil && !cold {
+				// Kept as answered: whether a match belongs to a replaced
+				// incarnation is decided when it is used.
+				r.cache.put(now, p.m.Epoch(), p.segs[s], ms)
+			}
+		}
+		r.finishSegment(p, s, res)
+	}
+	return r.advance(now, p)
+}
+
 // Handle processes a lookup response, a load sample, or (for a full-replica
 // router) a mutation batch.
 func (r *Router) Handle(now sm.Time, from sm.NodeID, m sm.Message) ([]Decision, []sm.Envelope) {
 	switch m := m.(type) {
 	case *sm.LookupResponse:
-		// Every answer measures its replica, even one too late to use:
-		// otherwise a replica whose answers always lose to a hedge would
-		// never be measured, and would keep looking fastest.
-		if s, ok := r.outstanding[m.ID]; ok {
-			r.answered(m.ID, s)
-			r.measure(s.replica, now.Sub(s.at))
-		}
-		l, ok := r.lookups[m.ID]
-		if !ok {
-			// Timed out, answered first by the other replica, or the
-			// request was already decided.
-			r.stats.LateResponses++
-			return nil, nil
-		}
-		r.stats.LookupResponses++
-		p := r.pending[l.request]
-		if m.ServedMapEpoch == p.m.Epoch() {
-			if retry, ok := r.coldAnswer(now, p, l, from, m); ok {
-				return nil, retry
-			}
-		}
-		res := segment{done: true, matches: r.current(m.Matches)}
-		if r.cache != nil && m.ServedMapEpoch == p.m.Epoch() && !m.Cold {
-			// Kept as answered: whether a match belongs to a replaced
-			// incarnation is decided when it is used.
-			r.cache.put(now, p.m.Epoch(), p.segs[l.segment], m.Matches)
-		}
-		if r.next != nil && m.ServedMapEpoch == r.next.Epoch() {
-			// The replica has moved on to the next map: so must the router,
-			// for requests from now on.
-			r.stats.ForcedSwitches++
-			r.adopt()
-		}
-		if m.ServedMapEpoch != p.m.Epoch() {
-			// Answered under another shard map: the replica may not own
-			// these keys, so the segment counts as unmatched.
-			r.stats.WrongEpochResponses++
-			res = segment{done: true, failed: true}
-		}
-		r.finishSegment(p, l.segment, res)
-		return r.advance(now, p)
+		return r.answer(now, from, m.ID, m.ServedMapEpoch, m.Cold, 1, func(int) []sm.WorkerMatch { return m.Matches })
+	case *sm.LookupBatchResponse:
+		return r.answer(now, from, m.ID, m.ServedMapEpoch, m.Cold, len(m.Matches), func(i int) []sm.WorkerMatch { return m.Matches[i] })
 	case *sm.MembershipHeartbeat:
 		r.lastBeat, r.beating = now, true
 		return nil, nil
@@ -924,16 +1035,18 @@ func (r *Router) Tick(now sm.Time) ([]Decision, []sm.Envelope) {
 		p := r.pending[l.request]
 		switch {
 		case l.deadline <= now:
-			r.stats.LookupTimeouts++
-			r.finishSegment(p, l.segment, segment{done: true, failed: true})
+			r.stats.LookupTimeouts += uint64(len(l.segments))
+			for _, s := range l.segments {
+				r.finishSegment(p, s, segment{done: true, failed: true})
+			}
 			d, e := r.advance(now, p)
 			decisions, out = append(decisions, d...), append(out, e...)
 		case l.hedgeable && l.hedgeAt <= now:
 			l.hedgeable = false
-			replicas := p.m.Owner(p.segs[l.segment].Keys[0]).Replicas
-			hedge := &lookup{request: l.request, segment: l.segment, deadline: l.deadline}
+			replicas := p.m.Owner(p.segs[l.segments[0]].Keys[0]).Replicas
+			hedge := &lookup{request: l.request, segments: l.segments, deadline: l.deadline}
 			out = append(out, r.send(now, p, hedge, r.fastest(p.m.Epoch(), replicas, l.replica)))
-			p.hedged++
+			p.hedged += len(l.segments)
 			r.stats.Hedges++
 		}
 	}

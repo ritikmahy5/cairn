@@ -60,6 +60,13 @@ type cluster struct {
 // two, all in-process and connected over in-memory gRPC.
 func startCluster(t *testing.T) *cluster {
 	t.Helper()
+	return startClusterBatching(t, false)
+}
+
+// startClusterBatching is startCluster with the router's lookups batched
+// by shard, or not.
+func startClusterBatching(t *testing.T, batch bool) *cluster {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := &cluster{clock: NewClock()}
@@ -78,7 +85,7 @@ func startCluster(t *testing.T) *cluster {
 
 	rt := route.New(route.Config{Namespace: testNS, Workers: []sm.WorkerID{1, 2}, Source: route.SourceIndex,
 		Policy: route.Score{Alpha: 1, Beta: 1, Epsilon: 1}, SegmentLen: 2, Parallelism: 2,
-		Timeout: 500 * time.Millisecond, Map: m, HedgeQuantile: 0.95})
+		Timeout: 500 * time.Millisecond, Map: m, HedgeQuantile: 0.95, BatchByShard: batch})
 	c.router = NewRouterServer(rt, testNS.ID(), c.clock, indexClients, 500*time.Millisecond)
 	go func() { _ = c.router.Run(ctx, nil) }()
 	c.rconn = serve(t, func(s *grpc.Server) { cairnv1.RegisterRouterServiceServer(s, c.router) })

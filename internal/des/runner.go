@@ -49,6 +49,10 @@ type RunOutput struct {
 	Retries int
 	// Hedges counts second lookups the routers sent to slow segments.
 	Hedges uint64
+	// LookupsSent counts the lookup calls routers sent, hedges and retries
+	// included, and SegmentsSent the segments those calls carried: equal
+	// unless lookups are batched by shard.
+	LookupsSent, SegmentsSent uint64
 	// Faults counts what injected faults did.
 	Faults FaultStats
 	// MapSwitches counts routers' moves to a new shard map, and
@@ -225,6 +229,8 @@ func runWith(cfg *config.Config, trace io.Reader, src sim.Source, sink results.S
 	r.out.Shards = r.shardStats()
 	for _, rt := range r.routers {
 		r.out.Hedges += rt.Stats().Hedges
+		r.out.LookupsSent += rt.Stats().LookupsSent
+		r.out.SegmentsSent += rt.Stats().SegmentsSent
 	}
 	for _, a := range r.agents {
 		r.out.AgentStats = r.out.AgentStats.Plus(a.Stats())

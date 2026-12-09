@@ -121,6 +121,10 @@ type Stats struct {
 	ReplayRequests, StaleEpochBatches, WrongShardOrEpoch  uint64
 	InvalidMutations, Tombstones, TombstonesCollected     uint64
 	Lookups, OutOfOrder                                   uint64
+	// LookupSegments counts the segments looked up under the replica's
+	// shard map: one per LookupRequest, several per LookupBatchRequest
+	// (Lookups counts the requests).
+	LookupSegments uint64
 	// Anti-entropy: offers received, offers that matched, snapshots
 	// requested and applied, and the mismatched buckets they covered.
 	DigestOffers, DigestMatches, SnapshotRequests, Snapshots, SnapshotBuckets uint64
@@ -139,7 +143,8 @@ func (s Stats) Plus(o Stats) Stats {
 		WrongShardOrEpoch: s.WrongShardOrEpoch + o.WrongShardOrEpoch, InvalidMutations: s.InvalidMutations + o.InvalidMutations,
 		Tombstones: s.Tombstones + o.Tombstones, TombstonesCollected: s.TombstonesCollected + o.TombstonesCollected,
 		Lookups: s.Lookups + o.Lookups, OutOfOrder: s.OutOfOrder + o.OutOfOrder,
-		DigestOffers: s.DigestOffers + o.DigestOffers, DigestMatches: s.DigestMatches + o.DigestMatches,
+		LookupSegments: s.LookupSegments + o.LookupSegments,
+		DigestOffers:   s.DigestOffers + o.DigestOffers, DigestMatches: s.DigestMatches + o.DigestMatches,
 		SnapshotRequests: s.SnapshotRequests + o.SnapshotRequests, Snapshots: s.Snapshots + o.Snapshots,
 		SnapshotBuckets: s.SnapshotBuckets + o.SnapshotBuckets, BehindForgotten: s.BehindForgotten + o.BehindForgotten,
 	}
@@ -246,11 +251,25 @@ func (r *Replica) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelop
 		r.stats.Lookups++
 		resp := &sm.LookupResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch, Cold: r.cold}
 		if m.MapEpoch == r.cfg.MapEpoch {
+			r.stats.LookupSegments++
 			resp.Matches = r.LongestPrefix(m.Keys)
 		} else {
 			// Under another shard map these keys may not be ours: answer
 			// with our epoch only, so the router refreshes its map.
 			r.stats.WrongShardOrEpoch++
+		}
+		return []sm.Envelope{{To: from, Msg: resp}}
+	case *sm.LookupBatchRequest:
+		r.stats.Lookups++
+		resp := &sm.LookupBatchResponse{ID: m.ID, ServedMapEpoch: r.cfg.MapEpoch, Cold: r.cold}
+		if m.MapEpoch == r.cfg.MapEpoch {
+			r.stats.LookupSegments += uint64(len(m.Segments))
+			resp.Matches = make([][]sm.WorkerMatch, len(m.Segments))
+			for i, s := range m.Segments {
+				resp.Matches[i] = r.LongestPrefix(s.Keys)
+			}
+		} else {
+			r.stats.WrongShardOrEpoch++ // as for a single lookup
 		}
 		return []sm.Envelope{{To: from, Msg: resp}}
 	default:

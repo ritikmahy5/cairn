@@ -111,25 +111,101 @@ func lookupFromWire(w *cairnv1.LongestPrefixRequest, id uint64) (*sm.LookupReque
 }
 
 func lookupResponseToWire(r *sm.LookupResponse) *cairnv1.LongestPrefixResponse {
-	w := &cairnv1.LongestPrefixResponse{ServedMapEpoch: r.ServedMapEpoch,
-		Matches: make([]*cairnv1.LongestPrefixResponse_WorkerMatch, len(r.Matches))}
-	for i, m := range r.Matches {
-		w.Matches[i] = &cairnv1.LongestPrefixResponse_WorkerMatch{WorkerId: uint32(m.Worker), Matched: m.Matched,
-			WorkerEpoch: m.WorkerEpoch}
+	return &cairnv1.LongestPrefixResponse{ServedMapEpoch: r.ServedMapEpoch, Matches: matchesToWire(r.Matches)}
+}
+
+func matchesToWire(ms []sm.WorkerMatch) []*cairnv1.LongestPrefixResponse_WorkerMatch {
+	w := make([]*cairnv1.LongestPrefixResponse_WorkerMatch, len(ms))
+	for i, m := range ms {
+		w[i] = &cairnv1.LongestPrefixResponse_WorkerMatch{WorkerId: uint32(m.Worker), Matched: m.Matched, WorkerEpoch: m.WorkerEpoch}
 	}
 	return w
 }
 
 func lookupResponseFromWire(w *cairnv1.LongestPrefixResponse, id uint64, keysSent int) (*sm.LookupResponse, error) {
-	r := &sm.LookupResponse{ID: id, ServedMapEpoch: w.ServedMapEpoch, Matches: make([]sm.WorkerMatch, len(w.Matches))}
-	for i, m := range w.Matches {
+	ms, err := matchesFromWire(w.Matches, keysSent)
+	if err != nil {
+		return nil, err
+	}
+	return &sm.LookupResponse{ID: id, ServedMapEpoch: w.ServedMapEpoch, Matches: ms}, nil
+}
+
+// matchesFromWire converts the matches of a lookup of keysSent keys,
+// refusing any that claims more keys than were asked about.
+func matchesFromWire(w []*cairnv1.LongestPrefixResponse_WorkerMatch, keysSent int) ([]sm.WorkerMatch, error) {
+	ms := make([]sm.WorkerMatch, len(w))
+	for i, m := range w {
 		if m == nil {
 			return nil, fmt.Errorf("match %d is missing", i)
 		}
 		if int(m.Matched) > keysSent {
 			return nil, fmt.Errorf("worker %d matched %d keys of the %d sent", m.WorkerId, m.Matched, keysSent)
 		}
-		r.Matches[i] = sm.WorkerMatch{Worker: sm.WorkerID(m.WorkerId), WorkerEpoch: m.WorkerEpoch, Matched: m.Matched}
+		ms[i] = sm.WorkerMatch{Worker: sm.WorkerID(m.WorkerId), WorkerEpoch: m.WorkerEpoch, Matched: m.Matched}
+	}
+	return ms, nil
+}
+
+func lookupBatchToWire(b *sm.LookupBatchRequest) *cairnv1.LongestPrefixBatchRequest {
+	w := &cairnv1.LongestPrefixBatchRequest{NamespaceId: uint64(b.Namespace), MapEpoch: b.MapEpoch,
+		Segments: make([]*cairnv1.LongestPrefixBatchRequest_Segment, len(b.Segments))}
+	for i, s := range b.Segments {
+		ws := &cairnv1.LongestPrefixBatchRequest_Segment{FirstDepth: s.FirstDepth, Keys: make([][]byte, len(s.Keys))}
+		for j := range s.Keys {
+			ws.Keys[j] = s.Keys[j][:]
+		}
+		w.Segments[i] = ws
+	}
+	return w
+}
+
+// lookupBatchFromWire converts a batch lookup; as with a single lookup,
+// the server supplies the id.
+func lookupBatchFromWire(w *cairnv1.LongestPrefixBatchRequest, id uint64) (*sm.LookupBatchRequest, error) {
+	b := &sm.LookupBatchRequest{ID: id, Namespace: keys.NamespaceID(w.NamespaceId), MapEpoch: w.MapEpoch,
+		Segments: make([]sm.LookupSegment, len(w.Segments))}
+	for i, ws := range w.Segments {
+		if ws == nil {
+			return nil, fmt.Errorf("segment %d is missing", i)
+		}
+		s := sm.LookupSegment{FirstDepth: ws.FirstDepth, Keys: make([]keys.BlockKey, len(ws.Keys))}
+		for j, k := range ws.Keys {
+			bk, err := keyFromWire(k)
+			if err != nil {
+				return nil, fmt.Errorf("segment %d, key %d: %w", i, j, err)
+			}
+			s.Keys[j] = bk
+		}
+		b.Segments[i] = s
+	}
+	return b, nil
+}
+
+func lookupBatchResponseToWire(r *sm.LookupBatchResponse) *cairnv1.LongestPrefixBatchResponse {
+	w := &cairnv1.LongestPrefixBatchResponse{ServedMapEpoch: r.ServedMapEpoch,
+		Segments: make([]*cairnv1.LongestPrefixBatchResponse_SegmentMatches, len(r.Matches))}
+	for i, ms := range r.Matches {
+		w.Segments[i] = &cairnv1.LongestPrefixBatchResponse_SegmentMatches{Matches: matchesToWire(ms)}
+	}
+	return w
+}
+
+// lookupBatchResponseFromWire converts the answer to batch lookup b. It
+// must answer every segment of b, in order, each within the keys sent.
+func lookupBatchResponseFromWire(w *cairnv1.LongestPrefixBatchResponse, b *sm.LookupBatchRequest) (*sm.LookupBatchResponse, error) {
+	if len(w.Segments) != len(b.Segments) {
+		return nil, fmt.Errorf("answer has %d segments; %d were asked about", len(w.Segments), len(b.Segments))
+	}
+	r := &sm.LookupBatchResponse{ID: b.ID, ServedMapEpoch: w.ServedMapEpoch, Matches: make([][]sm.WorkerMatch, len(w.Segments))}
+	for i, ws := range w.Segments {
+		if ws == nil {
+			return nil, fmt.Errorf("segment %d is missing", i)
+		}
+		ms, err := matchesFromWire(ws.Matches, len(b.Segments[i].Keys))
+		if err != nil {
+			return nil, fmt.Errorf("segment %d: %w", i, err)
+		}
+		r.Matches[i] = ms
 	}
 	return r, nil
 }

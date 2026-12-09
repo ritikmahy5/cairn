@@ -165,6 +165,9 @@ func (c *Config) validateFields() []error {
 	}
 	v.positive("router.lookup.timeout_ms", r.Lookup.TimeoutMs)
 	v.fitsNanos("router.lookup.timeout_ms", r.Lookup.TimeoutMs, 1e6)
+	if r.Lookup.BatchByShard && r.Policy != "cairn" && r.Policy != "shared_store" {
+		v.add("router.lookup.batch_by_shard", `batches index lookups, which only policies "cairn" and "shared_store" make; got policy %q`, r.Policy)
+	}
 	v.positive("router.load_sample_ms", r.LoadSampleMs)
 	if r.FullReplicaThreads < 0 || r.FullReplicaThreads > 0 && r.Policy != "full_replica" {
 		v.add("router.full_replica_threads", `applies only to router.policy "full_replica" and must not be negative; got %d`, r.FullReplicaThreads)

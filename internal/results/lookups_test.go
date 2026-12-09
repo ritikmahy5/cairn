@@ -155,3 +155,29 @@ func TestLookupLoadIsTheSameEveryTime(t *testing.T) {
 		}
 	}
 }
+
+// A replica that counts segments gets a segment rate beside its call rate;
+// one that does not (a run recorded before the counter) gets none, and its
+// entry in lookups.json stays as it was.
+func TestLookupLoadReportsSegmentsOnlyWhenCounted(t *testing.T) {
+	at := []int64{2 * sec, 10 * sec}
+	batched := replicaLookups("replica-0-0", at, []float64{0, 800}) // 100 calls/s
+	for i, v := range []float64{0, 3200} {                          // 400 segments/s
+		batched[i].Value["cairn_replica_lookup_segments_total"] = v
+	}
+	old := replicaLookups("replica-1-0", at, []float64{0, 800})
+	ll := ComputeLookupLoad(append(batched, old...), loadConfig(t), 0)
+	if s := ll.Replicas[0].SegmentsPerS; s == nil || *s != 400 || *ll.Replicas[0].LookupsPerS != 100 {
+		t.Fatalf("replica-0-0 %+v, want 100 calls/s and 400 segments/s", ll.Replicas[0])
+	}
+	if ll.Replicas[1].SegmentsPerS != nil {
+		t.Fatalf("replica-1-0 has no segment counter, yet a rate of %v", *ll.Replicas[1].SegmentsPerS)
+	}
+	data, err := marshal(ll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "segments_per_s"); n != 1 {
+		t.Fatalf("segments_per_s appears %d times, want once:\n%s", n, data)
+	}
+}

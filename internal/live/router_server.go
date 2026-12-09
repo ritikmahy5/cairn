@@ -23,8 +23,9 @@ import (
 type IndexClients func(node sm.NodeID) (cairnv1.IndexServiceClient, error)
 
 // RouterServer serves one router over gRPC. It sends the router's segment
-// lookups to replicas as LongestPrefix calls and feeds it membership
-// changes and load samples. (A full-replica router's copy of the index is
+// lookups to replicas as LongestPrefix calls (LongestPrefixBatch calls when
+// they are batched by shard) and feeds it membership changes and load
+// samples. (A full-replica router's copy of the index is
 // a FullCopy, which takes agents' mutations itself.)
 type RouterServer struct {
 	cairnv1.UnimplementedRouterServiceServer
@@ -117,15 +118,42 @@ func (s *RouterServer) decided(ds []route.Decision) {
 
 // send starts a lookup call for every lookup the router emits. Calls run
 // concurrently, and their answers re-enter the loop as messages from the
-// replica, so a slow replica delays only its own segment.
+// replica, so a slow replica delays only its own segments.
 func (s *RouterServer) send(envs []sm.Envelope) {
 	for _, e := range envs {
-		l, ok := e.Msg.(*sm.LookupRequest)
-		if !ok {
-			continue // routers send only lookups
+		switch l := e.Msg.(type) {
+		case *sm.LookupRequest:
+			go s.lookup(e.To, l)
+		case *sm.LookupBatchRequest:
+			go s.lookupBatch(e.To, l)
 		}
-		go s.lookup(e.To, l)
+		// Routers send nothing else.
 	}
+}
+
+func (s *RouterServer) lookupBatch(node sm.NodeID, b *sm.LookupBatchRequest) {
+	cli, err := s.clients(node)
+	if err != nil {
+		s.LookupErrors.Add(1)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.timeout)
+	resp, err := cli.LongestPrefixBatch(ctx, lookupBatchToWire(b))
+	cancel()
+	var r *sm.LookupBatchResponse
+	if err == nil {
+		r, err = lookupBatchResponseFromWire(resp, b)
+	} else if epoch, ok := servedEpoch(err); ok && epoch != b.MapEpoch {
+		// As for a single lookup. (A refusal naming the request's own
+		// epoch makes no sense, and stays an error: the router would read
+		// it as an answer with no segments.)
+		r, err = &sm.LookupBatchResponse{ID: b.ID, ServedMapEpoch: epoch}, nil
+	}
+	if err != nil {
+		s.LookupErrors.Add(1)
+		return
+	}
+	_ = s.loop.Deliver(s.ctx, s.handle, node, r)
 }
 
 func (s *RouterServer) lookup(node sm.NodeID, l *sm.LookupRequest) {

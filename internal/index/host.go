@@ -70,6 +70,8 @@ func epochOf(m sm.Message) uint64 {
 		return m.Stream.MapEpoch
 	case *sm.LookupRequest:
 		return m.MapEpoch
+	case *sm.LookupBatchRequest:
+		return m.MapEpoch
 	}
 	panic(fmt.Sprintf("index: host cannot handle %T", m))
 }
@@ -80,8 +82,11 @@ func (h *Host) Handle(now sm.Time, from sm.NodeID, m sm.Message) []sm.Envelope {
 		return r.Handle(now, from, m)
 	}
 	h.refused++
-	if l, ok := m.(*sm.LookupRequest); ok {
+	switch l := m.(type) {
+	case *sm.LookupRequest:
 		return []sm.Envelope{{To: from, Msg: &sm.LookupResponse{ID: l.ID, ServedMapEpoch: h.newest}}}
+	case *sm.LookupBatchRequest:
+		return []sm.Envelope{{To: from, Msg: &sm.LookupBatchResponse{ID: l.ID, ServedMapEpoch: h.newest}}}
 	}
 	return nil
 }

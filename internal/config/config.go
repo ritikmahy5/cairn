@@ -288,6 +288,12 @@ type Lookup struct {
 	// when the cache is off.
 	CacheTTLMs   float64 `yaml:"cache_ttl_ms,omitempty"`
 	CacheEntries int     `yaml:"cache_entries,omitempty"`
+	// BatchByShard, if true, sends all of a request's segments the cache
+	// cannot answer at once, in one call per owning shard, instead of one
+	// call per segment with at most Parallelism in flight. Decisions are
+	// the same; the number of calls, and the segments asked about, differ.
+	// Left out of a resolved configuration when false.
+	BatchByShard bool `yaml:"batch_by_shard,omitempty"`
 }
 
 // Membership configures the leases that tell routers which workers are
