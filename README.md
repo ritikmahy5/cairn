@@ -215,6 +215,15 @@ make build
 bin/cairn-sim validate testdata/synthetic_config_full.yaml
 ```
 
+`cairn-sim workload` describes the requests a configuration issues (how
+many, how long their prompts and answers are, and the share of the fleet
+they would keep busy with nothing cached), which is how experiment loads
+are sized:
+
+```sh
+bin/cairn-sim workload testdata/synthetic_config_conversations.yaml
+```
+
 ## Running a simulation
 
 Experiments run in a discrete-event simulation of the whole system: a fleet
