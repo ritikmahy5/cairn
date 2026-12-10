@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,12 +122,17 @@ func TestParseTokensReadsEveryForm(t *testing.T) {
 }
 
 // fakeRouter answers Route with a fixed decision and keeps the request.
+// fakeRouter answers every route with worker 3; got is the last request.
+// The replay calls it from many goroutines, as it would a real client.
 type fakeRouter struct {
 	cairnv1.RouterServiceClient
+	mu  sync.Mutex
 	got *cairnv1.RouteRequest
 }
 
 func (f *fakeRouter) Route(_ context.Context, in *cairnv1.RouteRequest, _ ...grpc.CallOption) (*cairnv1.RouteResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.got = in
 	return &cairnv1.RouteResponse{WorkerId: 3, ClaimedBlocks: 2, NewPrefillTokens: 5, SegmentsQueried: 1, LookupNs: 1500}, nil
 }

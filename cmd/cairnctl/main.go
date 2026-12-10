@@ -5,6 +5,7 @@
 //	cairnctl status [flags]                 report every component's health
 //	cairnctl shardmap publish [flags]       publish a shard map for a run configuration
 //	cairnctl route [flags]                  ask a router where it would send a prompt
+//	cairnctl replay [flags]                 replay a trace through a router to real engines
 //
 // Exit status: 0 on success (for status: everything healthy), 1 on failure
 // or when something is unhealthy, 2 on a usage error.
@@ -44,6 +45,8 @@ commands:
   status              report the shard map, every replica and router, and live workers
   shardmap publish    publish the shard map a run configuration describes
   route               ask a router where it would send a prompt, given as token IDs
+  replay              replay a Mooncake trace through a router to vLLM engines, recording
+                      each request's time to first token and the engine's cached tokens
 `
 
 func main() {
@@ -60,6 +63,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return publish(ctx, args[2:], stdout, stderr)
 	case len(args) >= 1 && args[0] == "route":
 		return route(ctx, args[1:], stdin, stdout, stderr)
+	case len(args) >= 1 && args[0] == "replay":
+		return replayCmd(ctx, args[1:], stdout, stderr)
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		_, _ = fmt.Fprint(stdout, usage)
 		return 0
