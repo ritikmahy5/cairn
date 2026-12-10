@@ -2,7 +2,7 @@
 # Launch the EC2 instances a live run needs: index hosts and load hosts
 # (one of each by default), close together (one availability zone, a
 # cluster placement group), reachable over ssh from this machine's public
-# address only.
+# addresses only.
 #
 #   AWS_PROFILE=<profile> AWS_REGION=us-east-2 deploy/aws/launch.sh
 #
@@ -15,7 +15,9 @@
 # INDEX_TYPE or LOAD_TYPE is set; INDEX_COUNT and LOAD_COUNT (default 1
 # each) are how many of each to start. AZ (default the region's first zone
 # offering both types) and NAME (default cairn-two-host, used for every
-# resource created) can be overridden. DRY_RUN=1 makes the checks below and
+# resource created) can be overridden. SSH_FROM (space-separated IPv4
+# addresses or CIDR blocks) replaces the lookup of this machine's public
+# addresses described below. DRY_RUN=1 makes the checks below and
 # stops before creating anything. Before anything is created, the
 # vCPUs asked for are checked against the account's on-demand quota for
 # standard instances, where that quota can be read. The ssh key is written
@@ -70,11 +72,32 @@ subnet=$(ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=availabi
 ami=$(ec2 describe-images --owners amazon \
 	--filters 'Name=name,Values=al2023-ami-2023*-x86_64' 'Name=state,Values=available' \
 	--query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
-myip=$(curl -fsS https://checkip.amazonaws.com)
-for v in vpc subnet ami myip; do
+for v in vpc subnet ami; do
 	if [ -z "${!v}" ] || [ "${!v}" = None ]; then echo "could not determine $v" >&2; exit 1; fi
 done
-echo "region $AWS_REGION, zone $az, $index_count x $index_type (index), $load_count x $load_type (load), image $ami, ssh allowed from $myip"
+# Some networks send traffic out through a pool of public addresses, so one
+# lookup can name a different address from the one ssh later leaves from,
+# and every ssh attempt then times out. Ask several times and allow every
+# distinct answer; SSH_FROM covers a pool larger than the lookups show.
+if [ -n "${SSH_FROM:-}" ]; then
+	from=$SSH_FROM
+else
+	from=$(for _ in 1 2 3 4 5 6 7 8; do curl -fsS --max-time 5 https://checkip.amazonaws.com || true; done | sort -u)
+fi
+cidrs=()
+for a in $from; do
+	if ! [[ $a =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
+		echo "not an IPv4 address or CIDR block: $a" >&2
+		exit 1
+	fi
+	[[ $a == */* ]] || a=$a/32
+	cidrs+=("$a")
+done
+if [ ${#cidrs[@]} -eq 0 ]; then
+	echo "could not determine this machine's public address; set SSH_FROM" >&2
+	exit 1
+fi
+echo "region $AWS_REGION, zone $az, $index_count x $index_type (index), $load_count x $load_type (load), image $ami, ssh allowed from ${cidrs[*]}"
 if [ -n "${DRY_RUN:-}" ]; then
 	echo "DRY_RUN set: nothing created"
 	exit 0
@@ -85,8 +108,10 @@ if [ ! -s "$key" ]; then
 	chmod 600 "$key"
 fi
 sg=$(ec2 create-security-group --group-name "$name" --vpc-id "$vpc" \
-	--description "live run: ssh from one address, all traffic between members" --query GroupId --output text)
-ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$myip/32" >/dev/null
+	--description "live run: ssh from the launching machine, all traffic between members" --query GroupId --output text)
+for c in "${cidrs[@]}"; do
+	ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$c" >/dev/null
+done
 ec2 authorize-security-group-ingress --group-id "$sg" --protocol -1 --source-group "$sg" >/dev/null
 ec2 create-placement-group --group-name "$name" --strategy cluster >/dev/null
 
