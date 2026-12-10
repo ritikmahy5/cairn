@@ -1,7 +1,8 @@
 # A fleet of four real vLLM engines behind Cairn, routed by "random"
 # (deploy/vllm-fleet.sh starts one engine per GPU, each with its agent;
-# cairnctl replay sends a trace slice through the router). The four
-# configurations differ only in router.policy. The workload section is
+# cairnctl replay sends a trace slice through the router). The
+# configurations differ only in the router section: its policy, and in
+# cairn-reuse-only.yaml the score's weights. The workload section is
 # only there because every configuration names one: requests come from
 # the replayed trace. The namespace's block size must equal the engines'
 # (--block-size 16), and its model the one they serve.
