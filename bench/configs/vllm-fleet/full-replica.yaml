@@ -1,0 +1,15 @@
+# A fleet of four real vLLM engines behind Cairn, routed by "full_replica"
+# (deploy/vllm-fleet.sh starts one engine per GPU, each with its agent;
+# cairnctl replay sends a trace slice through the router). The four
+# configurations differ only in router.policy. The workload section is
+# only there because every configuration names one: requests come from
+# the replayed trace. The namespace's block size must equal the engines'
+# (--block-size 16), and its model the one they serve.
+experiment: vllm-fleet
+mode: live
+seed: 1
+fleet: { workers: 4 }
+namespace: { model_id: Qwen/Qwen3-0.6B, model_revision: main, kv_layout: auto, block_size: 16 }
+workload: { kind: synthetic }
+index: { shards: 2, replicas: 1 }
+router: { replicas: 1, policy: full_replica }
