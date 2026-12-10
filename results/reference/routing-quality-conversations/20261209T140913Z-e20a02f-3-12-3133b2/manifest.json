@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261209T140913Z-e20a02f-3-12-3133b2",
+  "experiment": "routing-quality-conversations",
+  "mode": "des",
+  "seed": 3,
+  "git_commit": "e20a02f88e95bbe499837991b33e50c83b30666d",
+  "git_dirty": false,
+  "go_version": "go1.27.4",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8276 CPU @ 2.20GHz",
+    "cores": 32,
+    "memory_gb": 186.99857330322266,
+    "node_names": [
+      "d0004"
+    ]
+  },
+  "started_at": "2026-12-09T14:09:13Z",
+  "finished_at": "2026-12-09T14:58:04Z",
+  "workload": {
+    "kind": "conversations",
+    "path": "",
+    "sha256": ""
+  },
+  "cost_model_provenance": "calibrated:20261021T131012Z-vllm-calibration",
+  "notes": "slurm job 12524438 on d0004"
+}

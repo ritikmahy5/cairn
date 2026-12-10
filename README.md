@@ -85,6 +85,14 @@ links; no number in this README is typed by hand.
   soon holds whatever the routing, so cache-aware routing reuses little more
   than random routing, and on the largest fleets no more
   ([details](docs/results.md#does-routing-with-the-index-help)).
+- **When a conversation's reuse is its own, routing by cache pays.** On a
+  generated workload of long conversations over private contexts, Cairn,
+  the full copy and the oracle reused several times what random routing
+  did, with a lower median simulated time to first token, at every fleet
+  size tried, and Cairn again matched the full copy. Both fall further
+  short of the oracle as the fleet grows although the index stays
+  accurate; why is not yet measured
+  ([details](docs/results.md#a-workload-whose-reuse-belongs-to-single-conversations)).
 - **Routing by cache made the first token slower.** On the compressed
   Mooncake replay, Cairn, the full copy of the index and the oracle each had
   a higher median simulated time to first token than random routing at every
@@ -184,6 +192,8 @@ rows are simulated and which are live.
 | index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 5,952,507/s of 6,142,125/s offered, medians of 3 runs (falls behind in 3); applied 5,931,246-6,195,986/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T160205Z-d27f065-1-3-80c1a3`, `20261104T174219Z-d27f065-2-6-e0636f`, `20261104T191323Z-d27f065-3-9-466542` |
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 6,153,237/s of 6,155,717/s offered, medians of 3 runs (keeps up in 3); applied 6,147,651-6,167,349/s; load samples taken in the window (one is due each second): 46/60, 58/60, 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T163303Z-d27f065-1-3-c1dbc0`, `20261104T173654Z-d27f065-2-6-afed02`, `20261104T190707Z-d27f065-3-9-c13729` |
 | trace | requests starting with one of the 3 most common first blocks | share of requests | 99.9% | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| routing-quality-conversations | 256 workers, random | reuse ratio | 0.036 (median of 3) | simulation, cost model calibrated on vLLM | `20261209T135903Z-e20a02f-1-1-54e120`, `20261209T135903Z-e20a02f-2-2-a65c91`, `20261209T135903Z-e20a02f-3-3-cc4b28` |
+| routing-quality-conversations | 256 workers, cairn | reuse ratio | 0.255 (median of 3) | simulation, cost model calibrated on vLLM | `20261209T145403Z-e20a02f-1-16-dfc1f4`, `20261209T145805Z-e20a02f-2-17-53389a`, `20261209T145913Z-e20a02f-3-18-f0b7fe` |
 <!-- results:headline:end -->
 
 ## Building and testing

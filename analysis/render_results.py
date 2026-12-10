@@ -114,6 +114,20 @@ ROWS = [
     ("routing-quality", "256 workers, oracle", sel(256, "oracle"), "reuse_ratio", "{:.3f}", CAL),
     ("routing-quality", "1,024 workers, random", sel(1024, "random"), "reuse_ratio", "{:.3f}", CAL),
     ("routing-quality", "1,024 workers, cairn", sel(1024, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "16 workers, random", sel(16, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "16 workers, cairn", sel(16, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "16 workers, oracle", sel(16, "oracle"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "256 workers, random", sel(256, "random"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "256 workers, full replica of the index", sel(256, "full_replica"), "reuse_ratio",
+     "{:.3f}", CAL),
+    ("routing-quality-conversations", "256 workers, cairn", sel(256, "cairn"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "256 workers, oracle", sel(256, "oracle"), "reuse_ratio", "{:.3f}", CAL),
+    ("routing-quality-conversations", "16 workers, random", sel(16, "random"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality-conversations", "16 workers, cairn", sel(16, "cairn"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality-conversations", "256 workers, random", sel(256, "random"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality-conversations", "256 workers, cairn", sel(256, "cairn"), "ttft_ns.p50", ms, CAL),
+    ("routing-quality-conversations", "256 workers, cairn", sel(256, "cairn"), "index_false_negative", "{:.4f}", CAL),
+    ("routing-quality-conversations", "256 workers, cairn", sel(256, "cairn"), "false_positive_reuse", "{:.4f}", CAL),
     ("segment-length", "segments of 1 block", {"extra.labels.segment_len": 1}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 16 blocks", {"extra.labels.segment_len": 16}, "segments_per_request", "{:.1f}", SIM),
     ("segment-length", "segments of 256 blocks", {"extra.labels.segment_len": 256}, "segments_per_request", "{:.1f}", SIM),
@@ -134,6 +148,8 @@ HEADLINE = [
     ("index-scaling", "16 shards, 1 replica each, 4,096 workers x 1,500", "mutations applied by all shards together",
      "index spread over 2 machines"),
     ("trace", "requests starting with one of the 3 most common first blocks", "share of requests", None),
+    ("routing-quality-conversations", "256 workers, random", "reuse ratio", None),
+    ("routing-quality-conversations", "256 workers, cairn", "reuse ratio", None),
 ]
 
 
@@ -157,11 +173,19 @@ def headline(lines: list) -> list:
 POLICIES = [("random", "random"), ("least_loaded", "least-loaded"), ("full_replica", "full replica of the index"),
             ("cells", "cells"), ("cairn", "cairn"), ("oracle", "oracle")]
 ROUTING_SIZES = (("routing-quality-sensitivity", (8, 16, 32, 64)), ("routing-quality", (256, 1024)))
+# The conversations workload's runs also show the approximate per-router
+# view, whose reuse there depends on how often one router sees a whole
+# conversation.
+CONVERSATION_SIZES = (("routing-quality-conversations", (16, 64, 256)),)
+CONVERSATION_POLICIES = POLICIES[:2] + [("approximate", "approximate per-router view")] + POLICIES[2:]
+ROUTING_METRICS = (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms), ("ttft_ns.p99", ms), ("ttft_ns.mean", ms1),
+                   ("queue_ns.mean", ms1), ("routing_ns.mean", ms1), ("queueing_ns.mean", ms1), ("queue_ns.max", s1))
 DETAIL = [(exp, f"{n:,} workers, {name}", sel(n, pol), metric, fmt, CAL)
-          for exp, sizes in ROUTING_SIZES
-          for metric, fmt in (("reuse_ratio", "{:.3f}"), ("ttft_ns.p50", ms), ("ttft_ns.mean", ms1), ("queue_ns.mean", ms1),
-                              ("routing_ns.mean", ms1), ("queueing_ns.mean", ms1), ("queue_ns.max", s1))
-          for n in sizes for pol, name in POLICIES]
+          for sizes_of, policies in ((ROUTING_SIZES, POLICIES), (CONVERSATION_SIZES, CONVERSATION_POLICIES))
+          for exp, sizes in sizes_of
+          for metric, fmt in ROUTING_METRICS
+          if metric != "ttft_ns.p99" or sizes_of is CONVERSATION_SIZES
+          for n in sizes for pol, name in policies]
 # How long each fleet size's compressed replay lasts (requests arrive until
 # the end of the measurement window), to read the waits against: a wait
 # longer than the whole replay means the queues never drained. Every policy
@@ -179,6 +203,7 @@ METRIC_NAMES = {
     "reuse_ratio": "reuse ratio", "false_positive_reuse": "false-positive reuse",
     "index_false_negative": "index false negatives", "segments_per_request": "index lookups per request",
     "ttft_ns.p50": "simulated time to first token, median",
+    "ttft_ns.p99": "simulated time to first token, 99th percentile",
     # Means, because only means split exactly: time to first token is the
     # wait from arrival to the start of prefill plus the prefill itself.
     "ttft_ns.mean": "simulated time to first token, mean over seeds of each run's mean",
