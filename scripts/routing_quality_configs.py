@@ -28,8 +28,9 @@ latency target follow from the trace and the cost model:
 --trace replays another trace of the same format (the conversation trace
 of the Mooncake release, say). --policies, --capacities (blocks of cache per
 worker) and --queue-weights (the routing score's weight on a worker's queued
-tokens) choose what the configurations sweep; left out, every policy at
-30,000 blocks with the default weight. --suffix is added to the file names,
+tokens) and --epsilons (the score's load cap: a worker more than 1 + epsilon
+times the mean load is not chosen) choose what the configurations sweep;
+left out, every policy at 30,000 blocks with the default weight and cap. --suffix is added to the file names,
 so differently swept configurations of one fleet size can sit side by side.
 
 With --workload conversations the generated conversations workload (many
@@ -86,12 +87,14 @@ def main():
     p.add_argument("--policies", default=",".join(POLICIES), help="comma-separated routing policies")
     p.add_argument("--capacities", default=str(CAPACITY_BLOCKS), help="comma-separated cache sizes per worker, in blocks")
     p.add_argument("--queue-weights", default="", help="comma-separated routing-score weights on queued tokens")
+    p.add_argument("--epsilons", default="", help="comma-separated routing-score load caps (epsilon)")
     p.add_argument("--suffix", default="", help="added to each file name, before .yaml")
     args = p.parse_args()
     if args.workload == "conversations" and (args.trace != TRACE or args.policies != ",".join(POLICIES)
                                              or args.capacities != str(CAPACITY_BLOCKS) or args.queue_weights
-                                             or args.suffix):
-        p.error("--trace, --policies, --capacities, --queue-weights and --suffix apply to the Mooncake workload only")
+                                             or args.epsilons or args.suffix):
+        p.error("--trace, --policies, --capacities, --queue-weights, --epsilons and --suffix apply to the Mooncake "
+                "workload only")
     cost = SYNTHETIC if args.cost == "synthetic" else json.loads(Path(args.cost).read_text())["cost_model"]
     if args.workload == "conversations":
         write_conversations(args, cost)
@@ -106,12 +109,13 @@ def main():
         f" --{flag}={value}" for flag, value, default in [
             ("trace", args.trace, TRACE), ("policies", args.policies, ",".join(POLICIES)),
             ("capacities", args.capacities, str(CAPACITY_BLOCKS)), ("queue-weights", args.queue_weights, ""),
-            ("suffix", args.suffix, "")] if value != default)
+            ("epsilons", args.epsilons, ""), ("suffix", args.suffix, "")] if value != default)
     what = "every policy" if policies == POLICIES else "policies " + ", ".join(policies)
     trace_name = "the Mooncake trace" if args.trace == TRACE else f"the trace {args.trace}"
     sweep = "".join(f"  {field}: [{', '.join(values)}]\n" for field, values in [
         ("fleet.capacity_blocks", [str(c) for c in capacities] if len(capacities) > 1 else []),
-        ("router.score.beta", args.queue_weights.split(",") if args.queue_weights else [])] if values)
+        ("router.score.beta", args.queue_weights.split(",") if args.queue_weights else []),
+        ("router.score.epsilon", args.epsilons.split(",") if args.epsilons else [])] if values)
     ts = [r["timestamp"] for r in rows]
     trace_s = (max(ts) - min(ts)) / 1000
     rate = len(rows) / trace_s
