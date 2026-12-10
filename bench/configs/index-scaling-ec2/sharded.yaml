@@ -1,0 +1,31 @@
+# Does a sharded index keep gaining ingest capacity as it spreads over more
+# EC2 hosts, past the point where a full copy per router stops? 16 shards
+# with one replica each, 4,096 workers. Run with every index host's
+# processes held to 4 CPUs (INDEX_CPU_LIMIT=4 in deploy/live-two-host.sh)
+# and the index on one, two and three hosts, the load from one other host.
+#
+# The sweep lists every rate that may be run, 125 to 1,000 mutations/s per
+# worker in steps of 25, three seeds each, so that the points are fixed
+# before any run; only a few are run. First a ladder at seed 1 finds where
+# one host (and, in full-replica.yaml, a full copy on each of two hosts)
+# stops keeping up; then all three seeds run at one rate chosen from that
+# ladder. Point p is seed (p - 1) / 36 + 1 at the ((p - 1) mod 36 + 1)th
+# rate.
+#
+# Index hosts need memory for the index as well as CPUs: at 30,000 blocks
+# per worker a full copy takes tens of GiB, and on a 32 GiB host the index
+# ran out of memory before it ran out of CPU.
+experiment: index-scaling-ec2
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 250, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 16, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000]
