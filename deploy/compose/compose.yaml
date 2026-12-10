@@ -175,6 +175,33 @@ services:
     depends_on:
       shardmap: { condition: service_completed_successfully }
 
+  # Started with the monitoring profile (make compose-up MONITORING=1). Prometheus
+  # scrapes every replica and router directly on its metrics port, not through the
+  # toxiproxies; both UIs listen on this machine only.
+  prometheus:
+    image: "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    volumes:
+      - "./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: "grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64"
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/cairn.json"
+    volumes:
+      - "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus]
+
   # Run on demand: docker compose run --rm ctl status
   ctl:
     <<: *cairn

@@ -160,17 +160,21 @@ image: ## Build the cairn container image from HEAD (cairn:<commit> and cairn:lo
 	git archive --format=tar HEAD | docker build -f deploy/docker/Dockerfile \
 		--build-arg GIT_COMMIT=$$(git rev-parse HEAD) -t cairn:$(IMAGE_TAG) -t cairn:local -
 
+# MONITORING=1 also starts Prometheus (127.0.0.1:9090) and Grafana with the
+# cluster dashboard (127.0.0.1:3000).
+COMPOSE_PROFILE_FLAGS := $(if $(MONITORING),--profile monitoring)
+
 .PHONY: compose-up
-compose-up: image ## Start the local cluster (deploy/compose) and wait until it is healthy
-	docker compose -f deploy/compose/compose.yaml up -d
+compose-up: image ## Start the local cluster (deploy/compose) and wait until it is healthy; MONITORING=1 adds Prometheus and Grafana
+	docker compose -f deploy/compose/compose.yaml $(COMPOSE_PROFILE_FLAGS) up -d
 	@for i in $$(seq 60); do \
 		if docker compose -f deploy/compose/compose.yaml run --rm ctl >/dev/null 2>&1; then \
 			docker compose -f deploy/compose/compose.yaml run --rm ctl; exit 0; fi; sleep 2; done; \
 	docker compose -f deploy/compose/compose.yaml run --rm ctl; exit 1
 
 .PHONY: compose-down
-compose-down: ## Stop the local cluster and delete its containers
-	docker compose -f deploy/compose/compose.yaml down
+compose-down: ## Stop the local cluster and delete its containers (monitoring included)
+	docker compose -f deploy/compose/compose.yaml --profile monitoring down
 
 .PHONY: compose-check
 compose-check:

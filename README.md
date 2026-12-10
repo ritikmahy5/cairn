@@ -336,6 +336,25 @@ scripts/compose_smoke.sh   # a live run that kills one replica midway; report in
 make compose-down
 ```
 
+### Watching a local cluster
+
+`make compose-up MONITORING=1` also starts Prometheus and Grafana, both
+listening on this machine only. Open <http://127.0.0.1:3000>: the *Cairn
+cluster* dashboard is the home page, and no login is needed to view it.
+Prometheus (<http://127.0.0.1:9090>) scrapes every replica and router
+every 5 s. The dashboard's rows show routing (requests per second,
+lookups per request, lookup time per request, timeouts and hedges, the
+segment cache's hit ratio), the index (updates applied and lookups
+answered per replica, keys and entries held, resends), health (which
+processes answer scrapes, so a killed replica shows as down, plus errors
+and anti-entropy repairs) and each process's CPU, memory and goroutines.
+Lookup time per request is the same quantity runs record per request as
+`lookup_ns`. A busy router answers a scrape from its event loop and gives
+up after 2 s, so router panels can have gaps under heavy load.
+`scripts/compose_cluster.py` writes the scrape list and the dashboard with
+the compose file, so they follow the cluster's shape; edit the script, not
+the generated files.
+
 `scripts/live_local.sh <config>` runs each point of a live configuration
 against a fresh local cluster shaped for that point, for example the index
 load generator, which feeds every agent cache events at a fixed rate to
