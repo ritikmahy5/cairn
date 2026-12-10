@@ -14,9 +14,13 @@ plus its prefill with nothing cached plus its decode. Times come from the
 configuration's own cost model; nothing is simulated. It reads the
 configurations scripts/routing_quality_configs.py writes.
 
-The counts are also given for predecessors sharing at least 4 complete
-blocks (2,048 tokens of a Mooncake trace), which leaves out requests that
-share little more than a common system prompt.
+The counts are also given for requests that share more with their
+predecessor than the blocks at least 1% of the trace's requests contain.
+Blocks shared that widely (a system prompt, say) are soon cached on every
+worker whatever the routing, so only these requests need a router to send
+them to the worker holding their predecessor's blocks. (A fixed length such
+as 4 blocks does not separate them: system prompts in the Mooncake traces
+run to more than 4 blocks.)
 """
 
 import json
@@ -25,6 +29,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+WIDE = 0.01  # a block at least this share of the requests contain is widely shared
 
 
 def prefill_ms(c, new, ctx):
@@ -43,8 +48,12 @@ def main() -> int:
         cost = {k.strip(): float(v) for k, v in (kv.split(":", 1) for kv in cm.split(",")) if k.strip() not in ("kind", "provenance")}
         scale, workers = float(field("time_scale")), int(field("workers"))
         rows = [json.loads(line) for line in (ROOT / field("path")).read_text().splitlines() if line.strip()]
+        contain = {}
+        for r in rows:
+            for h in set(r["hash_ids"]):
+                contain[h] = contain.get(h, 0) + 1
         last = {}  # complete-block prefix -> index of the most recent request ending there
-        with_pred = early = long_pred = long_early = 0
+        with_pred = early = narrow_pred = narrow_early = 0
         for i, r in enumerate(rows):
             ids = tuple(r["hash_ids"])
             pred, shared = None, 0
@@ -59,14 +68,17 @@ def main() -> int:
                     + cost["t_decode_ms"] * p["output_length"]
                 arrives_early = r["timestamp"] * scale < done
                 early += arrives_early
-                if shared >= 4:
-                    long_pred += 1
-                    long_early += arrives_early
+                # Block ids name whole prefixes, so the widely shared blocks
+                # come first and the last shared block tells.
+                if contain[ids[shared - 1]] < WIDE * len(rows):
+                    narrow_pred += 1
+                    narrow_early += arrives_early
             if len(ids) > 1:
                 last[ids[:-1]] = i  # the last block may be partial
         print(f"{path}: {workers} workers, time_scale {scale:g}: {with_pred / len(rows):.1%} of requests "
               f"have a predecessor; {early / max(1, with_pred):.1%} of those arrive before it has finished; "
-              f"sharing >= 4 blocks: {long_pred / len(rows):.1%} of requests, {long_early / max(1, long_pred):.1%} early")
+              f"sharing more than the blocks in >= {WIDE:.0%} of requests: {narrow_pred / len(rows):.1%} of requests, "
+              f"{narrow_early / max(1, narrow_pred):.1%} early")
     return 0
 
 
