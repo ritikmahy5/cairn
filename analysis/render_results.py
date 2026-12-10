@@ -494,10 +494,72 @@ def trace_rows() -> list:
         seen.update(ids)
     top3 = sum(sorted(first.values(), reverse=True)[:3])
     cite = f"trace `{TRACE}` (SHA-256 `{digest[:12]}…`)"
-    return [("trace", f"| trace | every block ever computed cached on every worker at once | reuse ceiling | {reused / total:.3f} | "
-                      f"computed from the trace | {cite} |"),
-            ("trace", f"| trace | requests starting with one of the 3 most common first blocks | share of requests | "
-                      f"{top3 / len(rows):.1%} | computed from the trace | {cite} |")]
+    out = [("trace", f"| trace | every block ever computed cached on every worker at once | reuse ceiling | {reused / total:.3f} | "
+                     f"computed from the trace | {cite} |"),
+           ("trace", f"| trace | requests starting with one of the 3 most common first blocks | share of requests | "
+                     f"{top3 / len(rows):.1%} | computed from the trace | {cite} |")]
+    return out + release_rows(rows, cite)
+
+
+# The Mooncake team's later release of its traces: one hour of
+# conversation requests and one of tool-and-agent requests to Kimi.
+AGENT_TRACE, CONVERSATION_TRACE = "traces/mooncake/toolagent_trace.jsonl", "traces/mooncake/conversation_trace.jsonl"
+
+
+def pinned_trace(path: str) -> tuple:
+    """(rows, citation) of a trace whose SHA-256 is the one
+    scripts/fetch_traces.sh records."""
+    data = (ROOT / path).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    name = Path(path).name
+    recorded = re.search(re.escape(name) + r" ([0-9a-f]{64})", (ROOT / "scripts" / "fetch_traces.sh").read_text())
+    if not recorded or recorded.group(1) != digest:
+        raise SystemExit(f"render_results: {path} is not the trace scripts/fetch_traces.sh records")
+    return [json.loads(line) for line in data.decode().splitlines() if line.strip()], f"`{path}` (SHA-256 `{digest[:12]}…`)"
+
+
+def reuse_split(rows: list) -> tuple:
+    """(reuse ceiling, the part of it from blocks that at least 1% of the
+    requests contain). Shared that widely, a block is soon on every worker
+    whatever the routing; the rest is reuse a router must send a request
+    to the right worker to get."""
+    contain = {}
+    for r in rows:
+        for h in set(r["hash_ids"]):
+            contain[h] = contain.get(h, 0) + 1
+    seen, reused, wide, total = set(), 0, 0, 0
+    for r in rows:
+        ids, n = r["hash_ids"], r["input_length"]
+        k = 0
+        while k < len(ids) and (k < len(ids) - 1 or n % 512 == 0) and ids[k] in seen:
+            k += 1
+        reused += k * 512
+        wide += 512 * sum(contain[h] >= 0.01 * len(rows) for h in ids[:k])
+        total += n
+        seen.update(ids)
+    return reused / total, wide / total
+
+
+def release_rows(rows: list, cite: str) -> list:
+    agent, agent_cite = pinned_trace(AGENT_TRACE)
+    conv, conv_cite = pinned_trace(CONVERSATION_TRACE)
+    # The traces renumber the blocks and re-time the requests, but a request
+    # keeps its output length, so equal lengths in the same order identify
+    # the same requests.
+    same = sum(a["output_length"] == b["output_length"] for a, b in zip(rows, agent)) if len(rows) == len(agent) else 0
+    _, wide = reuse_split(rows)
+    conv_ceiling, conv_wide = reuse_split(conv)
+    computed = "computed from the traces"
+    return [
+        ("trace", f"| trace | the same requests as the tool-and-agent trace of the Mooncake team's later release | "
+                  f"requests whose output length matches, in order | {same:,} of {len(rows):,} | {computed} | "
+                  f"{cite}, trace {agent_cite} |"),
+        ("trace", f"| trace | reuse from blocks that at least 1% of requests contain | share of input tokens | {wide:.3f} | "
+                  f"computed from the trace | {cite} |"),
+        ("trace", f"| trace | conversation trace of the same release: every block ever computed cached on every worker at "
+                  f"once | reuse ceiling | {conv_ceiling:.3f} | computed from the trace | trace {conv_cite} |"),
+        ("trace", f"| trace | conversation trace of the same release: reuse from blocks that at least 1% of requests contain | "
+                  f"share of input tokens | {conv_wide:.3f} | computed from the trace | trace {conv_cite} |")]
 
 
 def render(results: Path, cairn_sim: str, rows=None) -> list:
