@@ -357,6 +357,12 @@ the index-scaling rows above that generate load from several processes
 were made with `deploy/live-two-host.sh`, which both scripts wrap.
 `deploy/slurm/live-point.sbatch`, a template that spreads one point's
 replicas over the nodes of a job, has not yet been run on a cluster.
+On EC2, `deploy/aws/launch.sh` starts the hosts (one index and one load
+host by default, or several of each, with a hard stop on every instance)
+and `deploy/aws/remote.sh` runs the same script on them; with several
+hosts of a role it reaches them over ssh instead of through Slurm, which
+has been run on EC2 with the index on two hosts and the load split over
+two.
 
 ## More
 
@@ -367,5 +373,5 @@ replicas over the nodes of a job, has not yet been run on a cluster.
 - `bench/configs/<experiment>/`: the configuration of every run reported.
 - `analysis/`: the scripts that check runs, draw the figures and write the
   tables above.
-- `deploy/`: local Docker cluster, Slurm job scripts and the two-host driver
-  used for the live runs.
+- `deploy/`: local Docker cluster, Slurm job scripts, EC2 scripts and the
+  driver used for the live runs.
