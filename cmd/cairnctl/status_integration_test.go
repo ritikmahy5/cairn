@@ -115,7 +115,7 @@ func TestIntegrationStatusReportsAMissingReplica(t *testing.T) {
 		}
 	}
 	var o, eb bytes.Buffer
-	if code := run(ctx, []string{"status", "-etcd", e.ClientURL()}, &o, &eb); code != 1 {
+	if code := run(ctx, []string{"status", "-etcd", e.ClientURL()}, nil, &o, &eb); code != 1 {
 		t.Fatalf("cairnctl status exited %d with a replica down, want 1; stderr: %s", code, eb.String())
 	}
 
@@ -143,7 +143,7 @@ func TestIntegrationRepublishingTheSameShardMapIsANoOp(t *testing.T) {
 	publish := func(addr string) (int, string) {
 		var out, errb bytes.Buffer
 		code := run(ctx, []string{"shardmap", "publish", "-etcd", e.ClientURL(), "-config", cfgPath, "-point", "1",
-			"-addr", addr}, &out, &errb)
+			"-addr", addr}, nil, &out, &errb)
 		return code, out.String() + errb.String()
 	}
 	if code, out := publish("replica-{shard}-{replica}:7000"); code != 0 {
