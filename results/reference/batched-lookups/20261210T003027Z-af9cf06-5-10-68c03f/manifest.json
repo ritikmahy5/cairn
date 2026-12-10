@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261210T003027Z-af9cf06-5-10-68c03f",
+  "experiment": "batched-lookups",
+  "mode": "live",
+  "seed": 5,
+  "git_commit": "af9cf069f5263c717686afdbdc90c019cbcc21a7",
+  "git_dirty": false,
+  "go_version": "go1.27.4",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+    "cores": 64,
+    "memory_gb": 123.78417205810547,
+    "node_names": [
+      "ip-172-31-10-251.us-east-2.compute.internal"
+    ]
+  },
+  "started_at": "2026-12-10T00:30:27Z",
+  "finished_at": "2026-12-10T00:31:04Z",
+  "workload": {
+    "kind": "mooncake",
+    "path": "traces/mooncake/mooncake_trace.jsonl",
+    "sha256": "b434f1816a707f4bac697235588184ebc374c9907cb981bb65fb0643471fe711"
+  },
+  "cost_model_provenance": "calibrated:20261021T131012Z-vllm-calibration",
+  "notes": "two hosts (index on 172.31.11.105, load on ip-172-31-10-251.us-east-2.compute.internal): aws c7i.16xlarge x2, us-east-2a; build af9cf06; batching off and on alternate within each seed: 8 x 2 replicas, 2 routers"
+}

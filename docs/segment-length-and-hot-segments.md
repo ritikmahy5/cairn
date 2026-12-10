@@ -6,14 +6,16 @@ popular segments overload? Both ran live (real index replicas, routers and
 gRPC, real time) on two AWS `c7i.16xlarge` hosts (64 vCPUs, 123 GB each) in
 one availability zone of us-east-2: etcd, the 16 replicas and both routers on
 one host, the simulator (256 simulated workers and their agents) on the
-other.
+other. Two later sections, run the same way, rerun one point on two builds
+of the index and test sending a request's lookups one call per shard.
 
 The tables below are written by `analysis/render_results.py` from the run
 directories under `results/`, every one of which passes `cairn-sim check`;
-numbers in the text are quoted from them. Each cell is the median over the
-runs used, followed by every run's value; a 95% bootstrap interval appears
-only where a point has five or more runs, which none here has, so the spread
-of the runs is the uncertainty shown.
+numbers in the text are quoted from them. In the first two experiments each
+cell is the median over the runs used, followed by every run's value; a 95%
+bootstrap interval appears only where a point has five or more runs, which
+none of them has, so the spread of the runs is the uncertainty shown. The
+two later sections give the median and the range.
 
 **What these runs support, and what they do not.** At one load (about 2,150
 requests a second) on one real trace, the cost that dominates is the number
@@ -232,12 +234,86 @@ lookup timeout in these runs is 50 ms, so a p99 at about 50 ms is the
 timeout, not a measured tail. **Limitations.** Three seeds per build, one
 launch, one load, one hardware type; the workers are simulated.
 
+## Batched lookups: one call per shard
+
+**What was run.** The hot-segments point with no mitigation (256 workers, 8
+shards of 2 replicas, 2 routers, 4 lookups in flight, the same trace and
+load) at segment lengths 1, 16 and 256, with the router's lookups sent
+either one call per segment, as in every run above, or one call per owning
+shard (`router.lookup.batch_by_shard`). A batched router sends every
+segment its cache cannot answer at once, grouped by shard; it folds the
+answers in segment order, so a request gets the same match it would get one
+segment at a time, but it can no longer stop asking at the first segment no
+worker holds. Five seeds per point. The two settings alternate within each
+seed, all in one launch on two new hosts of the same type and layout as the
+runs above. The lookup timeout is 250 ms, five times the 50 ms above, so
+that it sits above most of the tail. It was expected that the slowest
+unbatched request (about 11 rounds of 4 calls at length 1) would finish
+well inside the load generator's 10 s limit on a route call; it did not
+(below). Configs: `bench/configs/batched-lookups/g{1,16,256}.yaml`, under
+their own experiment name, so these runs stay out of the tables above,
+whose timeout differs.
+
+<!-- table:batched-lookups:begin -->
+| Segment length | Lookups sent | Calls per request | Segments per request | Lookup p50 (ms) | Lookup p99 (ms) | Requests cut short by a timeout | Route calls retried | Requests lost | Reuse ratio (live) | Replica calls per s | Replica segments per s | Runs used (set aside) | Source |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | one call per segment | 40.9 [37.4–43.9] | 44.4 [33.1–47.7] | 1,210.22 [1,082.66–1,277.07] | 8,810.4 [5,577.5–9,403.2] (timeout-bound; a lower bound) | 81.1% [78.0%–84.7%] | 2.9% [0.0%–11.1%] | 0.0% [0.0%–1.2%] | 0.355 [0.350–0.357] | 85,677 [83,056–89,564] | 85,677 [83,056–89,564] | 5 (0) | `20261210T000925Z-af9cf06-1-1-837f29`, `20261210T001405Z-af9cf06-2-3-6df3d8`, `20261210T001900Z-af9cf06-3-5-f476dc`, `20261210T002343Z-af9cf06-4-7-ccda42`, `20261210T002832Z-af9cf06-5-9-1cf3b4` |
+| 1 | one call per shard | 8.0 [8.0–8.1] | 526.7 [526.4–528.3] | 250.82 [250.72–251.23] | 287.3 [278.6–289.1] (timeout-bound) | 95.8% [94.3%–97.1%] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.352 [0.350–0.355] | 16,247 [15,898–16,317] | 1,054,624 [1,034,016–1,070,680] | 5 (0) | `20261210T001142Z-af9cf06-1-2-aa3faa`, `20261210T001638Z-af9cf06-2-4-2fa1cb`, `20261210T002125Z-af9cf06-3-6-e84f4b`, `20261210T002601Z-af9cf06-4-8-b2d397`, `20261210T003108Z-af9cf06-5-10-2f6f1e` |
+| 16 | one call per segment | 19.8 [19.6–20.0] | 16.3 [16.3–16.3] | 5.13 [4.93–5.61] | 267.4 [177.3–402.1] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.372 [0.371–0.375] | 41,293 [41,081–42,973] | 41,293 [41,081–42,973] | 4 (1) | `20261210T001317Z-af9cf06-2-3-aaf05d`, `20261210T001812Z-af9cf06-3-5-a97616`, `20261210T002257Z-af9cf06-4-7-d2f6e7`, `20261210T002741Z-af9cf06-5-9-b6f4a6` |
+| 16 | one call per shard | 9.3 [9.1–9.4] | 33.5 [33.5–33.6] | 3.74 [3.44–4.33] | 133.7 [14.9–250.4] | 2.5% [0.0%–5.5%] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.369 [0.367–0.372] | 18,405 [17,518–18,915] | 81,796 [80,899–84,081] | 4 (1) | `20261210T001554Z-af9cf06-2-4-6082f2`, `20261210T002037Z-af9cf06-3-6-c2eb45`, `20261210T002516Z-af9cf06-4-8-259f6e`, `20261210T003027Z-af9cf06-5-10-68c03f` |
+| 256 | one call per segment | 2.6 [2.6–2.7] | 2.3 [2.3–2.3] | 1.16 [1.05–1.25] | 11.0 [7.1–33.7] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.374 [0.372–0.377] | 5,572 [5,379–5,740] | 5,572 [5,379–5,740] | 5 (0) | `20261210T001013Z-af9cf06-1-1-dea1a0`, `20261210T001507Z-af9cf06-2-3-fd4f24`, `20261210T001947Z-af9cf06-3-5-c1d26a`, `20261210T002429Z-af9cf06-4-7-6351d4`, `20261210T002935Z-af9cf06-5-9-5a89bd` |
+| 256 | one call per shard | 2.4 [2.4–2.5] | 2.5 [2.5–2.5] | 1.21 [1.03–1.40] | 6.9 [6.0–15.6] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.0% [0.0%–0.0%] | 0.373 [0.370–0.376] | 5,024 [4,833–5,152] | 5,998 [5,743–6,191] | 4 (1) | `20261210T001233Z-af9cf06-1-2-09a0a6`, `20261210T002207Z-af9cf06-3-6-fdb720`, `20261210T002647Z-af9cf06-4-8-76b052`, `20261210T003157Z-af9cf06-5-10-712ba9` |
+<!-- table:batched-lookups:end -->
+
+Each cell is the median over the runs used, then the range [min–max].
+Three runs were set aside because the simulator issued under 95% of the
+requests due: the launch's first two (length 16, one of each setting) and
+one at length 256 with batching. A point is *timeout-bound* where over 10%
+of its requests were cut short by a timeout. A request's lookup time spans
+several rounds of calls, so its p99 can pass the timeout without any call
+reaching it, as at length 16 without batching. The load generator retries a
+route call that fails or passes 10 s, and a retried call's slow attempt
+leaves no lookup time, so a p99 is marked *a lower bound* where over 1% of
+route calls were retried.
+
+**At segment length 16, batching helped.** A request's calls to the index
+fell from about 20 to about 9, and the replicas answered fewer than half as
+many calls per second. The median lookup time fell by about a quarter and
+the p99 by about half. The cost: 2.5% of requests were cut short by a
+timeout (none without batching), and reuse was within 0.003. A batched
+request asks about twice as many segments, because it no longer stops at
+the first segment no worker holds.
+
+**At segment length 1, batching made lookups worse.** A request there has
+hundreds of one-block segments. Asking about all of them at once, rather
+than stopping after about 44, multiplied the segments the replicas looked up
+per second about twelvefold. Nearly every request (96%, against 81% without
+batching) had some segment unanswered within the 250 ms timeout, so the
+median lookup time is the timeout itself. That the replicas queued
+under the extra work is the likely cause, but their CPU use was not
+recorded, so it is not shown. Without batching the point is no better
+measured: the walks ran so long that some route calls failed or passed the
+10 s limit and were retried, and one seed lost 1.2% of its requests, so its
+p99 is a lower bound. Reuse was within 0.003 between the two settings.
+
+**At segment length 256, batching changed little.** A request has two or
+three segments; calls per request and the median lookup time moved by under
+10%. The p99 was lower with batching, but the two settings' ranges overlap
+widely.
+
+**Limitations.** One trace, one load, one hardware type, one launch;
+simulated workers; four or five seeds per point after exclusions; replica
+CPU not recorded. The lookup timeout differs from the tables above, so
+their lookup times cannot be compared with these.
+
 ## What these results suggest
 
-The cost that dominates is the number of lookups a request makes. A router
-sends one call per segment, although there are only 8 shards: grouping a
-request's segments by shard into one call each, or storing at a chain's first
-segment how deep each worker's copy goes (so that one lookup finds the match
-length), would remove most of that cost. Before more mitigations are judged,
-the runs need a timeout above the tail, five or more seeds, and a sweep over
-load, so that the hot-shard regime is actually reached.
+The cost that dominates is the number of lookups a request makes. Grouping
+a request's segments by shard into one call each, measured above, removes
+calls but adds work: it pays at segment length 16, and at length 1, where a
+request has hundreds of segments, asking about all of them swamps the
+replicas. Storing at a chain's first segment how deep each worker's copy
+goes, so that one lookup finds the match length, would keep the early stop
+as well as cut calls; it is not built. Before more hot-shard mitigations
+are judged, those runs need a timeout above the tail, five or more seeds,
+and a sweep over load, so that the hot-shard regime is actually reached.

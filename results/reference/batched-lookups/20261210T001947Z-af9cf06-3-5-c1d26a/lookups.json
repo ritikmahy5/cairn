@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 2197800000,
+  "window_end_ns": 10988800000,
+  "start_unix_ns": 1796861987660470919,
+  "replicas": [
+    {
+      "node": "replica-0-0",
+      "shard": 0,
+      "lookups_per_s": 205.7202257388609,
+      "segments_per_s": 205.7202257388609,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-0-1",
+      "shard": 0,
+      "lookups_per_s": 59.05439356313123,
+      "segments_per_s": 59.05439356313123,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-1-0",
+      "shard": 1,
+      "lookups_per_s": 797.8667223204633,
+      "segments_per_s": 797.8667223204633,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-1-1",
+      "shard": 1,
+      "lookups_per_s": 731.0478361884909,
+      "segments_per_s": 731.0478361884909,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-2-0",
+      "shard": 2,
+      "lookups_per_s": 323.71991948908055,
+      "segments_per_s": 323.71991948908055,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-2-1",
+      "shard": 2,
+      "lookups_per_s": 260.4733698265821,
+      "segments_per_s": 260.4733698265821,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-3-0",
+      "shard": 3,
+      "lookups_per_s": 701.4121133266705,
+      "segments_per_s": 701.4121133266705,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-3-1",
+      "shard": 3,
+      "lookups_per_s": 572.5875528697663,
+      "segments_per_s": 572.5875528697663,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-4-0",
+      "shard": 4,
+      "lookups_per_s": 175.35410151582715,
+      "segments_per_s": 175.35410151582715,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-4-1",
+      "shard": 4,
+      "lookups_per_s": 82.1182476679814,
+      "segments_per_s": 82.1182476679814,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-5-0",
+      "shard": 5,
+      "lookups_per_s": 101.9336219222437,
+      "segments_per_s": 101.9336219222437,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-5-1",
+      "shard": 5,
+      "lookups_per_s": 136.25340048612424,
+      "segments_per_s": 136.25340048612424,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-6-0",
+      "shard": 6,
+      "lookups_per_s": 624.1080590535365,
+      "segments_per_s": 624.1080590535365,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-6-1",
+      "shard": 6,
+      "lookups_per_s": 721.1010313943447,
+      "segments_per_s": 721.1010313943447,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-7-0",
+      "shard": 7,
+      "lookups_per_s": 53.2487909482319,
+      "segments_per_s": 53.2487909482319,
+      "scrapes": 44
+    },
+    {
+      "node": "replica-7-1",
+      "shard": 7,
+      "lookups_per_s": 116.04815809455813,
+      "segments_per_s": 116.04815809455813,
+      "scrapes": 44
+    }
+  ],
+  "imbalance": 2.254638001007268,
+  "shard_imbalance": 2.1602284989917084,
+  "routers": [
+    {
+      "node": "router-1",
+      "decisions": 7893,
+      "lookups_sent": 20789,
+      "lookup_responses": 15234,
+      "lookup_late": 5559,
+      "lookup_timeouts": 0,
+      "hedges": 3194,
+      "lookup_errors": 0,
+      "cache_hits": 0,
+      "cache_misses": 0,
+      "scrapes": 44
+    },
+    {
+      "node": "router-2",
+      "decisions": 7591,
+      "lookups_sent": 20460,
+      "lookup_responses": 14689,
+      "lookup_late": 5339,
+      "lookup_timeouts": 0,
+      "hedges": 3266,
+      "lookup_errors": 0,
+      "cache_hits": 0,
+      "cache_misses": 0,
+      "scrapes": 44
+    }
+  ]
+}
