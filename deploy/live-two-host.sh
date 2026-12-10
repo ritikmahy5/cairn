@@ -17,16 +17,19 @@
 # runs both roles on this machine, which is how the script is tested.
 # ETCD is the etcd v3.7 server binary on the index host.
 #
-# Inside a Slurm allocation, INDEX_NODE names the index host as one of the
-# allocation's nodes (INDEX_HOST still its address) and the index side is
-# started with srun instead of ssh. Slurm stops whatever a step started
-# once the step returns, so each point's etcd and replicas run in one step
-# that lasts until the point ends; INDEX_CPUS is the number of CPUs that
-# step gets (srun gives a step one CPU unless told otherwise).
+# INDEX_NODE names the index host as a machine to start it on (INDEX_HOST
+# still its address), which is the multi-machine mode below. Inside a Slurm
+# allocation the index side is then started with srun: Slurm stops
+# whatever a step started once the step returns, so each point's etcd and
+# replicas run in one step that lasts until the point ends; INDEX_CPUS is
+# the number of CPUs that step gets (srun gives a step one CPU unless told
+# otherwise). Outside an allocation it is started over ssh, which needs the
+# same password-less access and repository path as above on every machine
+# named; INDEX_CPUS is not used.
 #
-# Inside an allocation the index can also span several machines: INDEX_NODE
-# then lists them (space-separated) and INDEX_HOST their addresses in the
-# same order. etcd runs on the first; the replicas, in shard-then-replica
+# In this mode the index can also span several machines: INDEX_NODE then
+# lists them (space-separated) and INDEX_HOST their addresses in the same
+# order. etcd runs on the first; the replicas, in shard-then-replica
 # order, and the routers are dealt out over the machines in turn, so 16
 # shards on two machines put 8 on each and two routers one on each.
 # INDEX_CPU_LIMIT caps the CPUs the replicas and routers of each index
@@ -50,12 +53,15 @@
 # many connections to each replica the simulated agents share (default 1).
 #
 # One load generator process may not be able to offer the load of a large
-# fleet. Inside a Slurm allocation, LOAD_NODES names more of its nodes
+# fleet. In the multi-machine mode, LOAD_NODES names more machines
 # (space-separated) to share it: every point then runs on this host and
 # each of them at once, each process feeding a slice of the fleet from a
 # shared start SPLIT_LEAD seconds ahead (default 30), and the parts, kept
-# under PARTS (default ./load-parts), are merged into one run. LOAD_CPUS
-# is the number of CPUs each of those nodes' steps gets.
+# under PARTS (default ./load-parts), are merged into one run. Inside an
+# allocation LOAD_CPUS is the number of CPUs each of those nodes' steps
+# gets; over ssh, where there is no shared filesystem, each machine's part
+# is copied back here before the merge, and its clock must agree with this
+# host's (the shared start is a wall-clock time).
 #
 # The index host runs the same script with an internal subcommand
 # (index-info, index-etcd, index-replicas, index-serve, index-stop,
@@ -221,7 +227,11 @@ index_serve() {
 		index_stop
 		return 1
 	fi
+	# Recorded with the components, so that index-stop also ends this
+	# command when it was started over ssh, where stopping the client on
+	# the load host does not stop it.
 	sleep infinity &
+	echo $! >>"$work/pids"
 	wait $!
 }
 
@@ -272,8 +282,39 @@ self="deploy/live-two-host.sh"
 
 read -ra index_nodes <<<"${INDEX_NODE:-}"
 read -ra index_addrs <<<"$INDEX_HOST"
+in_slurm=${SLURM_JOB_ID:+1}
+
+# node_cmd NODE CPUS MEM CMD...: set cmd to the command that runs CMD on
+# the machine NODE of the multi-machine mode, from the same repository
+# path: a Slurm step with CPUS CPUs (and MEM memory, if not empty) inside
+# an allocation, an ssh session otherwise. The variables the index side
+# reads are passed on by name, since ssh, unlike srun, does not carry the
+# environment, and since cmd may run after the caller's own assignments
+# have ended. Callers run "${cmd[@]}" themselves, so that under timeout or
+# in the background the process is srun or ssh itself, and stopping it
+# stops the step.
+node_cmd() {
+	local node=$1 cpus=$2 mem=$3 v vars=()
+	shift 3
+	for v in WORK ETCD PPROF INDEX_CPU_LIMIT ETCD_CPUS HEALTH_WAIT INDEX_HOST; do vars+=("$v=${!v:-}"); done
+	if [ -n "$in_slurm" ]; then
+		cmd=(env "${vars[@]}" srun --nodes=1 --ntasks=1 --overlap -w "$node" --cpus-per-task="$cpus" ${mem:+"--mem=$mem"} "$@")
+	else
+		cmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 "$node"
+			"cd $(printf %q "$index_dir") && env $(printf '%q ' "${vars[@]}" "$@")")
+	fi
+}
+# on_node NODE CPUS MEM CMD...: run CMD on NODE as node_cmd describes.
+on_node() {
+	local cmd
+	node_cmd "$@"
+	"${cmd[@]}"
+}
+
 if [ -n "${INDEX_NODE:-}" ]; then
-	: "${INDEX_CPUS:?set INDEX_CPUS to the number of CPUs of the index node}"
+	if [ -n "$in_slurm" ]; then
+		: "${INDEX_CPUS:?set INDEX_CPUS to the number of CPUs of the index node}"
+	fi
 	if [ ${#index_nodes[@]} -ne ${#index_addrs[@]} ]; then
 		echo "INDEX_NODE names ${#index_nodes[@]} machines, INDEX_HOST ${#index_addrs[@]} addresses" >&2
 		exit 1
@@ -283,12 +324,12 @@ if [ -n "${INDEX_NODE:-}" ]; then
 	on_index() {
 		local n
 		for n in "${index_nodes[@]}"; do
-			WORK="$work.index" ETCD="${ETCD:-}" srun --nodes=1 --ntasks=1 --overlap -w "$n" --cpus-per-task=1 "$index_dir/$self" "$@" || return 1
+			WORK="$work.index" ETCD="${ETCD:-}" on_node "$n" 1 "" "$index_dir/$self" "$@" || return 1
 		done
 	}
 	stop_cmd=(on_index index-stop)
 elif [ ${#index_addrs[@]} -gt 1 ]; then
-	echo "an index on several machines (INDEX_HOST=$INDEX_HOST) needs a Slurm allocation (INDEX_NODE)" >&2
+	echo "an index on several machines (INDEX_HOST=$INDEX_HOST) needs INDEX_NODE to name them" >&2
 	exit 1
 elif [ "$INDEX_HOST" = local ]; then
 	addr=127.0.0.1
@@ -313,8 +354,8 @@ alive() {
 	for p; do kill -0 "$p" 2>/dev/null && return 0; done
 	return 1
 }
-# Stop the point's index side: its index-serve steps (under srun) or
-# whatever index-etcd and index-replicas started.
+# Stop the point's index side: its index-serve commands (srun steps or
+# ssh sessions) or whatever index-etcd and index-replicas started.
 stop_index() {
 	if [ ${#serve_pids[@]} -gt 0 ]; then
 		kill "${serve_pids[@]}" 2>/dev/null || true
@@ -329,10 +370,10 @@ stop_index() {
 		serve_pids=()
 	fi
 	if [ "${stop_cmd[0]}" = on_index ]; then
-		local n
+		local n cmd
 		for n in "${index_nodes[@]}"; do
-			WORK="$work.index" timeout 120 srun --nodes=1 --ntasks=1 --overlap -w "$n" --cpus-per-task=1 "$index_dir/$self" index-stop ||
-				echo "stopping the index side on $n failed or timed out" >&2
+			WORK="$work.index" node_cmd "$n" 1 "" "$index_dir/$self" index-stop
+			timeout 120 "${cmd[@]}" || echo "stopping the index side on $n failed or timed out" >&2
 		done
 	else
 		timeout 120 "${stop_cmd[@]}" || echo "stopping the index side failed or timed out" >&2
@@ -347,11 +388,13 @@ echo "load host $(host_info)"
 on_index index-info
 read -ra load_nodes <<<"${LOAD_NODES:-}"
 if [ ${#load_nodes[@]} -gt 0 ]; then
-	: "${LOAD_CPUS:?set LOAD_CPUS to the number of CPUs of each LOAD_NODES node}"
-	[ -n "${INDEX_NODE:-}" ] || { echo "LOAD_NODES needs a Slurm allocation (INDEX_NODE)" >&2; exit 1; }
+	[ -n "${INDEX_NODE:-}" ] || { echo "LOAD_NODES needs the multi-machine mode (INDEX_NODE)" >&2; exit 1; }
+	if [ -n "$in_slurm" ]; then
+		: "${LOAD_CPUS:?set LOAD_CPUS to the number of CPUs of each LOAD_NODES node}"
+	fi
 	parts_root=${PARTS:-$PWD/load-parts}
 	for n in "${load_nodes[@]}"; do
-		srun --nodes=1 --ntasks=1 --overlap -w "$n" --cpus-per-task=1 bash -c 'echo "load host $(hostname): $(nproc) of $(nproc --all) CPUs usable"'
+		on_node "$n" 1 "" bash -c 'echo "load host $(hostname): $(nproc) of $(nproc --all) CPUs usable"'
 	done
 fi
 
@@ -359,19 +402,28 @@ fi
 # LOAD_NODES node at once, each feeding its slice of the fleet from a shared
 # start, then merge the parts into one run.
 run_split() {
-	local point=$1 n=$((${#load_nodes[@]} + 1)) at dir i rc=0 pids=()
+	local point=$1 n=$((${#load_nodes[@]} + 1)) at dir i rc=0 pids=() cmd
 	shift
 	at=$(($(date +%s) + ${SPLIT_LEAD:-30}))
 	dir="$parts_root/point$point-$at"
 	mkdir -p "$dir"
 	for i in "${!load_nodes[@]}"; do
-		srun --nodes=1 --ntasks=1 --overlap -w "${load_nodes[i]}" --cpus-per-task="$LOAD_CPUS" --mem=0 \
+		if [ -z "$in_slurm" ]; then on_node "${load_nodes[i]}" 1 "" mkdir -p "$dir" || rc=1; fi
+		node_cmd "${load_nodes[i]}" "${LOAD_CPUS:-1}" 0 \
 			/usr/bin/time -v -o "$dir/part$((i + 2)).usage" timeout "${POINT_TIMEOUT:-20m}" \
-			"$B/cairn-sim" run "$@" -part "$((i + 2))/$n" -start-at "$at" -results "$dir" "$CONFIG" >"$dir/part$((i + 2)).log" 2>&1 &
+			"$B/cairn-sim" run "$@" -part "$((i + 2))/$n" -start-at "$at" -results "$dir" "$CONFIG"
+		"${cmd[@]}" >"$dir/part$((i + 2)).log" 2>&1 &
 		pids+=($!)
 	done
 	"${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run "$@" -part "1/$n" -start-at "$at" -results "$dir" "$CONFIG" || rc=1
 	for i in "${pids[@]}"; do wait "$i" || rc=1; done
+	if [ -z "$in_slurm" ]; then
+		# No shared filesystem: bring each machine's part here.
+		for i in "${!load_nodes[@]}"; do
+			on_node "${load_nodes[i]}" 1 "" tar czf - -C "$dir" . | tar xzf - -C "$dir" ||
+				{ echo "point $point: could not copy the part from ${load_nodes[i]}" >&2; rc=1; }
+		done
+	fi
 	for i in $(seq 2 "$n"); do
 		sed "s/^/  part $i: /" "$dir/part$i.log"
 		grep -E 'Maximum resident set size' "$dir/part$i.usage" 2>/dev/null | sed "s/^\s*/  part $i load generator: /" || true
@@ -402,11 +454,12 @@ for point in $points; do
 	fi
 	if [ -n "${INDEX_NODE:-}" ]; then
 		for k in "${!index_nodes[@]}"; do
-			cpus=$INDEX_CPUS
+			cpus=${INDEX_CPUS:-1}
 			if [ -n "${INDEX_CPU_LIMIT:-}" ]; then cpus=$((INDEX_CPU_LIMIT + (k == 0 ? ${ETCD_CPUS:-4} : 0))); fi
-			# A plain command, so $! is srun itself and stopping it stops the step.
-			WORK="$work.index" ETCD="${ETCD:-}" srun --nodes=1 --ntasks=1 --overlap -w "${index_nodes[k]}" --cpus-per-task="$cpus" --mem=0 \
-				"$index_dir/$self" index-serve "${index_addrs[k]}" "$CONFIG" "$shards" "$replicas" "$routers" "$point" "$etcd" "$k" "${#index_nodes[@]}" &
+			WORK="$work.index" ETCD="${ETCD:-}" node_cmd "${index_nodes[k]}" "$cpus" 0 \
+				"$index_dir/$self" index-serve "${index_addrs[k]}" "$CONFIG" "$shards" "$replicas" "$routers" "$point" "$etcd" "$k" "${#index_nodes[@]}"
+			# A plain command, so $! is srun or ssh itself and stopping it stops the step.
+			"${cmd[@]}" &
 			serve_pids+=($!)
 		done
 		healthy=
@@ -458,7 +511,7 @@ for point in $points; do
 		${PPROF:+-pprof 127.0.0.1:6060})
 	if [ ${#load_nodes[@]} -gt 0 ]; then
 		run_split "$point" "${sim[@]}" \
-			-notes "$((${#load_nodes[@]} + 2)) hosts (index on $INDEX_HOST, load on $(hostname) ${load_nodes[*]})${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" ||
+			-notes "$((${#index_addrs[@]} + ${#load_nodes[@]} + 1)) hosts (index on $INDEX_HOST, load on $(hostname) ${load_nodes[*]})${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" ||
 			{ status=1; stop_index; on_index index-logs || true; }
 	elif ! "${time_cmd[@]}" timeout "${POINT_TIMEOUT:-20m}" "$B/cairn-sim" run "${sim[@]}" -results "$results" \
 		-notes "two hosts (index on $INDEX_HOST, load on $(hostname))${NOTE:+: $NOTE}: $shards x $replicas replicas, $routers routers" \
