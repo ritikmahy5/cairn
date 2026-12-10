@@ -9,8 +9,8 @@
 set -euo pipefail
 
 # The archive is a release asset of this repository.
-url="https://github.com/ritikmahy5/cairn/releases/download/live-runs-2026-11-11/cairn-live-runs.tar.gz"
-want=a5c4f9f86e4c8fcb3d54fa8553feb94ed2061ec50ae13e94616efb742901f185
+url="https://github.com/ritikmahy5/cairn/releases/download/live-runs-2026-12-10/cairn-live-runs.tar.gz"
+want=7e65e73c88c56019e1d2d62a880a9a91e875c1f137e26a197942be49fbf53a2d
 dest=${1:-results}
 
 if [ -z "$url" ]; then
