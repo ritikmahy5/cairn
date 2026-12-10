@@ -1,0 +1,19 @@
+# A fleet of four real vLLM engines behind Cairn, routed by "cairn" with
+# reuse alone in its score. The router minimizes
+# alpha·(prompt tokens the worker would have to compute) +
+# beta·(prefill tokens already queued there), among workers within the
+# load cap epsilon; here beta is 0, so it sends each request to the
+# eligible worker holding the most of its prompt, however busy. The other
+# configurations keep the defaults (alpha 1, beta 1, epsilon 0.25). In the
+# simulator, a queue weight of 0 raised reuse and lowered the simulated
+# median time to first token, but raised its 99th percentile on fleets of
+# 64 and 256 workers; this configuration measures that trade-off on real
+# engines. Apart from router.score it equals cairn.yaml.
+experiment: vllm-fleet
+mode: live
+seed: 1
+fleet: { workers: 4 }
+namespace: { model_id: Qwen/Qwen3-0.6B, model_revision: main, kv_layout: auto, block_size: 16 }
+workload: { kind: synthetic }
+index: { shards: 2, replicas: 1 }
+router: { replicas: 1, policy: cairn, score: { alpha: 1, beta: 0, epsilon: 0.25 } }
