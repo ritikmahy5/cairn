@@ -28,7 +28,8 @@ from export_reference import COUNTED, cited
 from redact import RULE, redact
 from render_results import ROOT
 
-LIVE = ["hot-segments", "hot-segments-rerun", "index-scaling", "index-scaling-crossover", "index-scaling-hosts", "segment-length-live"]
+LIVE = ["batched-lookups", "hot-segments", "hot-segments-rerun", "index-scaling", "index-scaling-crossover", "index-scaling-ec2",
+        "index-scaling-hosts", "segment-length-live"]
 TOP = "cairn-live-runs"
 
 README = """# Cairn live runs
