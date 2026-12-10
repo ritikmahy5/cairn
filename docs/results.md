@@ -552,7 +552,12 @@ The `conversations` workload is that test. Many long conversations each open
 with one of a few short shared system prompts and then a long private
 context, so most reusable tokens belong to a single conversation; turns
 follow each other a think time after the previous answer, so a later turn
-always finds its history computed. Everything about a conversation is drawn
+always finds its history computed. It is a case built to favour routing by
+cache, and its parameters (contexts of 2,048 to 8,192 tokens, a mean of 8
+turns, a 5 s think time) were chosen, not measured from real traffic: it
+shows what routing by cache can gain when reuse is private, not how common
+such traffic is. Nor was it expected to separate the sharded index from a
+full copy of it, which hold the same entries. Everything about a conversation is drawn
 when it starts, so every policy run with one seed sees the same
 conversations. The rules are those of the trace runs: every policy, the
 calibrated cost model, the index, routers and network of the runs above,

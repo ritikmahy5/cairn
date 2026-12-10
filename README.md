@@ -86,11 +86,14 @@ links; no number in this README is typed by hand.
   than random routing, and on the largest fleets no more
   ([details](docs/results.md#does-routing-with-the-index-help)).
 - **When a conversation's reuse is its own, routing by cache pays.** On a
-  generated workload of long conversations over private contexts, Cairn,
-  the full copy and the oracle reused several times what random routing
-  did, with a lower median simulated time to first token, at every fleet
-  size tried, and Cairn again matched the full copy. Both fall further
-  short of the oracle as the fleet grows although the index stays
+  generated workload built to favour routing by cache (long conversations
+  over private contexts, with lengths and timings chosen rather than
+  measured from real traffic), Cairn, the full copy and the oracle reused
+  several times what random routing did, with a lower median simulated
+  time to first token, at every fleet size tried, and Cairn again matched
+  the full copy. This shows what cache-aware routing can gain when reuse
+  is private, not how often real traffic looks like that. Both fall
+  further short of the oracle as the fleet grows although the index stays
   accurate; why is not yet measured
   ([details](docs/results.md#a-workload-whose-reuse-belongs-to-single-conversations)).
 - **Routing by cache made the first token slower.** On the compressed
