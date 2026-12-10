@@ -1,0 +1,17 @@
+[
+  {
+    "name": "settled",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "worker-accounting",
+    "passed": true,
+    "detail": ""
+  },
+  {
+    "name": "dead-worker-exclusion",
+    "passed": true,
+    "detail": ""
+  }
+]
