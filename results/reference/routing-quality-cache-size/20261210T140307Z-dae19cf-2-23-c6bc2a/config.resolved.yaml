@@ -1,0 +1,71 @@
+experiment: routing-quality-cache-size
+mode: des
+seed: 2
+duration_s: 175.8209
+warmup_s: 35.1642
+fleet:
+    workers: 16
+    capacity_blocks: 300000
+    max_concurrency: 16
+    cost_model:
+        kind: linear_attn
+        a_ms: 8.2863
+        b_us_per_tok: 17.5354
+        c_ns_per_tok2: 0.965593
+        d_us_per_ctx_tok: 0.895826
+        t_decode_ms: 5.3808
+        provenance: calibrated:20261021T131012Z-vllm-calibration
+namespace:
+    model_id: sim-8b
+    model_revision: v0
+    kv_layout: bf16
+    block_size: 16
+    lora_id: ""
+    tenant_salt: ""
+workload:
+    kind: mooncake
+    path: traces/mooncake/mooncake_trace.jsonl
+    time_scale: 0.0488391
+index:
+    shards: 8
+    replicas: 2
+    segment_len: 16
+    vnodes_per_node: 64
+    batch:
+        max_mutations: 256
+        max_delay_ms: 5
+    replay_buffer_batches: 1024
+    anti_entropy_interval_s: 30
+    retransmit_ms: 50
+    reorder_window: 64
+    replay_retry_ms: 20
+    tombstone_grace_s: 10
+    reshard_grace_s: 30
+router:
+    replicas: 4
+    policy: cairn
+    score:
+        alpha: 1
+        beta: 1
+        epsilon: 0.25
+    lookup:
+        parallelism: 4
+        hedge_after_quantile: 0.95
+        timeout_ms: 50
+    load_sample_ms: 100
+    cells: 4
+membership:
+    lease_ttl_ms: 3000
+    renew_ms: 1000
+    grace_ms: 500
+    max_freeze_ms: 30000
+network:
+    latency:
+        dist: lognormal
+        median_us: 200
+        p99_us: 2000
+    loss: 0
+    duplicate: 0
+    reorder: 0
+faults: []
+sweep: {}

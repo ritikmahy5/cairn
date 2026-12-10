@@ -543,15 +543,14 @@ growing while requests arrived, and cells' waits and times to first token
 measure that overload, not a latency to compare with the other policies.
 
 The index does not explain the small gains, since the full copy and the
-oracle gain about as little as Cairn; what does is not yet measured. The trace is
+oracle gain about as little as Cairn. The trace is
 agent traffic: almost every request begins with one of three system
 prompts, which every worker soon holds whatever the routing, and 0.350 of
 its input tokens are reusable from blocks that at least 1% of requests
 contain, against a ceiling of 0.570 (the trace rows above). The rest of its
 reuse is shared more narrowly, mostly by requests extending earlier ones,
 and a router gets it only by sending such a request to the worker that
-served the earlier one. Three things can keep a router from it, and no run
-has yet told them apart. First, the replay: one fast enough to load the
+served the earlier one. Three things can keep a router from it. First, the replay: one fast enough to load the
 fleet compresses the trace, and on the largest fleets most requests
 extending an earlier one arrive before it has finished, so there is
 nothing cached to route to yet; on fleets of 16 workers or fewer few do
@@ -565,9 +564,9 @@ to one worker's cache here) and 55% for 50,000 (Qin et al., "Mooncake",
 arXiv:2407.00079, section 4.2). Third, the load: Cairn, the full copy and
 the oracle weigh a worker's queued tokens against the prefill it would
 save, so at 70% load they send some requests away from the worker holding
-their prefix. No run has varied the cache size or the load to separate
-these; with much larger caches per worker, in CPU memory or on disk as
-Mooncake's own store keeps them, routing by cache could matter more.
+their prefix. Two later sweeps varied the cache and the score: the weight
+on queued tokens turned out to limit Cairn more than the cache does
+([below](#what-limits-routing-by-cache-on-the-mooncake-traces)).
 
 The slower first token is waiting, not computing, which the means show
 where the medians cannot: a request's time to first token is its wait from
@@ -827,6 +826,151 @@ oracle differs from the other policies in a second way, which these runs do
 not separate from the first: it reads every worker's true load, while the
 routers estimate load from periodic samples and the requests they sent
 themselves. Whether the gap is load estimation is not yet measured.
+
+### What limits routing by cache on the Mooncake traces
+
+Two of the three candidates above can be varied without changing the
+replay: the cache each worker holds and the router's score. Every
+cache-aware policy picks a worker with one score (`router.score`): among
+the workers that would stay
+within a load cap, it takes the one that minimizes the prefill tokens the
+request would not reuse there plus a weight times the prefill tokens
+already queued there. The cap lets no worker hold more than
+⌈(1 + ε) × an even share⌉ of the outstanding requests (consistent hashing
+with bounded loads). Every run above used a queue weight of 1 and
+ε = 0.25; a queue weight of 0 ranks workers by reuse alone, within the cap.
+Two simulated sweeps varied the cache per worker (30,000 blocks, the
+GPU-sized default; 300,000; and 6,000,000, more than either trace's
+distinct blocks, so that nothing is ever evicted), the queue weight (1 or
+0) and the load cap (ε of 0.25 or 1) on both of the Mooncake team's
+traces, under the rules of the runs above: three seeds, 70% offered load,
+the calibrated cost model, and the index, routers and network of the trace
+runs (`scripts/routing_quality_configs.py`; the configurations are under
+`bench/configs/routing-quality-cache-size/`,
+`bench/configs/routing-quality-queue-weight/` and
+`bench/configs/routing-quality-conversation-trace/`). They ran on two
+builds between which nothing in the simulator changed: every setting and
+seed run on both gave an identical summary, and the table cites the
+earlier run. Random routing ignores the score, so its rows repeat across
+queue weights. Times to first token are simulated.
+
+<!-- results:routing-score:begin -->
+| Trace | Workers | Cache per worker (blocks) | Queue weight | Load cap | Policy | Reuse ratio | Time to first token, median (simulated) | Time to first token, p99 (simulated) | Source |
+|---|---|---|---|---|---|---|---|---|---|
+| agent | 16 | 30,000 | 1 | 0.25 | random | 0.363 (0.364; 0.362; 0.363) | 39.4 ms | 4,442.7 ms | `20261210T140201Z-dae19cf-1-1-309c2c`, `20261210T140204Z-dae19cf-2-2-6652c6`, `20261210T140207Z-dae19cf-3-3-460af1` |
+| agent | 16 | 30,000 | 1 | 0.25 | cairn | 0.382 (0.381; 0.386; 0.382) | 122.9 ms | 4,274.2 ms | `20261210T140210Z-dae19cf-1-4-b68140`, `20261210T140213Z-dae19cf-2-5-ea6f2f`, `20261210T140216Z-dae19cf-3-6-a13eba` |
+| agent | 16 | 30,000 | 1 | 0.25 | oracle | 0.380 (0.380; 0.377; 0.383) | 439.4 ms | 4,536.5 ms | `20261210T140219Z-dae19cf-1-7-50432c`, `20261210T140222Z-dae19cf-2-8-20dedf`, `20261210T140225Z-dae19cf-3-9-5bb3e1` |
+| agent | 16 | 30,000 | 0 | 0.25 | random | 0.363 (0.364; 0.362; 0.363) | 39.4 ms | 4,442.7 ms | `20261210T140228Z-dae19cf-1-10-60d133`, `20261210T140231Z-dae19cf-2-11-6b9a2d`, `20261210T140234Z-dae19cf-3-12-5d238b` |
+| agent | 16 | 30,000 | 0 | 0.25 | cairn | 0.407 (0.407; 0.409; 0.407) | 41.8 ms | 4,415.7 ms | `20261210T140237Z-dae19cf-1-13-390acf`, `20261210T140240Z-dae19cf-2-14-1dcf19`, `20261210T140243Z-dae19cf-3-15-e3777f` |
+| agent | 16 | 30,000 | 0 | 0.25 | oracle | 0.394 (0.394; 0.393; 0.397) | 41.7 ms | 5,046.5 ms | `20261210T140246Z-dae19cf-1-16-466132`, `20261210T140249Z-dae19cf-2-17-ce1fbf`, `20261210T140252Z-dae19cf-3-18-7a62fe` |
+| agent | 16 | 300,000 | 1 | 0.25 | random | 0.395 (0.396; 0.392; 0.395) | 38.0 ms | 4,156.6 ms | `20261210T140255Z-dae19cf-1-19-d89c89`, `20261210T140258Z-dae19cf-2-20-98bcd9`, `20261210T140301Z-dae19cf-3-21-8e54a6` |
+| agent | 16 | 300,000 | 1 | 0.25 | cairn | 0.431 (0.435; 0.431; 0.430) | 101.5 ms | 3,530.5 ms | `20261210T140304Z-dae19cf-1-22-9d7389`, `20261210T140307Z-dae19cf-2-23-c6bc2a`, `20261210T140310Z-dae19cf-3-24-64b01f` |
+| agent | 16 | 300,000 | 1 | 0.25 | oracle | 0.424 (0.418; 0.424; 0.427) | 415.4 ms | 4,236.1 ms | `20261210T140313Z-dae19cf-1-25-297de3`, `20261210T140316Z-dae19cf-2-26-2ee65d`, `20261210T140319Z-dae19cf-3-27-3d214e` |
+| agent | 16 | 300,000 | 0 | 0.25 | random | 0.395 (0.396; 0.392; 0.395) | 38.0 ms | 4,156.6 ms | `20261210T140322Z-dae19cf-1-28-a35997`, `20261210T140325Z-dae19cf-2-29-1614e7`, `20261210T140328Z-dae19cf-3-30-6e9c3a` |
+| agent | 16 | 300,000 | 0 | 0.25 | cairn | 0.464 (0.464; 0.468; 0.461) | 41.5 ms | 3,575.6 ms | `20261210T140331Z-dae19cf-1-31-6e9f02`, `20261210T140334Z-dae19cf-2-32-e70adb`, `20261210T140337Z-dae19cf-3-33-ba54de` |
+| agent | 16 | 300,000 | 0 | 0.25 | oracle | 0.460 (0.460; 0.454; 0.461) | 45.3 ms | 3,954.7 ms | `20261210T140340Z-dae19cf-1-34-77e48f`, `20261210T140343Z-dae19cf-2-35-d17fb7`, `20261210T140346Z-dae19cf-3-36-460c65` |
+| agent | 16 | 6,000,000 | 1 | 0.25 | random | 0.396 (0.396; 0.393; 0.396) | 37.9 ms | 4,155.2 ms | `20261210T140349Z-dae19cf-1-37-4196cc`, `20261210T140352Z-dae19cf-2-38-4dc346`, `20261210T140355Z-dae19cf-3-39-a7781d` |
+| agent | 16 | 6,000,000 | 1 | 0.25 | cairn | 0.431 (0.431; 0.434; 0.431) | 102.0 ms | 3,569.1 ms | `20261210T140358Z-dae19cf-1-40-54d93c`, `20261210T140401Z-dae19cf-2-41-738004`, `20261210T140404Z-dae19cf-3-42-5307bc` |
+| agent | 16 | 6,000,000 | 1 | 0.25 | oracle | 0.426 (0.419; 0.426; 0.428) | 423.1 ms | 4,236.1 ms | `20261210T140407Z-dae19cf-1-43-dd431f`, `20261210T140410Z-dae19cf-2-44-1c85d6`, `20261210T140413Z-dae19cf-3-45-e87c34` |
+| agent | 16 | 6,000,000 | 0 | 0.25 | random | 0.396 (0.396; 0.393; 0.396) | 37.9 ms | 4,155.2 ms | `20261210T140416Z-dae19cf-1-46-7131d8`, `20261210T140419Z-dae19cf-2-47-25bc45`, `20261210T140422Z-dae19cf-3-48-dea980` |
+| agent | 16 | 6,000,000 | 0 | 0.25 | cairn | 0.466 (0.465; 0.467; 0.466) | 41.5 ms | 3,584.6 ms | `20261210T140425Z-dae19cf-1-49-36553b`, `20261210T140428Z-dae19cf-2-50-0f97a3`, `20261210T140431Z-dae19cf-3-51-2b8fbb` |
+| agent | 16 | 6,000,000 | 0 | 0.25 | oracle | 0.460 (0.460; 0.456; 0.462) | 46.2 ms | 4,012.7 ms | `20261210T140434Z-dae19cf-1-52-e0ab47`, `20261210T140437Z-dae19cf-2-53-253184`, `20261210T140440Z-dae19cf-3-54-a27a92` |
+| agent | 16 | 6,000,000 | 0 | 1 | cairn | 0.457 (0.457; 0.456; 0.460) | 8,952.0 ms | 49,402.0 ms | `20261210T192034Z-cbff0c7-1-7-cf4d52`, `20261210T192037Z-cbff0c7-2-8-3ad46d`, `20261210T192040Z-cbff0c7-3-9-839a07` |
+| agent | 16 | 6,000,000 | 0 | 1 | oracle | 0.452 (0.451; 0.452; 0.453) | 9,700.7 ms | 49,455.7 ms | `20261210T192043Z-cbff0c7-1-10-f7af50`, `20261210T192046Z-cbff0c7-2-11-6a5fc0`, `20261210T192049Z-cbff0c7-3-12-924a10` |
+| agent | 64 | 30,000 | 1 | 0.25 | random | 0.359 (0.359; 0.357; 0.359) | 40.1 ms | 6,600.3 ms | `20261210T191545Z-cbff0c7-1-1-7f807e`, `20261210T191548Z-cbff0c7-2-2-898b9b`, `20261210T191551Z-cbff0c7-3-3-a0d949` |
+| agent | 64 | 30,000 | 1 | 0.25 | cairn | 0.385 (0.385; 0.385; 0.386) | 150.5 ms | 4,076.8 ms | `20261210T191554Z-cbff0c7-1-4-d78627`, `20261210T191557Z-cbff0c7-2-5-ac6de9`, `20261210T191600Z-cbff0c7-3-6-10ae72` |
+| agent | 64 | 30,000 | 1 | 0.25 | oracle | 0.381 (0.380; 0.382; 0.381) | 620.4 ms | 4,627.6 ms | `20261210T191603Z-cbff0c7-1-7-13db89`, `20261210T191606Z-cbff0c7-2-8-34a7a6`, `20261210T191609Z-cbff0c7-3-9-e8b9bc` |
+| agent | 64 | 30,000 | 0 | 0.25 | random | 0.359 (0.359; 0.357; 0.359) | 40.1 ms | 6,600.3 ms | `20261210T191612Z-cbff0c7-1-10-d252fd`, `20261210T191615Z-cbff0c7-2-11-c60e83`, `20261210T191618Z-cbff0c7-3-12-4056ec` |
+| agent | 64 | 30,000 | 0 | 0.25 | cairn | 0.402 (0.401; 0.402; 0.406) | 52.1 ms | 4,537.9 ms | `20261210T191621Z-cbff0c7-1-13-12f188`, `20261210T191624Z-cbff0c7-2-14-2d0936`, `20261210T191627Z-cbff0c7-3-15-e5c70d` |
+| agent | 64 | 30,000 | 0 | 0.25 | oracle | 0.386 (0.386; 0.386; 0.385) | 122.3 ms | 6,072.8 ms | `20261210T191630Z-cbff0c7-1-16-223a55`, `20261210T191633Z-cbff0c7-2-17-3ccf49`, `20261210T191636Z-cbff0c7-3-18-da0815` |
+| agent | 64 | 6,000,000 | 1 | 0.25 | random | 0.366 (0.366; 0.365; 0.367) | 38.7 ms | 4,373.2 ms | `20261210T191639Z-cbff0c7-1-19-2953d5`, `20261210T191642Z-cbff0c7-2-20-030607`, `20261210T191645Z-cbff0c7-3-21-efc864` |
+| agent | 64 | 6,000,000 | 1 | 0.25 | cairn | 0.394 (0.395; 0.393; 0.394) | 145.9 ms | 3,980.0 ms | `20261210T191648Z-cbff0c7-1-22-4fcf1b`, `20261210T191651Z-cbff0c7-2-23-c365a2`, `20261210T191654Z-cbff0c7-3-24-1c5f68` |
+| agent | 64 | 6,000,000 | 1 | 0.25 | oracle | 0.389 (0.392; 0.389; 0.385) | 620.7 ms | 4,568.8 ms | `20261210T191657Z-cbff0c7-1-25-8758c8`, `20261210T191700Z-cbff0c7-2-26-dc6394`, `20261210T191703Z-cbff0c7-3-27-63f05f` |
+| agent | 64 | 6,000,000 | 0 | 0.25 | random | 0.366 (0.366; 0.365; 0.367) | 38.7 ms | 4,373.2 ms | `20261210T191706Z-cbff0c7-1-28-ed5b7b`, `20261210T191709Z-cbff0c7-2-29-75bc46`, `20261210T191712Z-cbff0c7-3-30-9c71be` |
+| agent | 64 | 6,000,000 | 0 | 0.25 | cairn | 0.416 (0.424; 0.416; 0.416) | 50.4 ms | 3,986.9 ms | `20261210T191715Z-cbff0c7-1-31-b19ac6`, `20261210T191718Z-cbff0c7-2-32-43e627`, `20261210T191721Z-cbff0c7-3-33-96cc71` |
+| agent | 64 | 6,000,000 | 0 | 0.25 | oracle | 0.404 (0.404; 0.402; 0.404) | 141.4 ms | 5,092.0 ms | `20261210T191724Z-cbff0c7-1-34-bd5efb`, `20261210T191727Z-cbff0c7-2-35-0eb004`, `20261210T191730Z-cbff0c7-3-36-235eed` |
+| agent | 256 | 30,000 | 1 | 0.25 | random | 0.356 (0.356; 0.356; 0.356) | 37.4 ms | 4,403.2 ms | `20261210T140107Z-dae19cf-1-1-b37574`, `20261210T140110Z-dae19cf-2-2-06da02`, `20261210T140113Z-dae19cf-3-3-2cfc03` |
+| agent | 256 | 30,000 | 1 | 0.25 | cairn | 0.352 (0.350; 0.355; 0.352) | 91.8 ms | 4,359.6 ms | `20261210T140116Z-dae19cf-1-4-1c675d`, `20261210T140119Z-dae19cf-2-5-e71988`, `20261210T140122Z-dae19cf-3-6-a23d26` |
+| agent | 256 | 30,000 | 1 | 0.25 | oracle | 0.335 (0.335; 0.336; 0.333) | 295.0 ms | 4,786.6 ms | `20261210T140125Z-dae19cf-1-7-5d94c6`, `20261210T140128Z-dae19cf-2-8-7f8422`, `20261210T140131Z-dae19cf-3-9-ecd33b` |
+| agent | 256 | 30,000 | 0 | 0.25 | random | 0.356 (0.356; 0.356; 0.356) | 37.4 ms | 4,403.2 ms | `20261210T191518Z-cbff0c7-1-10-d79f98`, `20261210T191521Z-cbff0c7-2-11-ea15b0`, `20261210T191524Z-cbff0c7-3-12-e987f8` |
+| agent | 256 | 30,000 | 0 | 0.25 | cairn | 0.375 (0.376; 0.375; 0.372) | 78.2 ms | 4,772.5 ms | `20261210T191527Z-cbff0c7-1-13-030d91`, `20261210T191530Z-cbff0c7-2-14-f818ab`, `20261210T191533Z-cbff0c7-3-15-19ff39` |
+| agent | 256 | 30,000 | 0 | 0.25 | oracle | 0.373 (0.369; 0.374; 0.373) | 68.8 ms | 5,421.5 ms | `20261210T191536Z-cbff0c7-1-16-b2fac2`, `20261210T191539Z-cbff0c7-2-17-2dfb61`, `20261210T191542Z-cbff0c7-3-18-05ebcf` |
+| agent | 256 | 6,000,000 | 1 | 0.25 | random | 0.358 (0.358; 0.358; 0.357) | 37.1 ms | 4,403.2 ms | `20261210T140134Z-dae19cf-1-10-2cbd6c`, `20261210T140137Z-dae19cf-2-11-94fab4`, `20261210T140140Z-dae19cf-3-12-59e9e3` |
+| agent | 256 | 6,000,000 | 1 | 0.25 | cairn | 0.353 (0.350; 0.355; 0.353) | 89.0 ms | 4,330.2 ms | `20261210T140143Z-dae19cf-1-13-a0c76f`, `20261210T140146Z-dae19cf-2-14-6a7dbe`, `20261210T140149Z-dae19cf-3-15-34b9ec` |
+| agent | 256 | 6,000,000 | 1 | 0.25 | oracle | 0.335 (0.335; 0.336; 0.333) | 295.0 ms | 4,786.6 ms | `20261210T140152Z-dae19cf-1-16-cb41ff`, `20261210T140155Z-dae19cf-2-17-e3d690`, `20261210T140158Z-dae19cf-3-18-70cf3a` |
+| conversation | 16 | 30,000 | 1 | 0.25 | random | 0.055 (0.058; 0.055; 0.055) | 223.3 ms | 7,734.5 ms | `20261210T140443Z-dae19cf-1-1-6b1e91`, `20261210T140446Z-dae19cf-2-2-0d1ef1`, `20261210T140449Z-dae19cf-3-3-a3c314` |
+| conversation | 16 | 30,000 | 1 | 0.25 | least loaded | 0.056 (0.056; 0.058; 0.054) | 166.1 ms | 7,517.3 ms | `20261210T140452Z-dae19cf-1-4-7280cc`, `20261210T140455Z-dae19cf-2-5-63e182`, `20261210T140458Z-dae19cf-3-6-435f64` |
+| conversation | 16 | 30,000 | 1 | 0.25 | approximate | 0.061 (0.061; 0.060; 0.062) | 295.7 ms | 7,925.7 ms | `20261210T140501Z-dae19cf-1-7-6a3b86`, `20261210T140504Z-dae19cf-2-8-d5731f`, `20261210T140507Z-dae19cf-3-9-d0e0f0` |
+| conversation | 16 | 30,000 | 1 | 0.25 | cells | 0.051 (0.051; 0.050; 0.054) | 189,229.4 ms | 309,818.7 ms | `20261210T140519Z-dae19cf-1-13-6807ae`, `20261210T140522Z-dae19cf-2-14-b9bb28`, `20261210T140525Z-dae19cf-3-15-92f255` |
+| conversation | 16 | 30,000 | 1 | 0.25 | full replica | 0.074 (0.073; 0.074; 0.075) | 283.0 ms | 7,516.8 ms | `20261210T140510Z-dae19cf-1-10-be2595`, `20261210T140513Z-dae19cf-2-11-86758f`, `20261210T140516Z-dae19cf-3-12-29f8ee` |
+| conversation | 16 | 30,000 | 1 | 0.25 | cairn | 0.077 (0.077; 0.077; 0.084) | 269.1 ms | 7,520.9 ms | `20261210T140528Z-dae19cf-1-16-c100d0`, `20261210T140531Z-dae19cf-2-17-0ea32d`, `20261210T140534Z-dae19cf-3-18-cccc99` |
+| conversation | 16 | 30,000 | 1 | 0.25 | oracle | 0.073 (0.074; 0.072; 0.073) | 575.0 ms | 7,904.5 ms | `20261210T140537Z-dae19cf-1-19-f9e769`, `20261210T140540Z-dae19cf-2-20-f08915`, `20261210T140543Z-dae19cf-3-21-ff1f9b` |
+| conversation | 16 | 30,000 | 0 | 0.25 | random | 0.055 (0.058; 0.055; 0.055) | 223.3 ms | 7,734.5 ms | `20261210T191800Z-cbff0c7-1-10-e0246c`, `20261210T191803Z-cbff0c7-2-11-dac8b7`, `20261210T191806Z-cbff0c7-3-12-d33341` |
+| conversation | 16 | 30,000 | 0 | 0.25 | cairn | 0.090 (0.090; 0.087; 0.092) | 554.6 ms | 8,070.4 ms | `20261210T191809Z-cbff0c7-1-13-edd335`, `20261210T191812Z-cbff0c7-2-14-fa621d`, `20261210T191815Z-cbff0c7-3-15-f1ae0a` |
+| conversation | 16 | 30,000 | 0 | 0.25 | oracle | 0.086 (0.086; 0.085; 0.087) | 1,967.3 ms | 9,979.1 ms | `20261210T191818Z-cbff0c7-1-16-2f62e5`, `20261210T191821Z-cbff0c7-2-17-b957cb`, `20261210T191824Z-cbff0c7-3-18-116d6b` |
+| conversation | 16 | 300,000 | 1 | 0.25 | random | 0.098 (0.098; 0.095; 0.100) | 185.7 ms | 7,407.0 ms | `20261210T140546Z-dae19cf-1-1-1b0dcb`, `20261210T140549Z-dae19cf-2-2-b092ca`, `20261210T140552Z-dae19cf-3-3-601e65` |
+| conversation | 16 | 300,000 | 1 | 0.25 | cairn | 0.150 (0.150; 0.148; 0.151) | 223.6 ms | 6,794.0 ms | `20261210T140555Z-dae19cf-1-4-15399c`, `20261210T140558Z-dae19cf-2-5-724896`, `20261210T140601Z-dae19cf-3-6-c83d6d` |
+| conversation | 16 | 300,000 | 1 | 0.25 | oracle | 0.143 (0.140; 0.143; 0.143) | 548.9 ms | 7,122.4 ms | `20261210T140604Z-dae19cf-1-7-e611e1`, `20261210T140608Z-dae19cf-2-8-3c8dd2`, `20261210T140611Z-dae19cf-3-9-a195be` |
+| conversation | 16 | 300,000 | 0 | 0.25 | random | 0.098 (0.098; 0.095; 0.100) | 185.7 ms | 7,407.0 ms | `20261210T191854Z-cbff0c7-1-28-83d4aa`, `20261210T191857Z-cbff0c7-2-29-f95e73`, `20261210T191900Z-cbff0c7-3-30-89f425` |
+| conversation | 16 | 300,000 | 0 | 0.25 | cairn | 0.191 (0.186; 0.193; 0.191) | 232.6 ms | 7,143.9 ms | `20261210T191903Z-cbff0c7-1-31-8e4cc3`, `20261210T191906Z-cbff0c7-2-32-a2f41d`, `20261210T191909Z-cbff0c7-3-33-2fb324` |
+| conversation | 16 | 300,000 | 0 | 0.25 | oracle | 0.185 (0.188; 0.185; 0.181) | 991.1 ms | 7,819.1 ms | `20261210T191912Z-cbff0c7-1-34-898b7e`, `20261210T191915Z-cbff0c7-2-35-8f4bab`, `20261210T191918Z-cbff0c7-3-36-b95a87` |
+| conversation | 16 | 6,000,000 | 1 | 0.25 | random | 0.101 (0.101; 0.097; 0.101) | 185.0 ms | 7,407.0 ms | `20261210T140614Z-dae19cf-1-10-529c18`, `20261210T140617Z-dae19cf-2-11-56ada4`, `20261210T140620Z-dae19cf-3-12-1c87cb` |
+| conversation | 16 | 6,000,000 | 1 | 0.25 | cairn | 0.152 (0.152; 0.152; 0.150) | 219.0 ms | 6,782.1 ms | `20261210T140623Z-dae19cf-1-13-9ce62e`, `20261210T140626Z-dae19cf-2-14-78aec0`, `20261210T140629Z-dae19cf-3-15-c23c58` |
+| conversation | 16 | 6,000,000 | 1 | 0.25 | oracle | 0.142 (0.145; 0.142; 0.142) | 535.8 ms | 7,288.8 ms | `20261210T140632Z-dae19cf-1-16-d7dc1b`, `20261210T140635Z-dae19cf-2-17-b6c345`, `20261210T140638Z-dae19cf-3-18-5a18d8` |
+| conversation | 16 | 6,000,000 | 0 | 0.25 | random | 0.101 (0.101; 0.097; 0.101) | 185.0 ms | 7,407.0 ms | `20261210T191949Z-cbff0c7-1-46-074d32`, `20261210T191952Z-cbff0c7-2-47-13b195`, `20261210T191955Z-cbff0c7-3-48-e61ad1` |
+| conversation | 16 | 6,000,000 | 0 | 0.25 | cairn | 0.197 (0.197; 0.192; 0.202) | 224.1 ms | 6,839.9 ms | `20261210T191958Z-cbff0c7-1-49-92121b`, `20261210T192001Z-cbff0c7-2-50-3765ef`, `20261210T192004Z-cbff0c7-3-51-1e8b1a` |
+| conversation | 16 | 6,000,000 | 0 | 0.25 | oracle | 0.187 (0.195; 0.186; 0.187) | 933.9 ms | 7,632.7 ms | `20261210T192007Z-cbff0c7-1-52-a5183c`, `20261210T192010Z-cbff0c7-2-53-4249ac`, `20261210T192013Z-cbff0c7-3-54-306e30` |
+| conversation | 16 | 6,000,000 | 0 | 1 | cairn | 0.178 (0.178; 0.178; 0.177) | 32,580.9 ms | 58,453.5 ms | `20261210T192110Z-cbff0c7-1-7-0be246`, `20261210T192113Z-cbff0c7-2-8-cebbad`, `20261210T192116Z-cbff0c7-3-9-b445ef` |
+| conversation | 16 | 6,000,000 | 0 | 1 | oracle | 0.180 (0.175; 0.180; 0.180) | 32,870.9 ms | 59,550.6 ms | `20261210T192119Z-cbff0c7-1-10-5b938a`, `20261210T192122Z-cbff0c7-2-11-0f6d0d`, `20261210T192125Z-cbff0c7-3-12-cc8a0e` |
+<!-- results:routing-score:end -->
+
+On the agent trace the queue weight limits Cairn more than the cache does.
+Ranking by reuse alone raised Cairn's reuse ratio on 16 workers from 0.382
+to 0.407 with GPU-sized caches (0.431 to 0.466 with no eviction), on 64
+workers from 0.385 to 0.402, and on 256 workers from 0.352, below random
+routing's 0.356, to 0.375, above it. So the finding above that on the
+largest fleets no index-based policy reuses more than random routing holds
+for the default weight, not for routing by cache as such; these runs
+repeat it at the default weight on 256 workers. A larger cache helped less.
+On 16 workers it raised every policy's reuse, random routing's too (0.363
+to 0.396), and Cairn's lead over random routing from 0.019 to 0.036 at
+300,000 blocks, and no further with no eviction (0.035); on 64 workers it
+moved that lead by less than 0.002 (0.026 to 0.028), and on 256 workers
+Cairn stayed just below random routing at both sizes. Even with neither limit Cairn reached 0.466 of the
+trace's 0.570 ceiling. Whether the compressed replay accounts for the rest
+was not tested.
+
+The queue weight also moves the time to first token, and not only one
+way. These runs repeat the slower median first token reported above at
+the default weight (Cairn's 122.9 ms against random routing's 39.4 ms on 16
+workers). Ranking by reuse alone brought Cairn's median to within 3 ms of
+random routing's on 16 workers (41.8 ms against 39.4 ms) and within 12 ms
+on 64 (52.1 ms against 40.1 ms, from 150.5 ms), and lowered it less on 256
+(91.8 ms to 78.2 ms, against 37.4 ms). But it raised Cairn's 99th percentile on 64 workers (4,076.8 ms to 4,537.9
+ms, still below random routing's 6,600.3 ms) and on 256 (4,359.6 ms to
+4,772.5 ms, above random routing's 4,403.2 ms), and on the conversation
+trace with GPU-sized caches it doubled Cairn's median (269.1 ms to 554.6
+ms). A lower queue weight buys reuse with tail latency, not for free.
+
+Loosening the load cap did not help. With a queue weight of 0, no eviction
+and 16 workers, ε = 1 lowered Cairn's reuse on both traces (0.466 to 0.457
+on the agent trace, 0.197 to 0.178 on the conversation trace) and raised
+its median time to first token from milliseconds to seconds (41.5 ms to
+8,952.0 ms; 224.1 ms to 32,580.9 ms): the cap is what keeps routing by
+cache from overloading workers. Why reuse fell as well was not measured.
+
+On the conversation trace both limits matter. These runs cover 16 workers
+only (replayed fast enough to load larger fleets, most of its next turns
+would arrive before the turn they continue had finished; see "Not yet
+measured"). With GPU-sized caches and the default score, Cairn reused 0.077
+and random routing 0.055, and Cairn again matched the full copy (0.074).
+A cache of 300,000 blocks raised them to 0.150 and 0.098, and ranking by
+reuse alone raised Cairn's further, to 0.191 (0.197 with no eviction),
+about twice random routing's 0.101; even so, that is about half of the
+trace's 0.373 ceiling. The replay compresses the gaps between a
+conversation's turns, so a next turn finds its history evicted less often
+than it would in a real fleet at this load: with GPU-sized caches these
+numbers are upper bounds for real traffic.
 
 ## How much can the index ingest?
 
@@ -1115,14 +1259,18 @@ out; neither was measured.
   would close the gap.
 - A real fleet of vLLM engines routed through Cairn, to check that the
   simulator ranks policies as reality does.
-- Routing on conversation traffic. In the Mooncake team's conversation
-  trace only 0.043 of the input tokens are reusable from blocks that at
-  least 1% of requests contain (the trace rows): most of its reuse is a
-  conversation's own history, which only a router that knows where it lives
-  can use. Replayed fast enough to load the largest simulated fleets above,
-  most of its next turns would arrive before the turn they continue had
-  finished (`analysis/turn_timing.py`), so such a replay would measure the
+- Routing on conversation traffic beyond 16 workers. In the Mooncake
+  team's conversation trace only 0.043 of the input tokens are reusable
+  from blocks that at least 1% of requests contain (the trace rows): most
+  of its reuse is a conversation's own history, which only a router that
+  knows where it lives can use. It was replayed on 16 workers only
+  ([above](#what-limits-routing-by-cache-on-the-mooncake-traces)).
+  Replayed fast enough to load the largest simulated fleets, most of its
+  next turns would arrive before the turn they continue had finished
+  (`analysis/turn_timing.py`), so such a replay would measure the
   speed-up, not the traffic; large fleets need its own timing preserved.
-- Whether larger caches per worker, or a lighter load, let routing by
-  cache reach more of the agent trace's narrowly shared reuse (the
-  explanation of the routing results above).
+- What keeps routing by cache from the rest of the agent trace's narrowly
+  shared reuse: with no eviction and reuse alone in the score, Cairn
+  reached 0.466 of a 0.570 ceiling on 16 workers. The compressed replay is
+  the untested candidate.
+- Why loosening the load cap lowered reuse as well as raising the wait.
