@@ -1,0 +1,19 @@
+# The points of sharded.yaml for a full copy of the index in each of two
+# routers, each copy applied by 16 goroutines. Every update must reach
+# both copies, so this design can use at most two hosts, one per router.
+# Two copies on one host need twice the memory of one; run it with the
+# index on two hosts.
+experiment: index-scaling-ec2
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 250, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 1, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: full_replica, full_replica_threads: 16 }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000]
