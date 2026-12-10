@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -39,6 +40,8 @@ type RouterServer struct {
 
 	mu      sync.Mutex
 	waiting map[uint64]chan route.Decision
+	// lookupSeconds, when set, times every decision; see LookupHistogram.
+	lookupSeconds prometheus.Histogram
 
 	// ctx bounds lookup calls started by the loop; set by Run.
 	ctx context.Context
@@ -60,6 +63,28 @@ func NewRouterServer(router *route.Router, ns keys.NamespaceID, clock *Clock, cl
 
 // Loop returns the loop driving the router.
 func (s *RouterServer) Loop() *Loop { return s.loop }
+
+// LookupHistogram returns a histogram, carrying labels, of how long each
+// request took to decide: from its submission to its decision, while the
+// router looked its segments up. That is the lookup time a run records per
+// request (lookup_ns), so a dashboard reading it and the run tables measure
+// the same thing. Decisions are observed from the call on.
+//
+// Buckets run from 100 µs to 10 s: a lookup answered from a nearby replica
+// takes well under a millisecond, while an overloaded index has pushed
+// whole decisions far past the lookup timeout.
+func (s *RouterServer) LookupHistogram(labels prometheus.Labels) prometheus.Histogram {
+	h := prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:        "cairn_router_lookup_seconds",
+		Help:        "Time from a request's submission to its routing decision, spent looking its segments up.",
+		ConstLabels: labels,
+		Buckets:     prometheus.ExponentialBucketsRange(100e-6, 10, 16),
+	})
+	s.mu.Lock()
+	s.lookupSeconds = h
+	s.mu.Unlock()
+	return h
+}
 
 // Run drives the router until ctx ends. If m is not nil it also follows
 // worker membership from m, and stops early with an error if following
@@ -109,6 +134,9 @@ func (s *RouterServer) decided(ds []route.Decision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range ds {
+		if s.lookupSeconds != nil {
+			s.lookupSeconds.Observe(d.Decided.Sub(d.Submitted).Seconds())
+		}
 		if ch := s.waiting[d.RequestID]; ch != nil {
 			ch <- d // buffered; each request is decided once
 			delete(s.waiting, d.RequestID)
