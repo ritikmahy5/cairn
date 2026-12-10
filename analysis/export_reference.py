@@ -56,7 +56,7 @@ def derive(d: Path, cairn_sim: str) -> dict:
     if (d / "requests.jsonl.gz").exists():
         out["timeout_share"] = timeout_share(run)
         out["wait_split"] = wait_split(run)
-    if d.parent.name == "index-scaling-hosts":
+    if d.parent.name in ("index-scaling-hosts", "index-scaling-ec2"):
         out["index_cpus"] = index_cpus(run)
     return out
 
