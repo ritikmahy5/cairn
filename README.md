@@ -84,21 +84,26 @@ links; no number in this README is typed by hand.
   yet shown an advantage that one full copy per machine lacks
   ([routing](docs/results.md#does-routing-with-the-index-help),
   [ingest](docs/results.md#how-much-can-the-index-ingest)).
-- **On agent traffic, routing by cache gains little.** The public Mooncake
-  trace used here is agent traffic: it holds the same requests as the
-  Mooncake team's later tool-and-agent trace. In the simulated replays,
-  cache-aware routing reused little more than random routing, and on the
-  largest fleets no more. Almost every request starts with one of three
-  system prompts, which every worker soon holds whatever the routing. Why
-  routers reached so little of the rest is not yet measured. On the
-  largest fleets the replay is so compressed that most requests extending
-  an earlier one arrive before it has finished; on fleets of 16 workers or
-  fewer few do, and the candidates there are each worker's GPU-sized cache
-  and routers trading cache hits for shorter queues. No run has yet varied
-  the cache size to tell them apart. Conversation traffic is different: in
-  the team's conversation trace most reuse is a conversation's own
-  history, which only routing by cache can use; it is not measured yet
-  ([details](docs/results.md#does-routing-with-the-index-help)).
+- **On agent traffic, routing by cache gains little with the default
+  score.** The public Mooncake trace used here is agent traffic: it holds
+  the same requests as the Mooncake team's later tool-and-agent trace. In
+  the simulated replays, cache-aware routing reused little more than
+  random routing, and on the largest fleets no more. Almost every request
+  starts with one of three system prompts, which every worker soon holds
+  whatever the routing. Follow-up sweeps found the router's weight on
+  queued work to be a larger limit than the cache: ranking workers by
+  reuse alone, within the load cap, raised Cairn's reuse at every fleet
+  size tried (16 to 256 workers) and took it above random routing's on
+  256, while a cache too large ever to evict added little beyond 16
+  workers. Loosening the load cap made things worse (tried on 16
+  workers). Even with neither limit, routers reached only part of the
+  trace's reusable tokens; whether
+  the compressed replay explains the rest is not yet measured.
+  Conversation traffic is different: in the team's conversation trace most
+  reuse is a conversation's own history, and on 16 simulated workers with
+  large caches and reuse alone in the score, routing by cache reused about
+  twice what random routing did, an upper bound for a real fleet
+  ([details](docs/results.md#what-limits-routing-by-cache-on-the-mooncake-traces)).
 - **When a conversation's reuse is its own, routing by cache pays.** On a
   generated workload built to favour routing by cache (long conversations
   over private contexts, with lengths and timings chosen rather than
@@ -110,10 +115,14 @@ links; no number in this README is typed by hand.
   further short of the oracle as the fleet grows although the index stays
   accurate; why is not yet measured
   ([details](docs/results.md#a-workload-whose-reuse-belongs-to-single-conversations)).
-- **Routing by cache made the first token slower.** On the compressed
+- **Routing by cache made the first token slower, with the default
+  score.** On the compressed
   Mooncake replay, Cairn, the full copy of the index and the oracle each had
   a higher median simulated time to first token than random routing at every
-  fleet size (the oracle only just, on the largest fleet). The means, which
+  fleet size (the oracle only just, on the largest fleet). Ranking workers by
+  reuse alone brought Cairn's median near random routing's on 16 workers
+  and much closer on 64, but raised its 99th percentile on 64 and 256
+  ([details](docs/results.md#what-limits-routing-by-cache-on-the-mooncake-traces)). The means, which
   unlike medians split exactly, show where the time goes: the mean prefill
   takes about as long under every policy, since reuse barely differed on
   this trace (previous bullet), and the extra is waiting before prefill. For

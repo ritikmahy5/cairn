@@ -717,6 +717,59 @@ def cache_cost_rows(results: Path, cairn_sim: str) -> list:
     return lines
 
 
+# What limits routing by cache on the Mooncake traces: simulated sweeps of
+# the cache per worker, the routing score's weight on queued tokens and its
+# load cap, on both traces of the release. The sweeps ran on two builds
+# between which nothing in the simulator changed. A setting and seed run
+# more than once (in both builds, or in two configurations of one) must
+# give identical summaries, and the render stops if they do not, so a
+# later build that changes the results can never be mixed in unnoticed;
+# the earliest such run is the one cited. Index-backed policies of other
+# builds are not comparable (the index's protocol changed before these).
+# Each cell is the median over its seeds, then every seed's value; time to
+# first token is simulated.
+SCORE_BEGIN, SCORE_END = "<!-- results:routing-score:begin -->", "<!-- results:routing-score:end -->"
+SCORE_BUILDS = ("dae19cf", "cbff0c7")
+SCORE_EXPERIMENTS = ("routing-quality-cache-size", "routing-quality-queue-weight", "routing-quality-conversation-trace")
+
+
+def score_setting(r) -> tuple:
+    text = (r["dir"] / "config.resolved.yaml").read_text()
+    field = lambda name: re.search(rf"^\s+{name}: ([^\s,}}]+)", text, re.M).group(1)
+    trace = "conversation" if "conversation_trace" in text else "agent"
+    return (trace, int(field("workers")), int(field("capacity_blocks")), float(field("beta")), float(field("epsilon")),
+            field("policy"))
+
+
+def score_rows(results: Path, cairn_sim: str) -> list:
+    runs = [r for e in SCORE_EXPERIMENTS if (results / e).is_dir() for r in load_runs(results / e, False, cairn_sim)[0]
+            if r["manifest"]["git_commit"][:7] in SCORE_BUILDS]
+    first = {}  # (setting, seed) -> its earliest run; run ids begin with their start time
+    for r in sorted(runs, key=lambda r: r["dir"].name):
+        key = (score_setting(r), r["manifest"]["seed"])
+        if key not in first:
+            first[key] = r
+        elif r["summary"] != first[key]["summary"]:
+            raise SystemExit(f"render_results: {first[key]['dir'].name} and {r['dir'].name} ran the same setting "
+                             "and seed but their summaries differ, so their builds cannot share the routing-score table")
+    cells = {}
+    for (setting, _), r in first.items():
+        cells.setdefault(setting, []).append(r)
+    lines = ["| Trace | Workers | Cache per worker (blocks) | Queue weight | Load cap | Policy | Reuse ratio "
+             "| Time to first token, median (simulated) | Time to first token, p99 (simulated) | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    order = {p: i for i, p in enumerate(["random", "least_loaded", "approximate", "cells", "full_replica", "cairn",
+                                          "oracle"])}
+    for key in sorted(cells, key=lambda k: (k[0], k[1], k[2], -k[3], k[4], order.get(k[5], 99))):
+        rs = sorted(cells[key], key=lambda r: r["manifest"]["seed"])
+        trace, n, cap, beta, eps, policy = key
+        reuse = [r["summary"]["reuse_ratio"] for r in rs]
+        p50, p99 = (statistics.median(r["summary"]["ttft_ns"][q] for r in rs) for q in ("p50", "p99"))
+        lines.append(f"| {trace} | {n:,} | {cap:,} | {beta:g} | {eps:g} | {policy.replace('_', ' ')} | "
+                     f"{spread(reuse, '{:.3f}')} | {ms1(p50)} | {ms1(p99)} | {ids_of(rs)} |")
+    return lines
+
+
 # The rerun of the segment-length-256 point with no mitigation, two builds
 # of the index alternating seed by seed in one launch: the build before the
 # per-key change and the build after it. Each cell is the median over the
@@ -1022,6 +1075,9 @@ def main() -> int:
     doc = ROOT / "docs" / "results.md"
     if doc.exists():
         text = fill(doc.read_text(), BEGIN, END, [line for _, line in rows], "docs/results.md")
+        if SCORE_BEGIN in text:
+            text = fill(text, SCORE_BEGIN, SCORE_END, score_rows(Path(args.results), cairn_sim), "docs/results.md",
+                        header=[])
         for experiment in sorted({e for e, _ in rows}):
             b, e = f"<!-- results:{experiment}:begin -->", f"<!-- results:{experiment}:end -->"
             if b in text:
