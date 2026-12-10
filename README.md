@@ -84,10 +84,16 @@ links; no number in this README is typed by hand.
   yet shown an advantage that one full copy per machine lacks
   ([routing](docs/results.md#does-routing-with-the-index-help),
   [ingest](docs/results.md#how-much-can-the-index-ingest)).
-- **On the public Mooncake trace, routing by cache gains little.** Almost
-  every request starts with one of three system prompts, which every worker
-  soon holds whatever the routing, so cache-aware routing reuses little more
-  than random routing, and on the largest fleets no more
+- **On agent traffic, routing by cache gains little.** The public Mooncake
+  trace used here is agent traffic: it holds the same requests as the
+  Mooncake team's later tool-and-agent trace. Almost every request starts
+  with one of three system prompts, which every worker soon holds whatever
+  the routing, and the rest of its reuse needs more cache than one GPU
+  holds, so with GPU-sized caches cache-aware routing reuses little more
+  than random routing, and on the largest fleets no more. Conversation
+  traffic is different: in the team's conversation trace most reuse is a
+  conversation's own history, which only routing by cache can use; it is
+  not measured yet
   ([details](docs/results.md#does-routing-with-the-index-help)).
 - **When a conversation's reuse is its own, routing by cache pays.** On a
   generated workload built to favour routing by cache (long conversations

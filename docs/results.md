@@ -114,6 +114,10 @@ its rows.
 | fault-recovery | re-sharding 8 to 10 shards, routers told 15 s late | recovery time (reuse back within 5% of fault-free for 30 s) | 19 s after the fault (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222921Z-cd1c555-1-1-582e73`, `20261023T223231Z-cd1c555-3-3-2cdfec`, `20261023T223231Z-cd1c555-4-4-dbd501`, `20261023T223231Z-cd1c555-5-5-6e25eb`, `20261023T223232Z-cd1c555-2-2-3c1d1f` |
 | trace | every block ever computed cached on every worker at once | reuse ceiling | 0.570 | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
 | trace | requests starting with one of the 3 most common first blocks | share of requests | 99.9% | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| trace | the same requests as the tool-and-agent trace of the Mooncake team's later release | requests whose output length matches, in order | 23,608 of 23,608 | computed from the traces | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`), trace `traces/mooncake/toolagent_trace.jsonl` (SHA-256 `48a2db1a13d3…`) |
+| trace | reuse from blocks that at least 1% of requests contain | share of input tokens | 0.350 | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| trace | conversation trace of the same release: every block ever computed cached on every worker at once | reuse ceiling | 0.373 | computed from the trace | trace `traces/mooncake/conversation_trace.jsonl` (SHA-256 `b8cbb061a852…`) |
+| trace | conversation trace of the same release: reuse from blocks that at least 1% of requests contain | share of input tokens | 0.043 | computed from the trace | trace `traces/mooncake/conversation_trace.jsonl` (SHA-256 `b8cbb061a852…`) |
 <!-- results:end -->
 
 ## How the measurements were made
@@ -224,7 +228,14 @@ shards.
 ## Does routing with the index help?
 
 Every routing policy ran on the public Mooncake trace with the calibrated cost
-model, the trace replayed at 70% of the fleet's capacity with nothing cached:
+model, the trace replayed at 70% of the fleet's capacity with nothing cached.
+The trace is one hour of requests to Kimi, and it is agent traffic: it holds
+the same requests as the trace the Mooncake team later published as its
+tool-and-agent workload (the trace rows below). Each simulated worker caches
+up to 30,000 blocks of 16 tokens: 480,000 tokens, which for Qwen3-8B (the
+model the cost model was calibrated on, 144 KiB of cache per token) is about
+66 GiB, roughly what an 80 GB GPU has left after the model's weights. The
+policies:
 random, least-loaded, an approximate per-router view, a full copy of the index
 on every router, independent cells of workers, Cairn's sharded index, and an
 oracle that knows every cache exactly.
@@ -508,11 +519,15 @@ What the trace itself allows:
 |---|---|---|---|---|---|
 | trace | every block ever computed cached on every worker at once | reuse ceiling | 0.570 | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
 | trace | requests starting with one of the 3 most common first blocks | share of requests | 99.9% | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| trace | the same requests as the tool-and-agent trace of the Mooncake team's later release | requests whose output length matches, in order | 23,608 of 23,608 | computed from the traces | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`), trace `traces/mooncake/toolagent_trace.jsonl` (SHA-256 `48a2db1a13d3…`) |
+| trace | reuse from blocks that at least 1% of requests contain | share of input tokens | 0.350 | computed from the trace | trace `traces/mooncake/mooncake_trace.jsonl` (SHA-256 `b434f1816a70…`) |
+| trace | conversation trace of the same release: every block ever computed cached on every worker at once | reuse ceiling | 0.373 | computed from the trace | trace `traces/mooncake/conversation_trace.jsonl` (SHA-256 `b8cbb061a852…`) |
+| trace | conversation trace of the same release: reuse from blocks that at least 1% of requests contain | share of input tokens | 0.043 | computed from the trace | trace `traces/mooncake/conversation_trace.jsonl` (SHA-256 `b8cbb061a852…`) |
 <!-- results:trace:end -->
 
 Three results stand out. First, the sharded index loses nothing: on every
 fleet size, Cairn's routing quality is that of a full copy of the index on
-every router. Second, on this trace the gain from routing by cache is small:
+every router. Second, on this agent traffic the gain from routing by cache is small:
 on the smaller fleets Cairn, the full replica and the oracle reuse a little
 more than random routing, and on the two largest fleets no index-based policy
 reuses more than random, and some reuse less, while median time to first
@@ -525,13 +540,25 @@ each prefix to few workers, but they overload those workers: at every fleet
 size some requests waited longer than the whole compressed replay lasts (the
 rows of the longest wait and of the replay's length), so their backlog kept
 growing while requests arrived, and cells' waits and times to first token
-measure that overload, not a latency to compare with the other policies. The reasons for the small gains are in the trace, not in the index. Almost every request begins with one
-of three system prompts, which every worker soon holds whatever the routing.
-And most of the rest of the trace's reuse comes from conversations continuing
-earlier requests, which a replay fast enough to load the fleet compresses so
-much that a continuation usually arrives before the request it continues has
-finished, so there is nothing cached to route to yet
-(`analysis/turn_timing.py` measures this per configuration). The slower first token is waiting, not computing, which the means show
+measure that overload, not a latency to compare with the other policies. The reasons for the small gains are in the trace, the replay and the cache
+size, not in the index. The trace is agent traffic: almost every request
+begins with one of three system prompts, which every worker soon holds
+whatever the routing, and 0.350 of its input tokens are reusable from blocks
+that at least 1% of requests contain, against a ceiling of 0.570 (the trace
+rows above). The rest of its reuse is shared more narrowly, most of it by
+requests continuing earlier ones, and two things keep a router from it. A
+replay fast enough to load the fleet compresses the trace so much that a
+continuation usually arrives before the request it continues has finished,
+so there is nothing cached to route to yet (`analysis/turn_timing.py`
+measures this per configuration). And it needs more cache than one worker
+holds: even the oracle stays well below the ceiling. The Mooncake paper's
+own analysis of this trace, with one cache shared by every request, finds a
+hit ratio of 34% for 1,000 of its 512-token blocks (512,000 tokens, close
+to one worker's cache here) and 55% for 50,000 (Qin et al., "Mooncake",
+arXiv:2407.00079, section 4.2). With much larger caches per worker, in CPU
+memory or on disk as Mooncake's own store keeps them, more of that reuse
+would be in reach and routing by cache could matter more; that was not
+simulated. The slower first token is waiting, not computing, which the means show
 where the medians cannot: a request's time to first token is its wait from
 arrival to the start of its prefill plus the prefill itself, so the means
 of the two parts add up exactly to the mean time to first token (medians do
@@ -1077,3 +1104,11 @@ out; neither was measured.
   would close the gap.
 - A real fleet of vLLM engines routed through Cairn, to check that the
   simulator ranks policies as reality does.
+- Routing on conversation traffic. In the Mooncake team's conversation
+  trace only 0.043 of the input tokens are reusable from blocks that at
+  least 1% of requests contain (the trace rows): most of its reuse is a
+  conversation's own history, which only a router that knows where it lives
+  can use. Replayed fast enough to load the simulated fleets above, most of
+  its next turns would arrive before the turn they continue had finished
+  (`analysis/turn_timing.py`), so such a replay would measure the speed-up,
+  not the traffic; it needs its own timing preserved.
