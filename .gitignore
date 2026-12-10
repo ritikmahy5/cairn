@@ -21,6 +21,9 @@
 *.msgpack
 !/testdata/**/*.msgpack
 
+# Model downloads and compiled kernels of the vLLM scripts
+/.cache/
+
 # Python
 __pycache__/
 *.pyc

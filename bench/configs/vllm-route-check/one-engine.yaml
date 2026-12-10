@@ -1,0 +1,14 @@
+# One real vLLM engine behind Cairn: its agent, one index replica and one
+# router, all on one GPU host (deploy/vllm-route-check.sh). Requests come
+# from scripts/vllm_route_check.py, not from a generated workload; the
+# workload section is only there because every configuration names one.
+# The namespace's block size must equal the engine's: the script starts
+# vLLM with --block-size 16.
+experiment: vllm-route-check
+mode: live
+seed: 1
+fleet: { workers: 1 }
+namespace: { model_id: Qwen/Qwen3-0.6B, model_revision: main, kv_layout: auto, block_size: 16 }
+workload: { kind: synthetic }
+index: { shards: 1, replicas: 1 }
+router: { replicas: 1, policy: cairn }
