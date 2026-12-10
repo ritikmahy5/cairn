@@ -540,25 +540,36 @@ each prefix to few workers, but they overload those workers: at every fleet
 size some requests waited longer than the whole compressed replay lasts (the
 rows of the longest wait and of the replay's length), so their backlog kept
 growing while requests arrived, and cells' waits and times to first token
-measure that overload, not a latency to compare with the other policies. The reasons for the small gains are in the trace, the replay and the cache
-size, not in the index. The trace is agent traffic: almost every request
-begins with one of three system prompts, which every worker soon holds
-whatever the routing, and 0.350 of its input tokens are reusable from blocks
-that at least 1% of requests contain, against a ceiling of 0.570 (the trace
-rows above). The rest of its reuse is shared more narrowly, most of it by
-requests continuing earlier ones, and two things keep a router from it. A
-replay fast enough to load the fleet compresses the trace so much that a
-continuation usually arrives before the request it continues has finished,
-so there is nothing cached to route to yet (`analysis/turn_timing.py`
-measures this per configuration). And it needs more cache than one worker
-holds: even the oracle stays well below the ceiling. The Mooncake paper's
-own analysis of this trace, with one cache shared by every request, finds a
+measure that overload, not a latency to compare with the other policies.
+
+The index does not explain the small gains, since the full copy and the
+oracle gain about as little as Cairn; what does is not yet measured. The trace is
+agent traffic: almost every request begins with one of three system
+prompts, which every worker soon holds whatever the routing, and 0.350 of
+its input tokens are reusable from blocks that at least 1% of requests
+contain, against a ceiling of 0.570 (the trace rows above). The rest of its
+reuse is shared more narrowly, mostly by requests extending earlier ones,
+and a router gets it only by sending such a request to the worker that
+served the earlier one. Three things can keep a router from it, and no run
+has yet told them apart. First, the replay: one fast enough to load the
+fleet compresses the trace, and on the largest fleets most requests
+extending an earlier one arrive before it has finished, so there is
+nothing cached to route to yet; on fleets of 16 workers or fewer few do
+(`analysis/turn_timing.py` estimates this per configuration from the trace
+and the cost model). Second, the cache size: even the oracle stays well
+below the ceiling on the smaller fleets, where compression is mild, which
+evictions from GPU-sized caches would explain. The Mooncake paper's own
+analysis of this trace, with one cache shared by every request, finds a
 hit ratio of 34% for 1,000 of its 512-token blocks (512,000 tokens, close
 to one worker's cache here) and 55% for 50,000 (Qin et al., "Mooncake",
-arXiv:2407.00079, section 4.2). With much larger caches per worker, in CPU
-memory or on disk as Mooncake's own store keeps them, more of that reuse
-would be in reach and routing by cache could matter more; that was not
-simulated. The slower first token is waiting, not computing, which the means show
+arXiv:2407.00079, section 4.2). Third, the load: Cairn, the full copy and
+the oracle weigh a worker's queued tokens against the prefill it would
+save, so at 70% load they send some requests away from the worker holding
+their prefix. No run has varied the cache size or the load to separate
+these; with much larger caches per worker, in CPU memory or on disk as
+Mooncake's own store keeps them, routing by cache could matter more.
+
+The slower first token is waiting, not computing, which the means show
 where the medians cannot: a request's time to first token is its wait from
 arrival to the start of its prefill plus the prefill itself, so the means
 of the two parts add up exactly to the mean time to first token (medians do
@@ -1108,7 +1119,10 @@ out; neither was measured.
   trace only 0.043 of the input tokens are reusable from blocks that at
   least 1% of requests contain (the trace rows): most of its reuse is a
   conversation's own history, which only a router that knows where it lives
-  can use. Replayed fast enough to load the simulated fleets above, most of
-  its next turns would arrive before the turn they continue had finished
-  (`analysis/turn_timing.py`), so such a replay would measure the speed-up,
-  not the traffic; it needs its own timing preserved.
+  can use. Replayed fast enough to load the largest simulated fleets above,
+  most of its next turns would arrive before the turn they continue had
+  finished (`analysis/turn_timing.py`), so such a replay would measure the
+  speed-up, not the traffic; large fleets need its own timing preserved.
+- Whether larger caches per worker, or a lighter load, let routing by
+  cache reach more of the agent trace's narrowly shared reuse (the
+  explanation of the routing results above).
