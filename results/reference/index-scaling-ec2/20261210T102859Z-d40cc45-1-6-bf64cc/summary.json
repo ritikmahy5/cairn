@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 90000000000,
+  "window_end_ns": 150000000000,
+  "time_unit": "wall",
+  "start_unix_ns": 1796898540003584862,
+  "offer_end_ns": 150137332292,
+  "offered_per_s": 1024410.697021921,
+  "acked_per_s": 1024280.5274461339,
+  "backlog_end": 12352,
+  "backlog_max": 1820224,
+  "drained_at_ns": 150288774647,
+  "applied_per_s": 2050552.0384728042,
+  "replicas": [
+    {
+      "node": "router-1",
+      "applied_per_s": 1025298.3579394511,
+      "max_rss_bytes": 27856633856,
+      "max_heap_inuse_bytes": 26724933632,
+      "entries_end": 127712576,
+      "keys_end": 127712576,
+      "scrapes": 32
+    },
+    {
+      "node": "router-2",
+      "applied_per_s": 1025253.6805333532,
+      "max_rss_bytes": 27628654592,
+      "max_heap_inuse_bytes": 24789286912,
+      "entries_end": 127711808,
+      "keys_end": 127711808,
+      "scrapes": 32
+    }
+  ],
+  "extra": {
+    "configured_per_s": 1024000,
+    "index_hosts": [
+      "172.31.42.55",
+      "172.31.46.153"
+    ],
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [],
+      "full_replica_threads": 16,
+      "index_nodes": 2,
+      "index_shards": 1,
+      "parallelism": 4,
+      "policy": "full_replica",
+      "replicas": 1,
+      "segment_len": 16,
+      "shards": 1,
+      "system_prompt_zipf": 1,
+      "workers": 4096,
+      "workload": "mutations"
+    },
+    "load_connections": 96,
+    "map_epoch": 1,
+    "transport": {
+      "agent_dropped": 0,
+      "agent_stream_errors": 0,
+      "lease_renewal_errors": 0,
+      "route_retries": 0
+    }
+  }
+}

@@ -93,6 +93,18 @@ its rows.
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 4,096,878/s of 4,094,578/s offered (keeps up); load samples taken in the window (one is due each second): 59/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T184526Z-d27f065-3-8-361b97` |
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 3,109,215/s of 6,143,106/s offered, medians of 3 runs (falls behind in 3); applied 3,101,522-3,161,839/s; load samples taken in the window (one is due each second): 60/60 | live, index spread over 1 machine, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T161915Z-d27f065-1-3-c1dbc0`, `20261104T175404Z-d27f065-2-6-afed02`, `20261104T190002Z-d27f065-3-9-c13729` |
 | index-scaling | 16 shards, 1 replica each, 4,096 workers x 1,500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 6,153,237/s of 6,155,717/s offered, medians of 3 runs (keeps up in 3); applied 6,147,651-6,167,349/s; load samples taken in the window (one is due each second): 46/60, 58/60, 60/60 | live, index spread over 2 machines, its processes held to 8 CPUs on each, load from 4 processes on 4 other machines, 24 connections per replica each | `20261104T163303Z-d27f065-1-3-c1dbc0`, `20261104T173654Z-d27f065-2-6-afed02`, `20261104T190707Z-d27f065-3-9-c13729` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 125 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 512,494/s of 512,419/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 11.8 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102612Z-d40cc45-1-1-cc9a3a` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 250 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 1,025,254/s of 1,024,411/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 25.9 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102859Z-d40cc45-1-6-bf64cc` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 375 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 1,534,748/s of 1,537,329/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 34.6 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103147Z-d40cc45-1-11-5a2779` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,048,831/s of 2,046,684/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.3 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103435Z-d40cc45-1-16-761a37` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 625 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,557,878/s of 2,560,358/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.7 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104235Z-d40cc45-1-21-01db38` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 750 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,003,599/s of 3,070,956/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 46.5 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104524Z-d40cc45-1-26-f9dd15` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 875 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,041,641/s of 3,586,499/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.6 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104818Z-d40cc45-1-31-c15bf9` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,019,586/s of 4,095,767/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 47.2 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T105133Z-d40cc45-1-36-696624` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 125 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 512,336/s of 512,058/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 14.8 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T101624Z-d40cc45-1-1-19130f` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 250 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 830,582/s of 1,026,450/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 31.8 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T101906Z-d40cc45-1-6-e08da0` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 375 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 929,452/s of 1,536,160/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 46.7 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102202Z-d40cc45-1-11-eaa137` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 2,051,089/s of 2,047,224/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 34.6 GiB | live on AWS EC2, index spread over 3 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103922Z-d40cc45-1-16-e932f3` |
 | fault-recovery | an index replica restarts empty | recovery time (reuse back within 5% of fault-free for 30 s) | no measurable drop (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222810Z-cd1c555-2-2-4530ce`, `20261023T222811Z-cd1c555-1-1-53c0fe`, `20261023T222920Z-cd1c555-3-3-ff67ce`, `20261023T222921Z-cd1c555-4-4-6d5dd3`, `20261023T222921Z-cd1c555-5-5-77d8b4` |
 | fault-recovery | half of the batches to one shard lost for 30 s | recovery time (reuse back within 5% of fault-free for 30 s) | no measurable drop (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222320Z-cd1c555-1-1-af7f47`, `20261023T222433Z-cd1c555-2-2-26e615`, `20261023T222433Z-cd1c555-3-3-9285dd`, `20261023T222434Z-cd1c555-4-4-9fe37f`, `20261023T222434Z-cd1c555-5-5-bc2a76` |
 | fault-recovery | agents cut off from one shard for 30 s | recovery time (reuse back within 5% of fault-free for 30 s) | 0 s after the heal (median curve of 5 seeds) | simulation, synthetic cost model | `20261023T222201Z-cd1c555-1-1-7ec591`, `20261023T222201Z-cd1c555-2-2-ed4cb6`, `20261023T222314Z-cd1c555-4-4-33f3a8`, `20261023T222314Z-cd1c555-5-5-86210d`, `20261023T222315Z-cd1c555-3-3-f02087` |
@@ -783,7 +795,7 @@ themselves. Whether the gap is load estimation is not yet measured.
 The throughput runs are live: real processes and gRPC, an etcd for the shard
 map, and the load generator standing in for a fleet's agents, each simulated
 worker caching and evicting blocks and its agent streaming the mutations to
-the index. They come from three setups, each with its own table below. The
+the index. They come from four setups, each with its own table below. The
 first sweep ran all of it on one 128-core machine over loopback
 (`deploy/slurm/live-node.sbatch`), with a fresh cluster for every point: 1 to
 16 shards with one replica each, against 256, 1,024 or 4,096 workers each
@@ -973,6 +985,74 @@ one machine can apply. Some planned runs of 16 shards never ran because
 some of their load processes did not start in time, so those rows rest on
 fewer runs.
 
+### The index spread over machines on EC2
+
+The same comparison on AWS EC2, in us-east-2, with each full copy on a
+machine of its own. The index ran on up to three r7i.4xlarge instances
+(16 vCPUs and 128 GiB each; a full copy at this load takes tens of GiB),
+with every index process held to 4 CPUs and etcd on 4 other CPUs of the
+first, and the load came from one process on a c7i.16xlarge. Each run's
+manifest names the instances. Every row is one run, seed 1, with 150-second
+runs measured after a 90-second warm-up and each worker caching up to
+30,000 blocks
+(`bench/configs/index-scaling-ec2/`).
+
+The rates fixed before the runs were 16 shards on one machine at 512,000,
+1,024,000 and 1,536,000 mutations/s, and a full copy in each of two routers,
+one per machine, at 512,000 to 2,048,000. A deciding set of runs (the 16
+shards on two and on three machines against the full copies, three seeds)
+was to follow at a load set by a rule written beforehand, if three times
+what the shards applied on one machine came to at least 1.25 times what the
+full copies applied. It did not (3 x 830,582/s is below 1.25 x 2,048,000/s,
+and the full copies had not yet fallen behind), so those runs were not
+made. Two exploratory sets ran instead, chosen after the first results:
+the 16 shards on all three machines at 2,048,000/s, the highest load the
+full copies had then kept up with, and the full copies at four higher loads
+to find their limit. Peak resident memory is the largest of each index
+process's scrapes, for the larger copy or for all shards together.
+
+<!-- results:index-scaling-ec2:begin -->
+| Experiment | Setting | Metric | Value | Mode | Source |
+|---|---|---|---|---|---|
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 125 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 512,494/s of 512,419/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 11.8 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102612Z-d40cc45-1-1-cc9a3a` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 250 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 1,025,254/s of 1,024,411/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 25.9 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102859Z-d40cc45-1-6-bf64cc` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 375 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 1,534,748/s of 1,537,329/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 34.6 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103147Z-d40cc45-1-11-5a2779` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,048,831/s of 2,046,684/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.3 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103435Z-d40cc45-1-16-761a37` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 625 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 2,557,878/s of 2,560,358/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.7 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104235Z-d40cc45-1-21-01db38` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 750 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,003,599/s of 3,070,956/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 46.5 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104524Z-d40cc45-1-26-f9dd15` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 875 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,041,641/s of 3,586,499/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 45.6 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T104818Z-d40cc45-1-31-c15bf9` |
+| index-scaling | full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 1,000 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by the slowest copy | 3,019,586/s of 4,095,767/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of the larger copy: 47.2 GiB | live on AWS EC2, index spread over 2 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T105133Z-d40cc45-1-36-696624` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 125 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 512,336/s of 512,058/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 14.8 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T101624Z-d40cc45-1-1-19130f` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 250 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 830,582/s of 1,026,450/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 31.8 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T101906Z-d40cc45-1-6-e08da0` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 375 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 929,452/s of 1,536,160/s offered (falls behind); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 46.7 GiB | live on AWS EC2, index spread over 1 machine, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T102202Z-d40cc45-1-11-eaa137` |
+| index-scaling | 16 shards, 1 replica each, 4,096 workers x 500 mutations/s each, batches of up to 256 mutations or 5 ms | mutations applied by all shards together | 2,051,089/s of 2,047,224/s offered (keeps up); load samples taken in the window (one is due each second): 60/60; peak resident memory of all shards together: 34.6 GiB | live on AWS EC2, index spread over 3 machines, its processes held to 4 CPUs on each, load from 1 process on 1 other machine, 96 connections per replica | `20261210T103922Z-d40cc45-1-16-e932f3` |
+<!-- results:index-scaling-ec2:end -->
+
+On the same 4 CPUs per machine, the 16 shards on one machine kept up at
+512,000/s and fell behind from 1,024,000/s; one full copy per machine kept
+up to 2,560,000/s and fell behind from 3,070,000/s, its slower copy then
+applying about 3.0 million/s at every higher load. At the first load each
+fell behind at, the slower copy applied 3.6 times what the 16 shards
+applied together (3,003,599/s against 830,582/s), and 3.2 times the most
+the shards applied at any load (929,452/s). This agrees with the runs
+above: there two copies shared one machine's 8 CPUs and each still applied
+about 3 million/s, while the 16 shards applied 2.6 to 3.1 million/s on 8
+CPUs there but only about a third of that on 4 CPUs here (the two sets ran
+on different processors). Each shard is its own process, so here
+16 processes, each with its own gRPC server and Go runtime, shared 4 CPUs
+where a copy had them to itself; where that CPU time went was not measured.
+On three machines the 16 shards kept up at 2,048,000/s, the one load tried.
+That is below three times what they applied on one machine (about 2.49
+million/s), so it does not show whether they scale that far, and their
+limit there was not measured.
+
+What one full copy per machine pays is memory: every router machine holds
+the whole index. Each copy's peak levelled off at 45 to 47 GiB from
+2,048,000/s up, while the 16 shards on three machines held 34.6 GiB
+together at that load, about 11.5 GiB per machine on average. A machine too small for
+a whole copy, or an index larger than any one machine, rules the full copy
+out; neither was measured.
+
 ## Real-engine checks
 
 - **vLLM's event stream.** A recording of vLLM 0.32.0's KV-event stream
@@ -988,8 +1068,12 @@ fewer runs.
 
 ## Not yet measured
 
-- Index throughput on more than two index machines, or with a full copy too
-  large for one machine: the loads where sharding's ingest advantage over
-  full copies should show.
+- The sharded index's limit on more than two index machines (on three it
+  kept up at the one load tried), runs of it with more seeds, or a full copy
+  too large for one machine: the loads where sharding's ingest advantage
+  over full copies should show.
+- Why 16 shard processes on one CPU-limited machine apply so much less than
+  one full copy on the same CPUs, and whether fewer processes per machine
+  would close the gap.
 - A real fleet of vLLM engines routed through Cairn, to check that the
   simulator ranks policies as reality does.

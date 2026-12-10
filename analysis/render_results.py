@@ -147,6 +147,10 @@ HEADLINE = [
      "mutations applied by the slowest copy", "index spread over 2 machines"),
     ("index-scaling", "16 shards, 1 replica each, 4,096 workers x 1,500", "mutations applied by all shards together",
      "index spread over 2 machines"),
+    ("index-scaling", "full copy of the index in each of 2 routers, 16 apply goroutines each, 4,096 workers x 750",
+     "mutations applied by the slowest copy", "on AWS EC2"),
+    ("index-scaling", "16 shards, 1 replica each, 4,096 workers x 250", "mutations applied by all shards together",
+     "on AWS EC2"),
     ("trace", "requests starting with one of the 3 most common first blocks", "share of requests", None),
     ("routing-quality-conversations", "256 workers, random", "reuse ratio", None),
     ("routing-quality-conversations", "256 workers, cairn", "reuse ratio", None),
@@ -385,12 +389,14 @@ def load_value(rs) -> tuple:
     return value, metric
 
 
-# Index scaling with the index spread over one or two machines whose index
-# processes are held to a few CPUs each, so that one machine is the limit
-# at a load the load machines can offer. The CPUs are read from the
-# GOMAXPROCS every index process reported (Go sets it from the CPUs the
-# process may run on), never from the configuration. README rows only.
-HOSTS_BUILD = "d27f065"
+# Index scaling with the index spread over machines whose index processes
+# are held to a few CPUs each, so that one machine is the limit at a load
+# the load machines can offer: on the cluster (one or two index machines)
+# and on EC2 (one to three). The CPUs are read from the GOMAXPROCS every
+# index process reported (Go sets it from the CPUs the process may run on),
+# never from the configuration. Each experiment's rows come from one build.
+HOSTS_BUILDS = {"index-scaling-hosts": "d27f065", "index-scaling-ec2": "d40cc45"}
+HOSTS_WHERE = {"index-scaling-hosts": "live", "index-scaling-ec2": "live on AWS EC2"}
 
 
 def index_cpus(run: dict) -> int:
@@ -411,11 +417,26 @@ def index_cpus(run: dict) -> int:
     return seen.pop()
 
 
-def hosts_rows(results: Path, cairn_sim: str) -> list:
-    runs, _ = load_runs(results / "index-scaling-hosts", False, cairn_sim)
+def peak_memory(rs: list, full: bool) -> str:
+    """The index's peak resident memory (the largest of a process's
+    scrapes): of the larger copy for a full copy, which one machine must
+    hold, or of all shards together."""
+    gib = []
+    for r in rs:
+        peaks = [n.get("max_rss_bytes") for n in r["summary"]["replicas"]]
+        if None in peaks:
+            raise SystemExit(f"render_results: {r['dir'].name}: an index process has no max_rss_bytes")
+        gib.append((max if full else sum)(peaks) / 2**30)
+    what = "the larger copy" if full else "all shards together"
+    shown = f"{gib[0]:.1f} GiB" if len(gib) == 1 else f"{statistics.median(gib):.1f} GiB, median of {len(gib)} runs"
+    return f"peak resident memory of {what}: {shown}"
+
+
+def hosts_rows(results: Path, cairn_sim: str, experiment: str = "index-scaling-hosts") -> list:
+    runs, _ = load_runs(results / experiment, False, cairn_sim)
     groups = {}
     for r in runs:
-        if not r["manifest"]["git_commit"].startswith(HOSTS_BUILD):
+        if not r["manifest"]["git_commit"].startswith(HOSTS_BUILDS[experiment]):
             continue
         s = r["summary"]
         labels = s["extra"]["labels"]
@@ -424,23 +445,29 @@ def hosts_rows(results: Path, cairn_sim: str) -> list:
         design = (f"full copy of the index in each of {labels['index_nodes']} routers, "
                   f"{labels.get('full_replica_threads', 1)} apply goroutines each" if full
                   else f"{labels['index_shards']} shards, {labels['replicas']} replica each")
+        # A run that records no load parts generated its load from one
+        # process, on the host its manifest names.
         parts = s["extra"].get("load_parts") or []
-        load = (len(parts), len({p["host"] for p in parts}), s["extra"].get("load_connections", 1))
+        load = ((len(parts), len({p["host"] for p in parts})) if parts else (1, 1)) + (
+            s["extra"].get("load_connections", 1),)
         key = (not full, design, s["extra"]["configured_per_s"] // workers, workers,
                len(s["extra"].get("index_hosts") or []), index_cpus(r), load) + batch_limits(r["dir"])
         groups.setdefault(key, []).append(r)
     lines = []
     for key in sorted(groups):
-        (_, design, rate, workers, hosts, cpus, (processes, machines, conns), most, delay) = key
+        (sharded, design, rate, workers, hosts, cpus, (processes, machines, conns), most, delay) = key
         rs = sorted(groups[key], key=lambda r: r["manifest"]["seed"])
         value, metric = load_value(rs)
+        if experiment == "index-scaling-ec2":
+            value += "; " + peak_memory(rs, not sharded)
         setting = (f"{design}, {workers:,} workers x {rate:,} mutations/s each, "
                    f"batches of up to {most:,} mutations or {delay} ms")
-        mode = (f"live, index spread over {hosts} machine{'s' if hosts > 1 else ''}, its processes held to "
-                f"{cpus} CPUs on each, load from {processes} processes on {machines} other machines, "
-                f"{conns} connections per replica each")
+        mode = (f"{HOSTS_WHERE[experiment]}, index spread over {hosts} machine{'s' if hosts > 1 else ''}, "
+                f"its processes held to {cpus} CPUs on each, load from {processes} "
+                f"process{'es' if processes > 1 else ''} on {machines} other machine{'s' if machines > 1 else ''}, "
+                f"{conns} connections per replica{' each' if processes > 1 else ''}")
         ids = ", ".join(f"`{r['dir'].name}`" for r in rs)
-        lines.append(("index-scaling-hosts", f"| index-scaling | {setting} | {metric} | {value} | {mode} | {ids} |"))
+        lines.append((experiment, f"| index-scaling | {setting} | {metric} | {value} | {mode} | {ids} |"))
     return lines
 
 
@@ -492,7 +519,7 @@ def render(results: Path, cairn_sim: str, rows=None) -> list:
     if rows is not None:
         return out
     return (out + scaling_rows(results, cairn_sim) + crossover_rows(results, cairn_sim) + hosts_rows(results, cairn_sim)
-            + recovery_rows(results) + trace_rows())
+            + hosts_rows(results, cairn_sim, "index-scaling-ec2") + recovery_rows(results) + trace_rows())
 
 
 # Live segment-length and hot-segment runs, for
