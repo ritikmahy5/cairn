@@ -7,6 +7,9 @@
         --experiment routing-quality-sensitivity
     scripts/routing_quality_configs.py --cost <fit.json> --workload conversations \
         --workers 16,64,256 --experiment routing-quality-conversations
+    scripts/routing_quality_configs.py --cost <fit.json> --workers 16 \
+        --experiment routing-quality-cache-size --policies random,cairn,oracle \
+        --capacities 30000,300000,6000000 --queue-weights 1,0
 
 Every routing policy runs on the Mooncake trace (traces/mooncake/
 mooncake_trace.jsonl, from scripts/fetch_traces.sh) at 256 and 1,024 workers
@@ -21,6 +24,13 @@ latency target follow from the trace and the cost model:
     it;
   * the time-to-first-token target is twice the prefill of the median prompt
     on an idle worker with nothing cached.
+
+--trace replays another trace of the same format (the conversation trace
+of the Mooncake release, say). --policies, --capacities (blocks of cache per
+worker) and --queue-weights (the routing score's weight on a worker's queued
+tokens) choose what the configurations sweep; left out, every policy at
+30,000 blocks with the default weight. --suffix is added to the file names,
+so differently swept configurations of one fleet size can sit side by side.
 
 With --workload conversations the generated conversations workload (many
 long conversations over private contexts) replaces the trace, with the same
@@ -72,13 +82,36 @@ def main():
     p.add_argument("--experiment", default="routing-quality")
     p.add_argument("--workload", choices=["mooncake", "conversations"], default="mooncake")
     p.add_argument("--cairn-sim", default=str(ROOT / "bin" / "cairn-sim"), help="measures the conversations workload")
+    p.add_argument("--trace", default=TRACE, help="a Mooncake-format trace, relative to the repository")
+    p.add_argument("--policies", default=",".join(POLICIES), help="comma-separated routing policies")
+    p.add_argument("--capacities", default=str(CAPACITY_BLOCKS), help="comma-separated cache sizes per worker, in blocks")
+    p.add_argument("--queue-weights", default="", help="comma-separated routing-score weights on queued tokens")
+    p.add_argument("--suffix", default="", help="added to each file name, before .yaml")
     args = p.parse_args()
+    if args.workload == "conversations" and (args.trace != TRACE or args.policies != ",".join(POLICIES)
+                                             or args.capacities != str(CAPACITY_BLOCKS) or args.queue_weights
+                                             or args.suffix):
+        p.error("--trace, --policies, --capacities, --queue-weights and --suffix apply to the Mooncake workload only")
     cost = SYNTHETIC if args.cost == "synthetic" else json.loads(Path(args.cost).read_text())["cost_model"]
     if args.workload == "conversations":
         write_conversations(args, cost)
         return
 
-    rows = [json.loads(line) for line in (ROOT / TRACE).read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in (ROOT / args.trace).read_text().splitlines() if line.strip()]
+    policies = args.policies.split(",")
+    capacities = [int(c) for c in args.capacities.split(",")]
+    # Only what differs from the defaults is named, so the configurations
+    # written before these options existed come out unchanged.
+    command = f"--cost {args.cost}" + "".join(
+        f" --{flag}={value}" for flag, value, default in [
+            ("trace", args.trace, TRACE), ("policies", args.policies, ",".join(POLICIES)),
+            ("capacities", args.capacities, str(CAPACITY_BLOCKS)), ("queue-weights", args.queue_weights, ""),
+            ("suffix", args.suffix, "")] if value != default)
+    what = "every policy" if policies == POLICIES else "policies " + ", ".join(policies)
+    trace_name = "the Mooncake trace" if args.trace == TRACE else f"the trace {args.trace}"
+    sweep = "".join(f"  {field}: [{', '.join(values)}]\n" for field, values in [
+        ("fleet.capacity_blocks", [str(c) for c in capacities] if len(capacities) > 1 else []),
+        ("router.score.beta", args.queue_weights.split(",") if args.queue_weights else [])] if values)
     ts = [r["timestamp"] for r in rows]
     trace_s = (max(ts) - min(ts)) / 1000
     rate = len(rows) / trace_s
@@ -92,16 +125,16 @@ def main():
         capacity = n * MAX_CONCURRENCY / service_s
         scale = rate / (LOAD * capacity)
         duration = trace_s * scale
-        text = f"""# Routing quality: every policy on the Mooncake trace, {n} workers.
-# Written by scripts/routing_quality_configs.py --cost {args.cost}; do not edit.
+        text = f"""# Routing quality: {what} on {trace_name}, {n} workers.
+# Written by scripts/routing_quality_configs.py {command}; do not edit.
 #   trace: {len(rows)} requests over {trace_s:.0f} s ({rate:.3f}/s)
 #   mean service time with nothing cached: {service_s:.3f} s; capacity {capacity:.1f} requests/s
 #   replayed at {LOAD:.0%} of capacity: time_scale {scale:.6g}, {duration:.2f} s of virtual time
 #   time-to-first-token target: 2 x prefill of the median prompt ({median_in:.0f} tokens) = {slo_ms:.1f} ms
 # Cost model provenance: {cost['provenance']}. Times are virtual.
-{common_yaml(args.experiment, n, duration, 0.2 * duration, cost)}workload:
+{common_yaml(args.experiment, n, duration, 0.2 * duration, cost, capacities[0])}workload:
   kind: mooncake
-  path: {TRACE}
+  path: {args.trace}
   time_scale: {scale:.6g}
 index:
   shards: 8
@@ -112,17 +145,17 @@ router:
 network:
   latency: {{ dist: lognormal, median_us: 200, p99_us: 2000 }}
 sweep:
-  router.policy: [{", ".join(POLICIES)}]
+{sweep}  router.policy: [{", ".join(policies)}]
   seed: [1, 2, 3]
 """
-        path = out_dir / f"n{n}.yaml"
+        path = out_dir / f"n{n}{args.suffix}.yaml"
         path.write_text(text)
         print(f"wrote {path.relative_to(ROOT)}: time_scale {scale:.6g}, {duration:.1f} s, target {slo_ms:.1f} ms")
     (out_dir / "slo.json").write_text(json.dumps({"ttft_slo_ms": slo_ms, "cost_model": cost, "load": LOAD,
                                                   "median_input_tokens": median_in}, indent=2) + "\n")
 
 
-def common_yaml(experiment, n, duration, warmup, cost):
+def common_yaml(experiment, n, duration, warmup, cost, capacity_blocks=CAPACITY_BLOCKS):
     """The parts of a routing-quality configuration that do not depend on the workload."""
     return f"""experiment: {experiment}
 mode: des
@@ -131,7 +164,7 @@ duration_s: {duration:.4f}
 warmup_s: {warmup:.4f}
 fleet:
   workers: {n}
-  capacity_blocks: {CAPACITY_BLOCKS}
+  capacity_blocks: {capacity_blocks}
   max_concurrency: {MAX_CONCURRENCY}
   cost_model: {{ kind: linear_attn, a_ms: {cost['a_ms']}, b_us_per_tok: {cost['b_us_per_tok']}, c_ns_per_tok2: {cost['c_ns_per_tok2']}, d_us_per_ctx_tok: {cost.get('d_us_per_ctx_tok', 0.0)}, t_decode_ms: {cost['t_decode_ms']}, provenance: "{cost['provenance']}" }}
 namespace: {{ model_id: sim-8b, model_revision: v0, kv_layout: bf16, block_size: 16 }}
