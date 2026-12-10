@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"google.golang.org/grpc"
+
+	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
 	"github.com/ritikmahy5/cairn/internal/config"
+	"github.com/ritikmahy5/cairn/internal/setup"
 	"github.com/ritikmahy5/cairn/internal/sm"
 )
 
@@ -37,9 +43,10 @@ func TestShardMapForNamesAndAddressesEveryReplica(t *testing.T) {
 }
 
 func TestUsageErrorsExitTwo(t *testing.T) {
-	for _, args := range [][]string{nil, {"bogus"}, {"shardmap"}, {"shardmap", "publish"}, {"status", "extra"}} {
+	for _, args := range [][]string{nil, {"bogus"}, {"shardmap"}, {"shardmap", "publish"}, {"status", "extra"},
+		{"route"}, {"route", "-config", "x.yaml"}, {"route", "-tokens", "1,2"}} {
 		var out, errb bytes.Buffer
-		if code := run(context.Background(), args, &out, &errb); code != 2 {
+		if code := run(context.Background(), args, strings.NewReader(""), &out, &errb); code != 2 {
 			t.Errorf("cairnctl %s exited %d, want 2", strings.Join(args, " "), code)
 		}
 	}
@@ -90,5 +97,62 @@ func TestFullReplicaMapIsTheRouters(t *testing.T) {
 	}
 	if _, err := shardMapAt(cfg, 2, []string{"h1:7100"}); err == nil {
 		t.Fatal("one address for three routers accepted")
+	}
+}
+
+func TestParseTokensReadsEveryForm(t *testing.T) {
+	for text, want := range map[string]string{
+		"1,2,3":                          "[1 2 3]",
+		" 7 8\n9 ":                       "[7 8 9]",
+		"[4, 5]":                         "[4 5]",
+		`{"count": 2, "tokens": [6, 7]}`: "[6 7]",
+		"4294967295":                     "[4294967295]",
+	} {
+		got, err := parseTokens(text)
+		if err != nil || fmt.Sprint(got) != want {
+			t.Errorf("parseTokens(%q) = %v, %v; want %s", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"", " ", "1,x", "-1", "4294967296", "[-1]", `{"count": 2}`, "[]", `{"tokens": []}`} {
+		if got, err := parseTokens(text); err == nil {
+			t.Errorf("parseTokens(%q) = %v, want an error", text, got)
+		}
+	}
+}
+
+// fakeRouter answers Route with a fixed decision and keeps the request.
+type fakeRouter struct {
+	cairnv1.RouterServiceClient
+	got *cairnv1.RouteRequest
+}
+
+func (f *fakeRouter) Route(_ context.Context, in *cairnv1.RouteRequest, _ ...grpc.CallOption) (*cairnv1.RouteResponse, error) {
+	f.got = in
+	return &cairnv1.RouteResponse{WorkerId: 3, ClaimedBlocks: 2, NewPrefillTokens: 5, SegmentsQueried: 1, LookupNs: 1500}, nil
+}
+
+func TestRouteAsksInTheConfiguredNamespace(t *testing.T) {
+	cfg, err := config.Load("../../testdata/synthetic_config_full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRouter{}
+	toks := make([]uint32, 37)
+	out, err := routeOnce(context.Background(), f, cfg, toks, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := setup.Namespace(cfg)
+	if f.got.GetNamespaceId() != uint64(ns.ID()) || len(f.got.GetTokens()) != 37 {
+		t.Fatalf("asked namespace %d with %d tokens, want %d with 37", f.got.GetNamespaceId(), len(f.got.GetTokens()), ns.ID())
+	}
+	var d routeDecision
+	if err := json.Unmarshal(out, &d); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	want := routeDecision{NamespaceID: uint64(ns.ID()), BlockSize: ns.BlockSize, Tokens: 37, WorkerID: 3, ClaimedBlocks: 2,
+		NewPrefillTokens: 5, SegmentsQueried: 1, LookupNs: 1500}
+	if d != want || !strings.HasSuffix(string(out), "}\n") {
+		t.Fatalf("decision %+v (%q), want %+v", d, out, want)
 	}
 }

@@ -4,6 +4,7 @@
 //
 //	cairnctl status [flags]                 report every component's health
 //	cairnctl shardmap publish [flags]       publish a shard map for a run configuration
+//	cairnctl route [flags]                  ask a router where it would send a prompt
 //
 // Exit status: 0 on success (for status: everything healthy), 1 on failure
 // or when something is unhealthy, 2 on a usage error.
@@ -11,6 +12,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,11 +25,13 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	cairnv1 "github.com/ritikmahy5/cairn/gen/cairn/v1"
 	"github.com/ritikmahy5/cairn/internal/config"
 	"github.com/ritikmahy5/cairn/internal/membership"
 	"github.com/ritikmahy5/cairn/internal/setup"
@@ -39,20 +43,23 @@ const usage = `usage: cairnctl <command> [flags]
 commands:
   status              report the shard map, every replica and router, and live workers
   shardmap publish    publish the shard map a run configuration describes
+  route               ask a router where it would send a prompt, given as token IDs
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) >= 1 && args[0] == "status":
 		return status(ctx, args[1:], stdout, stderr)
 	case len(args) >= 2 && args[0] == "shardmap" && args[1] == "publish":
 		return publish(ctx, args[2:], stdout, stderr)
+	case len(args) >= 1 && args[0] == "route":
+		return route(ctx, args[1:], stdin, stdout, stderr)
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		_, _ = fmt.Fprint(stdout, usage)
 		return 0
@@ -322,4 +329,137 @@ func shardMapAt(cfg *config.Config, epoch uint64, addrs []string) (membership.Sh
 		smap.Addrs[n] = a
 	}
 	return smap, nil
+}
+
+// route asks one router where it would send a prompt and prints the
+// decision as one JSON object. The prompt is given as token IDs, since the
+// router derives block keys from tokens and has no tokenizer; the namespace
+// comes from the run configuration, as it does for the agents.
+func route(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cairnctl route", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "run configuration whose namespace the prompt belongs to (required)")
+	point := fs.Int("point", 0, "for a configuration with a sweep, the point (1-based) whose namespace to use")
+	router := fs.String("router", "localhost:7100", "the router's gRPC address")
+	tokens := fs.String("tokens", "", `the prompt's token IDs, comma-separated, or "-" to read them from standard `+
+		`input as a JSON array, a JSON object with a "tokens" array, or numbers separated by commas or white space (required)`)
+	timeout := fs.Duration("timeout", 10*time.Second, "how long to wait for the decision")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *cfgPath == "" || *tokens == "" {
+		_, _ = fmt.Fprintln(stderr, "cairnctl route: -config and -tokens are required and no arguments are taken")
+		return 2
+	}
+	text := *tokens
+	if text == "-" {
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "cairnctl route: read standard input: %v\n", err)
+			return 1
+		}
+		text = string(b)
+	}
+	toks, err := parseTokens(text)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl route: %v\n", err)
+		return 2
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: invalid configuration: %v\n", *cfgPath, err)
+		return 1
+	}
+	if cfg, err = cfg.Point(*point); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl: %v; choose one with -point\n", err)
+		return 2
+	}
+	conn, err := grpc.NewClient(*router, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl route: %v\n", err)
+		return 1
+	}
+	defer func() { _ = conn.Close() }()
+	out, err := routeOnce(ctx, cairnv1.NewRouterServiceClient(conn), cfg, toks, *timeout)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cairnctl route: %s: %v\n", *router, err)
+		return 1
+	}
+	_, _ = stdout.Write(out)
+	return 0
+}
+
+// routeDecision is what cairnctl route prints: the router's answer for one
+// prompt, with the namespace and block size it was asked under, so that a
+// caller can turn claimed blocks into tokens.
+type routeDecision struct {
+	NamespaceID      uint64  `json:"namespace_id"`
+	BlockSize        uint32  `json:"block_size"`
+	Tokens           int     `json:"tokens"`
+	WorkerID         uint32  `json:"worker_id"`
+	ClaimedBlocks    uint32  `json:"claimed_blocks"`
+	NewPrefillTokens uint32  `json:"new_prefill_tokens"`
+	Outstanding      int64   `json:"outstanding"`
+	QueuedTokens     int64   `json:"queued_tokens"`
+	Cost             float64 `json:"cost"`
+	SegmentsQueried  uint32  `json:"segments_queried"`
+	SegmentsFailed   uint32  `json:"segments_failed"`
+	HedgedLookups    uint32  `json:"hedged_lookups"`
+	LookupNs         int64   `json:"lookup_ns"`
+}
+
+func routeOnce(ctx context.Context, cli cairnv1.RouterServiceClient, cfg *config.Config, toks []uint32,
+	timeout time.Duration) ([]byte, error) {
+	ns := setup.Namespace(cfg)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := cli.Route(ctx, &cairnv1.RouteRequest{NamespaceId: uint64(ns.ID()), Tokens: toks})
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(routeDecision{
+		NamespaceID: uint64(ns.ID()), BlockSize: ns.BlockSize, Tokens: len(toks),
+		WorkerID: resp.GetWorkerId(), ClaimedBlocks: resp.GetClaimedBlocks(), NewPrefillTokens: resp.GetNewPrefillTokens(),
+		Outstanding: resp.GetOutstanding(), QueuedTokens: resp.GetQueuedTokens(), Cost: resp.GetCost(),
+		SegmentsQueried: resp.GetSegmentsQueried(), SegmentsFailed: resp.GetSegmentsFailed(),
+		HedgedLookups: resp.GetHedgedLookups(), LookupNs: resp.GetLookupNs(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode the decision: %w", err)
+	}
+	return append(b, '\n'), nil
+}
+
+// parseTokens reads token IDs written as a JSON array, as a JSON object
+// with a "tokens" array (the shape of vLLM's /tokenize answer), or as
+// numbers separated by commas or white space.
+func parseTokens(text string) ([]uint32, error) {
+	text = strings.TrimSpace(text)
+	var toks []uint32
+	switch {
+	case strings.HasPrefix(text, "["):
+		if err := json.Unmarshal([]byte(text), &toks); err != nil {
+			return nil, fmt.Errorf("token IDs: %w", err)
+		}
+	case strings.HasPrefix(text, "{"):
+		var obj struct {
+			Tokens *[]uint32 `json:"tokens"`
+		}
+		if err := json.Unmarshal([]byte(text), &obj); err != nil {
+			return nil, fmt.Errorf("token IDs: %w", err)
+		}
+		if obj.Tokens == nil {
+			return nil, errors.New(`token IDs: the JSON object has no "tokens" array`)
+		}
+		toks = *obj.Tokens
+	default:
+		for _, f := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+			v, err := strconv.ParseUint(f, 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("token ID %q: %w", f, err)
+			}
+			toks = append(toks, uint32(v))
+		}
+	}
+	if len(toks) == 0 {
+		return nil, errors.New("no token IDs given")
+	}
+	return toks, nil
 }
