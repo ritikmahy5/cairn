@@ -101,15 +101,19 @@ start() {
 		--tag-specifications "ResourceType=instance,Tags=[{Key=Project,Value=$name},{Key=Role,Value=$1}]" \
 		--query 'Instances[].InstanceId' --output text
 }
-index_out=$(start index "$index_type" "$index_count") ||
-	{ echo "the index hosts did not start; run teardown.sh to remove the key, security group and placement group" >&2; exit 1; }
-read -ra index_ids <<<"$index_out"
-if ! load_out=$(start load "$load_type" "$load_count"); then
-	echo "the load hosts did not start; terminating the index hosts (${index_ids[*]}); run teardown.sh to remove the rest" >&2
-	ec2 terminate-instances --instance-ids "${index_ids[@]}" >/dev/null || true
+# The load hosts start first. They are usually the larger type, the harder
+# one to fit into a cluster placement group, and once they are placed the
+# smaller index hosts go in beside them; started the other way round, a
+# large load host could find no room next to index hosts already running.
+load_out=$(start load "$load_type" "$load_count") ||
+	{ echo "the load hosts did not start; run teardown.sh to remove the key, security group and placement group" >&2; exit 1; }
+read -ra load_ids <<<"$load_out"
+if ! index_out=$(start index "$index_type" "$index_count"); then
+	echo "the index hosts did not start; terminating the load hosts (${load_ids[*]}); run teardown.sh to remove the rest" >&2
+	ec2 terminate-instances --instance-ids "${load_ids[@]}" >/dev/null || true
 	exit 1
 fi
-read -ra load_ids <<<"$load_out"
+read -ra index_ids <<<"$index_out"
 for i in "${!index_ids[@]}"; do ec2 create-tags --resources "${index_ids[i]}" --tags Key=Name,Value="$name-index-$((i + 1))"; done
 for i in "${!load_ids[@]}"; do ec2 create-tags --resources "${load_ids[i]}" --tags Key=Name,Value="$name-load-$((i + 1))"; done
 echo "launched ${index_ids[*]} (index) and ${load_ids[*]} (load); waiting until running"
