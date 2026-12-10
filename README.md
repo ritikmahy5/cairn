@@ -136,6 +136,15 @@ links; no number in this README is typed by hand.
   prefixes (below) lowered that tail
   ([details](docs/segment-length-and-hot-segments.md),
   [rerun](docs/segment-length-and-hot-segments.md#length-256-rerun-before-and-after-the-per-key-change)).
+- **Batching a request's lookups by shard pays only at moderate segment
+  lengths.** In live runs on the same trace, sending one call per shard
+  instead of one per segment roughly halved the calls per request and the
+  lookup tail at segment length 16. At length 1 it made lookups worse: a
+  batched request asks about every segment of its prompt instead of
+  stopping at the first one no worker holds, so the replicas looked up many
+  times as many segments and nearly every request had a lookup time out. At
+  length 256 there are too few segments per request for it to matter
+  ([details](docs/segment-length-and-hot-segments.md#batched-lookups-one-call-per-shard)).
 - **Lookups on prefixes many workers share cost roughly the square of the
   fleet size; a fix made them linear and cut live lookup latency.** A
   benchmark of one replica in which every worker holds the same 16-block

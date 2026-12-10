@@ -711,9 +711,93 @@ def rerun_sentence(results: Path, cairn_sim) -> list:
             f"overlapping). Runs {ids}."]
 
 
+# Batched lookups: the hot-segments fleet and load at segment lengths 1,
+# 16 and 256, a request's lookups sent one call per segment or one call per
+# owning shard, the two alternating within each seed in one launch. Each
+# cell is the median over the runs used, then the range [min–max]. Calls
+# per request are the routers' calls sent, hedges included, over their
+# decisions in the measurement window; replica calls and segments per
+# second are summed over every replica. As in the tables above, a point is
+# marked timeout-bound when over 10% of its requests were cut short by a
+# timeout, and overloaded when it lost over 1% of its requests. A p99 near
+# the timeout is not taken as a sign of timeouts: a request's lookup time
+# spans several rounds of calls, so it can pass the timeout although no
+# call reached it. The load generator retries a route call that fails or
+# passes 10 s, and a retried call's slow attempt leaves no lookup time, so
+# where over 1% of route calls were retried the p99 is marked as a lower
+# bound.
+BATCHING = [(False, "one call per segment"), (True, "one call per shard")]
+
+
+def batched(run: dict) -> bool:
+    cfg = (run["dir"] / "config.resolved.yaml").read_text()
+    return re.search(r"^\s+batch_by_shard: true$", cfg, re.M) is not None
+
+
+def calls_per_request(run: dict) -> float:
+    rt = lookup_load(run)["routers"]
+    sent, decided = (sum(x[k] for x in rt) for k in ("lookups_sent", "decisions"))
+    if not decided:
+        raise SystemExit(f"render_results: {run['dir'].name} counted no routing decisions in its window")
+    return sent / decided
+
+
+def replica_rate(run: dict, field: str) -> float:
+    rates = [x.get(field) for x in lookup_load(run)["replicas"]]
+    if not rates or None in rates:
+        raise SystemExit(f"render_results: {run['dir'].name} lacks {field} for some replica")
+    return sum(rates)
+
+
+def retried_share(run: dict) -> float:
+    s = run["summary"]
+    return s["extra"]["transport"]["route_retries"] / s["all_requests"]
+
+
+def batched_rows(results: Path, cairn_sim: str) -> list:
+    used, aside = live_runs(results, "batched-lookups", cairn_sim)
+    # The page states one lookup timeout for every run.
+    timeouts = {lookup_timeout_ms(r) for r in used}
+    if len(timeouts) != 1:
+        raise SystemExit(f"render_results: batched-lookups runs disagree on the lookup timeout: {sorted(timeouts)}")
+    lines = ["| Segment length | Lookups sent | Calls per request | Segments per request | Lookup p50 (ms) | "
+             "Lookup p99 (ms) | Requests cut short by a timeout | Route calls retried | Requests lost | "
+             "Reuse ratio (live) | Replica calls per s | Replica segments per s | Runs used (set aside) | Source |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    def key(r):
+        return r["summary"]["extra"]["labels"]["segment_len"], batched(r)
+    for g in sorted({key(r)[0] for r in used + aside}):
+        for on, label in BATCHING:
+            rs = [r for r in used if key(r) == (g, on)]
+            n_aside = sum(1 for r in aside if key(r) == (g, on))
+            if not rs:
+                lines.append(f"| {g} | {label} | not measured | | | | | | | | | | 0 ({n_aside}) | |")
+                continue
+            p99 = [r["summary"]["lookup_ns"]["p99"] / 1e6 for r in rs]
+            lost_each = [unrouted_fraction(r["summary"]) for r in rs]
+            lost = statistics.median(lost_each)
+            cut = statistics.median(timeout_share(r) for r in rs)
+            retried = [retried_share(r) for r in rs]
+            notes = ["overloaded" if lost > OVERLOADED else "timeout-bound" if cut > TIMEOUT_BOUND else "",
+                     "a lower bound" if statistics.median(retried) > 0.01 else ""]
+            mark = "; ".join(n for n in notes if n)
+            mark = f" ({mark})" if mark else ""
+            lines.append(f"| {g} | {label} | {median_range([calls_per_request(r) for r in rs], '{:,.1f}')} | "
+                         f"{median_range([r['summary']['segments_per_request'] for r in rs], '{:,.1f}')} | "
+                         f"{median_range([r['summary']['lookup_ns']['p50'] / 1e6 for r in rs], '{:,.2f}')} | "
+                         f"{median_range(p99, '{:,.1f}')}{mark} | "
+                         f"{median_range([timeout_share(r) for r in rs], '{:.1%}')} | "
+                         f"{median_range(retried, '{:.1%}')} | {median_range(lost_each, '{:.1%}')} | "
+                         f"{median_range([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | "
+                         f"{median_range([replica_rate(r, 'lookups_per_s') for r in rs], '{:,.0f}')} | "
+                         f"{median_range([replica_rate(r, 'segments_per_s') for r in rs], '{:,.0f}')} | "
+                         f"{len(rs)} ({n_aside}) | {ids_of(rs)} |")
+    return lines
+
+
 LIVE_DOC = ROOT / "docs" / "segment-length-and-hot-segments.md"
 LIVE_TABLES = {"segment-length-live": seglen_live_rows, "hot-segments": hot_rows, "hot-segments-cache-cost": cache_cost_rows,
-               "hot-segments-rerun": hot_rerun_rows}
+               "hot-segments-rerun": hot_rerun_rows, "batched-lookups": batched_rows}
 
 
 HEADER = ["| Experiment | Setting | Metric | Value | Mode | Source |", "|---|---|---|---|---|---|"]

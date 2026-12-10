@@ -36,7 +36,7 @@ from runs import DERIVED, applied_per_s, timeout_share, wait_split
 KEEP = ["manifest.json", "config.resolved.yaml", "summary.json", "invariants.json", "timeseries.jsonl.gz",
         "lookups.json", "bench.txt"]
 FIGURES = [Path("fault-recovery") / "figures" / "recovery.json"]
-COUNTED = {"segment-length-live", "hot-segments", "hot-segments-rerun"}
+COUNTED = {"segment-length-live", "hot-segments", "hot-segments-rerun", "batched-lookups"}
 
 
 def cited() -> set:
