@@ -527,14 +527,17 @@ What the trace itself allows:
 
 Three results stand out. First, the sharded index loses nothing: on every
 fleet size, Cairn's routing quality is that of a full copy of the index on
-every router. Second, on this agent traffic the gain from routing by cache is small:
+every router. Second, on this agent traffic and with the default routing
+score the gain from routing by cache is small:
 on the smaller fleets Cairn, the full replica and the oracle reuse a little
 more than random routing, and on the two largest fleets no index-based policy
 reuses more than random, and some reuse less, while median time to first
 token is higher for all of them (requests queue at the workers that hold
-their prefixes, and Cairn's also wait for its index lookups). On the 256-worker fleet even the oracle reuses less than random;
-these runs do not explain why (one candidate is evictions on the workers it
-concentrates requests on, which was not measured). Third, cells (independent
+their prefixes, and Cairn's also wait for its index lookups). On the
+256-worker fleet even the oracle reuses less than random. Evictions do not
+explain it: with caches that never evict it still does, and with reuse
+alone in the score it reuses more than random routing
+([below](#what-limits-routing-by-cache-on-the-mooncake-traces)). Third, cells (independent
 groups of workers) reach the highest reuse on the largest fleets, by sending
 each prefix to few workers, but they overload those workers: at every fleet
 size some requests waited longer than the whole compressed replay lasts (the
