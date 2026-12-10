@@ -179,7 +179,8 @@ func serve(ctx context.Context, log *slog.Logger, cfgPath string, point int, nod
 		ConfigTag: results.ConfigTag(resolved)}
 	if metrics != "" {
 		reg := obs.NewRegistry()
-		reg.MustRegister(srv.RouterCollector(prometheus.Labels{"node": string(node)}))
+		reg.MustRegister(srv.RouterCollector(prometheus.Labels{"node": string(node)}),
+			srv.LookupHistogram(prometheus.Labels{"node": string(node)}))
 		if copyOfIndex != nil {
 			reg.MustRegister(copyOfIndex.Collector(prometheus.Labels{"node": string(node)}))
 		}
