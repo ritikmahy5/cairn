@@ -149,6 +149,26 @@ func TestIntegrationWithheldBatchesAreReplayed(t *testing.T) {
 	}
 }
 
+// An agent that subscribes after the engine has published and gone quiet
+// still learns what the engine holds: its first connection asks for a
+// replay instead of waiting for a live batch that may not come.
+func TestIntegrationAgentStartedBesideAnIdleEngineLearnsItsCache(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pub, replay := publish(ctx, t, "--skip-last", "1", "--warmup", "0", "--linger", "20")
+	// The recording is published at once, before anyone subscribes; give it
+	// time to finish so that nothing reaches the subscription live.
+	time.Sleep(time.Second)
+	f := follow(t, SubscriberConfig{Endpoint: pub, ReplayEndpoint: replay, ReplayTimeout: 5 * time.Second},
+		func(f *follower) bool { return f.seen == 14 })
+	if got := f.agent.Resident(); !maps.Equal(got, fixtureResident()) {
+		t.Fatalf("resident set has %d keys, want %d", len(got), len(fixtureResident()))
+	}
+	if s := f.agent.Stats(); s.EventGaps != 0 || s.UnknownParent != 0 {
+		t.Fatalf("agent %+v: the replayed history should leave no gap", s)
+	}
+}
+
 // Without a replay socket a missed batch is lost: the agent starts a new
 // incarnation instead of trusting an incomplete view.
 func TestIntegrationWithoutReplayALossStartsANewIncarnation(t *testing.T) {

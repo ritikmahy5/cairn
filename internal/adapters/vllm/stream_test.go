@@ -254,6 +254,54 @@ func TestStreamTellsARestartedEnginesBatchesFromLateCopies(t *testing.T) {
 	}
 }
 
+// The first connection asks for the engine's history at once. Waiting for
+// the first live message would leave what an idle engine cached before the
+// subscription connected unknown until the engine published again.
+func TestStreamFirstConnectionAsksForTheEnginesHistory(t *testing.T) {
+	for name, c := range map[string]struct {
+		buffered []uint64 // what the engine's replay buffer holds
+		want     []uint64 // delivered by the replay and the next live message
+	}{
+		"engine published before":  {[]uint64{0, 1}, []uint64{0, 1, 2}},
+		"engine published nothing": {nil, []uint64{0}},
+	} {
+		s := NewStream()
+		from, ok := s.PendingReplay()
+		if !ok || from != 0 {
+			t.Fatalf("%s: first connection: pending replay %v from %d, want a replay from 0", name, ok, from)
+		}
+		if _, ok := s.PendingReplay(); ok {
+			t.Fatalf("%s: the pending replay was asked for twice", name)
+		}
+		var got []Delivery
+		for _, q := range c.buffered {
+			got = append(got, s.Replayed(msg(q))...)
+		}
+		out, _, again := s.ReplayDone()
+		got = append(got, out...)
+		out, _, replay := s.Published(msg(uint64(len(c.buffered))))
+		got = append(got, out...)
+		if d, l := seqs(got); !slices.Equal(d, c.want) || len(l) != 0 || again || replay {
+			t.Fatalf("%s: delivered %v lost %v, replay again %v / %v; want %v and nothing lost", name, d, l, again, replay, c.want)
+		}
+		if st := s.Stats(); st.Lost != 0 || st.Reconnects != 0 || st.ReplayRequests != 1 {
+			t.Fatalf("%s: stats %+v", name, st)
+		}
+	}
+}
+
+// A stream that a live message started has asked for the history itself; a
+// connection start after that, without a reconnect, asks for nothing more.
+func TestStreamStartedByALiveMessageHasNoPendingReplay(t *testing.T) {
+	s := NewStream()
+	if out, _, replay := s.Published(msg(0)); len(out) != 1 || replay {
+		t.Fatalf("first live message: %+v replay %v", out, replay)
+	}
+	if from, ok := s.PendingReplay(); ok {
+		t.Fatalf("pending replay from %d after the stream started", from)
+	}
+}
+
 // A reconnect starts over: the caller gets a Lost marker at once, and the
 // next connection asks for the engine's history from 0.
 func TestStreamStartsOverAfterAReconnect(t *testing.T) {

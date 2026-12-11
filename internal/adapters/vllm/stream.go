@@ -21,14 +21,17 @@ import (
 // subscription. A late copy has the same payload as the replayed one; a
 // restarted engine's batch of the same number does not.
 //
-// On its first message and after a restart Stream asks for a replay from 0,
-// so the agent learns what the engine still has in its replay buffer;
-// anything older stays unknown to it, which costs reuse but never claims a
-// block the engine does not hold. After a restart the first message
-// delivered is marked Lost. After Reset (a lost connection) the caller is
-// handed a Lost marker to pass on at once, since the engine may have
-// restarted with an empty cache and published nothing yet, and the next
-// connection starts with a replay from 0 (PendingReplay).
+// The first connection starts with a replay from 0 (PendingReplay), so the
+// agent learns what the engine still has in its replay buffer even if the
+// engine publishes nothing more: a ZeroMQ subscription receives only what is
+// published after it has connected, and an idle engine may not publish
+// again for a long time. Anything older than the buffer stays unknown, which
+// costs reuse but never claims a block the engine does not hold. After a
+// restart Stream asks for a replay from 0 on the restarted engine's first
+// message, and that message is delivered marked Lost. After Reset (a lost
+// connection) the caller is handed a Lost marker to pass on at once, since
+// the engine may have restarted with an empty cache and published nothing
+// yet, and the next connection again starts with a replay from 0.
 //
 // Stream is a deterministic state machine without I/O: the caller passes it
 // what arrives on the subscription and on the replay socket, sends the
@@ -69,8 +72,11 @@ type Delivery struct {
 	Lost bool
 }
 
-// NewStream returns a stream that has seen nothing yet.
-func NewStream() *Stream { return &Stream{held: map[uint64]Message{}, early: map[uint64]uint64{}} }
+// NewStream returns a stream that has seen nothing yet; its first
+// connection asks for the engine's history (PendingReplay).
+func NewStream() *Stream {
+	return &Stream{held: map[uint64]Message{}, early: map[uint64]uint64{}, pendingReplay: true}
+}
 
 // Stats returns the stream's counters.
 func (s *Stream) Stats() StreamStats { return s.stats }
@@ -128,7 +134,9 @@ func (s *Stream) Published(m Message) (out []Delivery, replayFrom uint64, replay
 		s.restart()
 	}
 	if !s.started {
-		s.started = true
+		// A live message started the stream: it asks for the history
+		// itself below, so a connection start has nothing left to ask.
+		s.started, s.pendingReplay = true, false
 		if m.Seq > 0 {
 			s.held[m.Seq] = m
 			s.history = true
