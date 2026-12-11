@@ -26,9 +26,21 @@
 # how much of each GPU the KV cache gets; MAX_MODEL_LEN (default 40960)
 # its context limit. Caches go under CACHE, default ./.cache.
 #
+# WARMUP_START (whole seconds, e.g. 720s, before START) first replays the
+# trace from there up to START through the same stack, so that requests in
+# the slice find the earlier turns they continue already cached, as they
+# would in a fleet that had been running. The warm-up is paced by
+# WARMUP_SCALE (default 1) with outputs capped at WARMUP_MAX_OUTPUT tokens
+# (default 1: later prompts never contain generated text, so short outputs
+# fill the caches with the same prefixes at far less decoding work). Its
+# requests are written apart and not counted in the slice's summary. If
+# its median time to first token exceeds WARMUP_MAX_P50_MS (default 2000),
+# the engines fell behind even so, and the run stops there.
+#
 # Output: results/vllm-fleet/<UTC time>-<commit>/<policy>/ with the
-# replay's requests.jsonl, summary.json and meta.json, every component's
-# log and each engine's final metrics; host.json beside them.
+# replay's requests.jsonl, summary.json and meta.json (and the warm-up's
+# in warmup/), every component's log and each engine's final metrics;
+# host.json beside them.
 set -euo pipefail
 
 : "${VENV:?set VENV to a Python environment with vllm==0.32.0}"
@@ -41,6 +53,16 @@ ENGINES=${ENGINES:-4}
 POLICIES=${POLICIES:-random least-loaded full-replica cairn}
 START=${START:-0s} TIME_SCALE=${TIME_SCALE:-1} MAX_OUTPUT=${MAX_OUTPUT:-0}
 GPU_UTIL=${GPU_UTIL:-0.9} MAX_MODEL_LEN=${MAX_MODEL_LEN:-40960}
+WARMUP_START=${WARMUP_START:-} WARMUP_SCALE=${WARMUP_SCALE:-1} WARMUP_MAX_OUTPUT=${WARMUP_MAX_OUTPUT:-1}
+WARMUP_MAX_P50_MS=${WARMUP_MAX_P50_MS:-2000}
+warmup_duration=
+if [ -n "$WARMUP_START" ]; then
+	for v in WARMUP_START START; do
+		[[ ${!v} =~ ^[0-9]+s$ ]] || { echo "$v must be whole seconds such as 720s when WARMUP_START is set; got ${!v}" >&2; exit 1; }
+	done
+	[ "${WARMUP_START%s}" -lt "${START%s}" ] || { echo "WARMUP_START ($WARMUP_START) must come before START ($START)" >&2; exit 1; }
+	warmup_duration=$((${START%s} - ${WARMUP_START%s}))s
+fi
 PY="$VENV/bin/python"
 B=bin
 for f in "$B/cairn-index" "$B/cairn-router" "$B/cairn-agent" "$B/cairnctl" "$ETCD" "$PY" "$TRACE"; do
@@ -147,6 +169,23 @@ run_policy() { # POLICY
 		return 1
 	}
 	"$B/cairnctl" status -etcd 127.0.0.1:2379 -routers 1 >"$dir/status-before.txt" 2>&1
+	if [ -n "$WARMUP_START" ]; then
+		echo "== $policy: warm-up from $WARMUP_START for $warmup_duration at scale $WARMUP_SCALE," \
+			"outputs capped at $WARMUP_MAX_OUTPUT ($(date -u +%T))"
+		"$B/cairnctl" replay -config "$cfg" -router 127.0.0.1:7100 -trace "$TRACE" -start "$WARMUP_START" \
+			-duration "$warmup_duration" -time-scale "$WARMUP_SCALE" -model "$MODEL" -vocab "$VOCAB" \
+			-max-model-len "$MAX_MODEL_LEN" -max-output "$WARMUP_MAX_OUTPUT" -engines "$engines" -out "$dir/warmup" \
+			-notes "warm-up, not scored; vllm $version; $ENGINES engines on $(head -1 <<<"$gpus"); policy $policy" || return 1
+		local p50
+		p50=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["ttft_us"]["p50"] / 1000)' \
+			"$dir/warmup/summary.json") || return 1
+		if ! "$PY" -c 'import sys; sys.exit(float(sys.argv[1]) > float(sys.argv[2]))' "$p50" "$WARMUP_MAX_P50_MS"; then
+			echo "warm-up median time to first token is $p50 ms, above WARMUP_MAX_P50_MS=$WARMUP_MAX_P50_MS:" \
+				"the engines fell behind; stopping before the slice" >&2
+			return 3
+		fi
+		echo "warm-up done, median time to first token $p50 ms ($(date -u +%T))"
+	fi
 	echo "== $policy: replaying $TRACE from $START for $DURATION at scale $TIME_SCALE ($(date -u +%T))"
 	local rc=0
 	"$B/cairnctl" replay -config "$cfg" -router 127.0.0.1:7100 -trace "$TRACE" -start "$START" -duration "$DURATION" \
@@ -160,8 +199,12 @@ run_policy() { # POLICY
 
 status=0
 for policy in $POLICIES; do
-	run_policy "$policy" || { echo "policy $policy failed; logs in $out/$policy" >&2; status=1; }
+	rc=0
+	run_policy "$policy" || rc=$?
+	[ "$rc" = 0 ] || { echo "policy $policy failed; logs in $out/$policy" >&2; status=1; }
 	stop_stack || { status=1; break; }
+	# A warm-up that fell behind would fall behind for every policy.
+	[ "$rc" != 3 ] || break
 done
 printf '{"vllm": "%s", "model": "%s", "engines": %s, "gpus": "%s", "gpu_memory_utilization": %s, "cairn_commit": "%s"}\n' \
 	"$version" "$MODEL" "$ENGINES" "$(tr '\n' ';' <<<"$gpus")" "$GPU_UTIL" "${commit:-unknown}" >"$out/host.json"
