@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "run_id": "20261211T031455Z-079fa12-3-3-6e0843",
+  "experiment": "staleness-score",
+  "mode": "des",
+  "seed": 3,
+  "git_commit": "079fa1220896252101a5710b9c47d3ccede660c6",
+  "git_dirty": false,
+  "go_version": "go1.27.5",
+  "host": {
+    "os": "linux",
+    "arch": "amd64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+    "cores": 64,
+    "memory_gb": 495.7796516418457,
+    "node_names": [
+      "ip-172-31-14-175.us-east-2.compute.internal"
+    ]
+  },
+  "started_at": "2026-12-11T03:14:55Z",
+  "finished_at": "2026-12-11T03:15:21Z",
+  "workload": {
+    "kind": "synthetic",
+    "path": "",
+    "sha256": ""
+  },
+  "cost_model_provenance": "synthetic",
+  "notes": "aws r6i.16xlarge us-east-2; point 3 of bench/configs/staleness-score/lag.yaml"
+}
