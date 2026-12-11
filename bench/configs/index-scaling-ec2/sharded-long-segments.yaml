@@ -1,0 +1,26 @@
+# sharded.yaml with segments of 64 blocks instead of 16. Each simulated
+# worker stores chains of 64 blocks, so with 16-block segments a chain
+# spans four segments and each shard receives about a quarter of a chain
+# per batch: on one host, 16 shards then applied batches of 18 to 19
+# mutations, a full copy batches of 128, and the shards spent about 3.5
+# times the CPU per update. With 64-block segments each chain lands on one
+# shard, so the shards receive batches as large as a full copy's while
+# the number of processes stays 16. If a fixed cost per batch is what held
+# the shards back, they should now apply far more on the same CPUs.
+# Longer segments concentrate lookups for a popular prefix on fewer
+# shards (see the hot-segments experiments); this config measures ingest
+# only. Point numbering as in sharded.yaml.
+experiment: index-scaling-ec2
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 250, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 16, replicas: 1, segment_len: 64 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000]

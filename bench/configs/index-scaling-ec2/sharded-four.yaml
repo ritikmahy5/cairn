@@ -1,0 +1,22 @@
+# sharded.yaml with 4 shards instead of 16, segments still of 16 blocks.
+# Beside sharded-long-segments.yaml, which keeps 16 processes and makes
+# each shard's batches larger, this keeps batches small (a 64-block chain
+# still spans four segments, now spread over at most four shards) and
+# runs a quarter of the processes on the same CPUs. If 16 processes
+# sharing a host's few CPUs, rather than small batches, held the shards
+# back, this should recover most of the gap. Point numbering as in
+# sharded.yaml.
+experiment: index-scaling-ec2
+mode: live
+seed: 1
+duration_s: 150
+warmup_s: 90
+fleet: { workers: 4096 }
+workload:
+  kind: mutations
+  mutations: { rate_per_worker: 250, blocks_per_worker: 30000, chain_blocks: 64 }
+index: { shards: 4, replicas: 1, segment_len: 16 }
+router: { replicas: 2, policy: cairn }
+sweep:
+  seed: [1, 2, 3]
+  workload.mutations.rate_per_worker: [125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500, 525, 550, 575, 600, 625, 650, 675, 700, 725, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000]
