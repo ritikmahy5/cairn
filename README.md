@@ -107,7 +107,9 @@ links; no number in this README is typed by hand.
 - **When a conversation's reuse is its own, routing by cache pays.** On a
   generated workload built to favour routing by cache (long conversations
   over private contexts, with lengths and timings chosen rather than
-  measured from real traffic), Cairn, the full copy and the oracle reused
+  measured from real traffic), Cairn, the full copy and the oracle (exact
+  knowledge of every cache, ranked by the same score, so not an upper
+  bound) reused
   several times what random routing did, with a lower median simulated
   time to first token, at every fleet size tried, and Cairn again matched
   the full copy. This shows what cache-aware routing can gain when reuse
