@@ -238,7 +238,10 @@ model the cost model was calibrated on, 144 KiB of cache per token) is about
 policies:
 random, least-loaded, an approximate per-router view, a full copy of the index
 on every router, independent cells of workers, Cairn's sharded index, and an
-oracle that knows every cache exactly.
+oracle that knows every cache exactly. The oracle ranks workers with the same
+score as the other index-backed routers, so it is perfect knowledge under the
+same rule, not an upper bound on reuse: on 256 workers it reused less than
+Cairn (the 256-worker rows above).
 
 Smaller fleets (the trace replayed more slowly):
 
