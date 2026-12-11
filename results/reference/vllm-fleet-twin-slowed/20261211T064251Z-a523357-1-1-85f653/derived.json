@@ -1,0 +1,13 @@
+{
+ "check": "ok",
+ "reuse_ceiling": {
+  "ceiling": 0.5005834113483356,
+  "reached": 0.6875523707044575,
+  "share": 0.3441773112078728
+ },
+ "timeout_share": 0.0,
+ "wait_split": {
+  "queueing_ns": 1070247272.5395894,
+  "routing_ns": 8912190.313782992
+ }
+}

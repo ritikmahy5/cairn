@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "window_start_ns": 20000000000,
+  "window_end_ns": 120000000000,
+  "requests": 7410,
+  "all_requests": 8183,
+  "time_unit": "virtual",
+  "percentile_method": "exact nearest rank",
+  "block_size": 16,
+  "reuse_ratio": 0.6105810928013877,
+  "oracle_gap": 0.744079489599818,
+  "false_positive_reuse": 0.0003972246866146353,
+  "false_negative_reuse": 0.2790687232212526,
+  "index_false_negative": 0.03149473255090437,
+  "ttft_ns": {
+    "n": 7410,
+    "mean": 70724547.86761133,
+    "p50": 36165198,
+    "p90": 165074957,
+    "p99": 277633263,
+    "max": 430819409
+  },
+  "queue_ns": {
+    "n": 7410,
+    "mean": 2396626.0551956813,
+    "p50": 2138172,
+    "p90": 4030657,
+    "p99": 6018335,
+    "max": 11410001
+  },
+  "lookup_ns": {
+    "n": 7410,
+    "mean": 2069044.6902834007,
+    "p50": 1828700,
+    "p90": 3644558,
+    "p99": 5479255,
+    "max": 10278554
+  },
+  "segments_per_request": 10.380296896086369,
+  "failed_segments": 0,
+  "dead_worker_chosen": 0,
+  "extra": {
+    "agent_stats": {
+      "Events": 16841,
+      "Mutations": 730149,
+      "Batches": 43553,
+      "Retransmits": 231572,
+      "Replays": 4,
+      "UnknownParent": 0,
+      "UnknownBlock": 0,
+      "InvalidEvents": 0,
+      "ReplayOutOfRange": 0,
+      "BufferOverflow": 0,
+      "StaleAcks": 0,
+      "DigestOffers": 20480,
+      "Snapshots": 2548,
+      "SnapshotKeys": 208344,
+      "EpochBumps": 0,
+      "EventGaps": 0
+    },
+    "event_log_sha256": "3c91fb3ba666d727d72f64ce02d552e10996bb7cdd58101ae5b716b02799369a",
+    "events": 2398399,
+    "faults": {
+      "MessagesDropped": 0,
+      "MessagesDelayed": 328818,
+      "EngineEventsLost": 0,
+      "EngineEventGaps": 0,
+      "WorkerRestarts": 0,
+      "AgentRestarts": 0,
+      "ReplicaRestarts": 0,
+      "CacheClears": 0,
+      "Reshards": 0
+    },
+    "frozen_decisions": 0,
+    "hedges": 5323,
+    "imbalance": {
+      "applied": 1.2906164386135675,
+      "entries": 1.2527997502573893,
+      "lookups": 1.4014430525430481
+    },
+    "labels": {
+      "anti_entropy_interval_s": 30,
+      "faults": [
+        {
+          "at_s": 0,
+          "count": 0,
+          "delay_ms": 5000,
+          "from": "agents",
+          "kind": "link_delay",
+          "node": "",
+          "probability": 0,
+          "shards": 0,
+          "to": "replicas",
+          "until_s": 120,
+          "workers": 0
+        }
+      ],
+      "index_nodes": 16,
+      "index_shards": 8,
+      "parallelism": 4,
+      "policy": "cairn",
+      "replicas": 2,
+      "segment_len": 16,
+      "shards": 8,
+      "system_prompt_zipf": 1,
+      "workers": 256,
+      "workload": "synthetic"
+    },
+    "lookups_sent": 87881,
+    "map_switches": 0,
+    "network": {
+      "Sent": 1516097,
+      "Delivered": 1516097,
+      "Dropped": 0,
+      "Duplicated": 0,
+      "Reordered": 0
+    },
+    "policy": "cairn",
+    "replica_stats": {
+      "Batches": 318692,
+      "Duplicates": 237292,
+      "Applied": 1596558,
+      "EarlyHeld": 4,
+      "EarlyDropped": 0,
+      "ReplayRequests": 4,
+      "StaleEpochBatches": 0,
+      "WrongShardOrEpoch": 0,
+      "InvalidMutations": 0,
+      "Tombstones": 95758,
+      "TombstonesCollected": 95322,
+      "Lookups": 87881,
+      "OutOfOrder": 0,
+      "LookupSegments": 87881,
+      "DigestOffers": 20480,
+      "DigestMatches": 17932,
+      "SnapshotRequests": 2548,
+      "Snapshots": 2548,
+      "SnapshotBuckets": 88082,
+      "BehindForgotten": 0
+    },
+    "retries": 0,
+    "segments_sent": 87881,
+    "shards": [
+      {
+        "Shard": 0,
+        "Replica": 0,
+        "Keys": 50801,
+        "Entries": 82561,
+        "Applied": 106382,
+        "Lookups": 5811
+      },
+      {
+        "Shard": 0,
+        "Replica": 1,
+        "Keys": 50801,
+        "Entries": 82561,
+        "Applied": 106382,
+        "Lookups": 5280
+      },
+      {
+        "Shard": 1,
+        "Replica": 0,
+        "Keys": 61421,
+        "Entries": 99324,
+        "Applied": 128784,
+        "Lookups": 5332
+      },
+      {
+        "Shard": 1,
+        "Replica": 1,
+        "Keys": 61421,
+        "Entries": 99324,
+        "Applied": 128784,
+        "Lookups": 6629
+      },
+      {
+        "Shard": 2,
+        "Replica": 0,
+        "Keys": 42704,
+        "Entries": 70161,
+        "Applied": 86997,
+        "Lookups": 4912
+      },
+      {
+        "Shard": 2,
+        "Replica": 1,
+        "Keys": 42704,
+        "Entries": 70161,
+        "Applied": 86997,
+        "Lookups": 5626
+      },
+      {
+        "Shard": 3,
+        "Replica": 0,
+        "Keys": 43863,
+        "Entries": 73714,
+        "Applied": 92128,
+        "Lookups": 7495
+      },
+      {
+        "Shard": 3,
+        "Replica": 1,
+        "Keys": 43863,
+        "Entries": 73714,
+        "Applied": 92128,
+        "Lookups": 6698
+      },
+      {
+        "Shard": 4,
+        "Replica": 0,
+        "Keys": 51309,
+        "Entries": 82699,
+        "Applied": 104754,
+        "Lookups": 5590
+      },
+      {
+        "Shard": 4,
+        "Replica": 1,
+        "Keys": 51309,
+        "Entries": 82699,
+        "Applied": 104754,
+        "Lookups": 6452
+      },
+      {
+        "Shard": 5,
+        "Replica": 0,
+        "Keys": 45013,
+        "Entries": 70516,
+        "Applied": 85912,
+        "Lookups": 4566
+      },
+      {
+        "Shard": 5,
+        "Replica": 1,
+        "Keys": 45013,
+        "Entries": 70516,
+        "Applied": 85912,
+        "Lookups": 3402
+      },
+      {
+        "Shard": 6,
+        "Replica": 0,
+        "Keys": 57438,
+        "Entries": 93601,
+        "Applied": 117029,
+        "Lookups": 7915
+      },
+      {
+        "Shard": 6,
+        "Replica": 1,
+        "Keys": 57438,
+        "Entries": 93601,
+        "Applied": 117029,
+        "Lookups": 4578
+      },
+      {
+        "Shard": 7,
+        "Replica": 0,
+        "Keys": 37609,
+        "Entries": 61677,
+        "Applied": 76293,
+        "Lookups": 3561
+      },
+      {
+        "Shard": 7,
+        "Replica": 1,
+        "Keys": 37609,
+        "Entries": 61677,
+        "Applied": 76293,
+        "Lookups": 4034
+      }
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"vllm": "0.32.0", "model": "Qwen/Qwen3-0.6B", "engines": 4, "engines_per_gpu": 4, "gpus": "NVIDIA L4, 23034 MiB;", "gpu_memory_utilization": 0.2, "kv_cache_memory_bytes": 2147483648, "cairn_commit": "a523357"}

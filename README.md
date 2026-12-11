@@ -83,7 +83,10 @@ links; no number in this README is typed by hand.
   held the whole index, about 46 GiB at that load. So sharding has not
   yet shown an advantage that one full copy per machine lacks
   ([routing](docs/results.md#does-routing-with-the-index-help),
-  [ingest](docs/results.md#how-much-can-the-index-ingest)).
+  [ingest](docs/results.md#how-much-can-the-index-ingest)). The routing
+  result held when workers were ranked by reuse alone, on both of the
+  Mooncake team's traces
+  ([index designs](docs/results.md#index-designs-with-reuse-alone-in-the-score)).
 - **On agent traffic, routing by cache gains little with the default
   score.** The public Mooncake trace used here is agent traffic: it holds
   the same requests as the Mooncake team's later tool-and-agent trace. In
@@ -104,6 +107,19 @@ links; no number in this README is typed by hand.
   large caches and reuse alone in the score, routing by cache reused about
   twice what random routing did, an upper bound for a real fleet
   ([details](docs/results.md#what-limits-routing-by-cache-on-the-mooncake-traces)).
+- **On four real engines, ranking by reuse alone beat random routing; the
+  simulator got the gain but not the level (exploratory).** Four vLLM
+  engines sharing one GPU, behind Cairn, replayed part of the agent trace.
+  Ranking workers by reuse alone served clearly more of the prompt tokens
+  from cache than random routing, far more than a repeat run varied, while
+  Cairn's default score gained nothing measurable and had the slowest
+  first token. Replayed in the simulator, the same requests showed the gain
+  from reuse-only routing but every level too low: the simulated caches
+  kept less of what could be reused than vLLM's caches of the same size,
+  for reasons not yet found, which bounds how much the simulated results
+  elsewhere might understate reuse. With engines crowding one GPU and one
+  run per policy, this is a first check, not a measurement of a fleet
+  ([details](docs/results.md#a-small-fleet-of-real-engines-exploratory)).
 - **When a conversation's reuse is its own, routing by cache pays.** On a
   generated workload built to favour routing by cache (long conversations
   over private contexts, with lengths and timings chosen rather than
@@ -145,7 +161,8 @@ links; no number in this README is typed by hand.
   the index misses blocks workers already hold, but almost never claims one
   they do not. Retransmission repairs lost batches; anti-entropy is needed
   once an agent is cut off for longer than its replay buffer lasts, and
-  without it the index stays short of entries for good
+  without it the index stays short of entries for good. Ranking workers by
+  reuse alone did not make routing more sensitive to lag
   ([details](docs/results.md#how-stale-may-the-index-be)).
 - **Most failures heal within seconds of the fault healing**; workers that
   crash for good, and re-sharding announced to routers late, take longer

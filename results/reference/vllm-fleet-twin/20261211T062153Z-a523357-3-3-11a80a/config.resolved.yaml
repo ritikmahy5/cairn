@@ -1,0 +1,71 @@
+experiment: vllm-fleet-twin
+mode: des
+seed: 3
+duration_s: 1683.467
+warmup_s: 483.467
+fleet:
+    workers: 4
+    capacity_blocks: 1170
+    max_concurrency: 16
+    cost_model:
+        kind: linear_attn
+        a_ms: 9.7458
+        b_us_per_tok: 14.3757
+        c_ns_per_tok2: 4.093403
+        d_us_per_ctx_tok: 1.826496
+        t_decode_ms: 6.9472
+        provenance: calibrated:20261210T213901Z-vllm-calibration-default-grid
+namespace:
+    model_id: Qwen/Qwen3-0.6B
+    model_revision: main
+    kv_layout: auto
+    block_size: 16
+    lora_id: ""
+    tenant_salt: ""
+workload:
+    kind: mooncake
+    path: traces/vllm-fleet-twin/20261211T055118Z-a523357-cairn-reuse-only.jsonl
+    time_scale: 1
+index:
+    shards: 2
+    replicas: 1
+    segment_len: 16
+    vnodes_per_node: 64
+    batch:
+        max_mutations: 256
+        max_delay_ms: 5
+    replay_buffer_batches: 1024
+    anti_entropy_interval_s: 30
+    retransmit_ms: 50
+    reorder_window: 64
+    replay_retry_ms: 20
+    tombstone_grace_s: 10
+    reshard_grace_s: 30
+router:
+    replicas: 1
+    policy: cairn
+    score:
+        alpha: 1
+        beta: 0
+        epsilon: 0.25
+    lookup:
+        parallelism: 4
+        hedge_after_quantile: 0.95
+        timeout_ms: 50
+    load_sample_ms: 100
+    cells: 4
+membership:
+    lease_ttl_ms: 3000
+    renew_ms: 1000
+    grace_ms: 500
+    max_freeze_ms: 30000
+network:
+    latency:
+        dist: lognormal
+        median_us: 200
+        p99_us: 2000
+    loss: 0
+    duplicate: 0
+    reorder: 0
+faults: []
+sweep: {}
