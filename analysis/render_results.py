@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 from crossover import window_samples
+import fleet
 from runs import (FALLS_BEHIND, GENERATOR_BOUND, KEEPS_UP, OVERLOADED, TIMEOUT_BOUND, applied_per_s,
                   batch_limits, bootstrap_ci, copy_load_state, derived, dispatch_shortfall, load_runs, load_state,
                   lookup_load, only_lost_requests, timeout_share, unrouted_fraction, wait_split)
@@ -770,6 +771,143 @@ def score_rows(results: Path, cairn_sim: str) -> list:
     return lines
 
 
+# Index designs: every policy, the full copy of the index on each router and
+# the approximate per-router view included, at queue weights 1 and 0, on
+# both traces, in one simulated sweep of one build. Settings it shares with
+# the routing-score sweeps above must give identical summaries (the render
+# stops otherwise), so the two tables can be read together.
+DESIGN_BEGIN, DESIGN_END = "<!-- results:index-designs:begin -->", "<!-- results:index-designs:end -->"
+DESIGN_BUILD = "079fa12"
+DESIGN_EXPERIMENTS = ("routing-quality-index-designs", "routing-quality-conversation-trace")
+DESIGN_ORDER = ["random", "approximate", "full_replica", "cairn", "oracle"]
+
+
+def design_rows(results: Path, cairn_sim: str) -> list:
+    runs = [r for e in sorted(set(DESIGN_EXPERIMENTS) | set(SCORE_EXPERIMENTS)) if (results / e).is_dir()
+            for r in load_runs(results / e, False, cairn_sim)[0]]
+    design = [r for r in runs if r["manifest"]["git_commit"][:7] == DESIGN_BUILD]
+    earlier = {(score_setting(r), r["manifest"]["seed"]): r for r in runs
+               if r["manifest"]["git_commit"][:7] in SCORE_BUILDS}
+    cells, same = {}, 0
+    for r in design:
+        key = score_setting(r)
+        if (key, r["manifest"]["seed"]) in earlier:
+            if earlier[(key, r["manifest"]["seed"])]["summary"] != r["summary"]:
+                raise SystemExit(f"render_results: {r['dir'].name} and {earlier[(key, r['manifest']['seed'])]['dir'].name} "
+                                 "ran the same setting and seed but their summaries differ")
+            same += 1
+        cells.setdefault(key, []).append(r)
+    if {k[4] for k in cells} != {0.25}:
+        raise SystemExit(f"render_results: the index-designs page states one load cap, 0.25; runs have {sorted({k[4] for k in cells})}")
+    lines = ["| Trace | Workers | Cache per worker (blocks) | Queue weight | Policy | Reuse ratio "
+             "| Time to first token, median (simulated) | Source |", "|---|---|---|---|---|---|---|---|"]
+    for key in sorted(cells, key=lambda k: (k[0], k[1], k[2], k[3], DESIGN_ORDER.index(k[5]))):
+        rs = sorted(cells[key], key=lambda r: r["manifest"]["seed"])
+        if len(rs) != 3:
+            raise SystemExit(f"render_results: index-designs setting {key} has {len(rs)} seeds, want 3")
+        trace, n, cap, beta, _, policy = key
+        p50 = statistics.median(r["summary"]["ttft_ns"]["p50"] for r in rs)
+        lines.append(f"| {trace} | {n:,} | {cap:,} | {beta:g} | {policy.replace('_', ' ')} | "
+                     f"{spread([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | {ms1(p50)} | {ids_of(rs)} |")
+    return lines + ["", f"{same} of these runs repeat a setting and seed of the routing-score sweeps above, each with "
+                        "an identical summary."]
+
+
+# Staleness under each queue weight: the staleness experiment's injected
+# ingest lag, Cairn's routing at queue weights 1 and 0, in one sweep.
+STALE_SCORE_BEGIN, STALE_SCORE_END = "<!-- results:staleness-score:begin -->", "<!-- results:staleness-score:end -->"
+
+
+def staleness_score_rows(results: Path, cairn_sim: str) -> list:
+    cells = {}
+    for r in load_runs(results / "staleness-score", False, cairn_sim)[0]:
+        text = (r["dir"] / "config.resolved.yaml").read_text()
+        beta = float(re.search(r"^\s+beta: ([^\s,}]+)", text, re.M).group(1))
+        faults = r["summary"]["extra"]["labels"]["faults"]
+        if len(faults) != 1 or faults[0]["kind"] != "link_delay":
+            raise SystemExit(f"render_results: {r['dir'].name} is not one injected ingest lag: {faults}")
+        cells.setdefault((faults[0]["delay_ms"], beta), []).append(r)
+    lines = ["| Ingest lag | Queue weight | Reuse ratio | Index false negatives | Source |", "|---|---|---|---|---|"]
+    for (lag, beta) in sorted(cells, key=lambda k: (k[0], -k[1])):
+        rs = sorted(cells[(lag, beta)], key=lambda r: r["manifest"]["seed"])
+        lag_text = "none" if lag == 0 else f"{lag:,} ms" if lag < 1000 else f"{lag / 1000:g} s"
+        lines.append(f"| {lag_text} | {beta:g} | {spread([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | "
+                     f"{spread([r['summary']['index_false_negative'] for r in rs], '{:.3f}')} | {ids_of(rs)} |")
+    return lines
+
+
+# Real engines: each policy of each fleet replay (fresh vLLM engines behind
+# Cairn, an unscored warm-up, then the measured slice), with the reuse an
+# unlimited cache would have allowed on the engines the router chose
+# (analysis/fleet.py). A replay is used only if it was built from a clean
+# tree, ran to its end with no failed request, and its records give its
+# summary.
+FLEET_BEGIN, FLEET_END = "<!-- results:vllm-fleet:begin -->", "<!-- results:vllm-fleet:end -->"
+TWIN_BEGIN, TWIN_END = "<!-- results:vllm-fleet-twin:begin -->", "<!-- results:vllm-fleet-twin:end -->"
+FLEET_ORDER = ["random", "least-loaded", "full-replica", "cairn-reuse-only", "cairn"]
+
+
+def fleet_rows(results: Path, cairn_sim: str) -> list:
+    lines = ["| Replay | Policy | Requests | Cached share of prompt tokens | Unlimited-cache ceiling | Share of the "
+             "ceiling reached | Time to first token, mean | Time to first token, median | Requests per engine | KV cache "
+             "per engine (tokens) |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for it in sorted(fleet.replays(results, cairn_sim is None, ROOT),
+                     key=lambda x: (x["replay"], FLEET_ORDER.index(x["policy"]))):
+        if it["check"] != "ok":
+            lines.append(f"| `{it['replay']}` | {it['policy']} | set aside: {it['check']} | | | | | | | |")
+            continue
+        s, c = it["summary"], it["ceiling"]
+        per = sorted(s["per_worker"].values(), reverse=True)
+        kv = sorted(set(it["kv_tokens"]))
+        lines.append(f"| `{it['replay']}` | {it['policy']} | {s['requests']:,} ({s['failed']} failed) | "
+                     f"{s['cached_share']:.3f} | {c['ceiling']:.3f} | {c['reached']:.2f} | "
+                     f"{s['ttft_us']['mean'] / 1e3:,.0f} ms | {s['ttft_us']['p50'] / 1e3:,.0f} ms | "
+                     f"{' / '.join(f'{v:,}' for v in per)} | {' / '.join(f'{v:,}' for v in kv)} |")
+    return lines
+
+
+def twin_rows(results: Path, cairn_sim: str) -> list:
+    """The simulator twins of the fleet replays, at their calibrated cost
+    model and with every cost coefficient multiplied by a factor. A slowed
+    run at factor 1 must equal the twin of the same seed exactly."""
+    base = load_runs(results / "vllm-fleet-twin", False, cairn_sim)[0]
+    slowed = load_runs(results / "vllm-fleet-twin-slowed", False, cairn_sim)[0] \
+        if (results / "vllm-fleet-twin-slowed").is_dir() else []
+    calibrated, cells = {}, {}
+    for r in base:
+        key, c = fleet.twin_of(r), fleet.cost(r)
+        if calibrated.setdefault(key, c) != c:
+            raise SystemExit(f"render_results: the twins of {key} disagree on their cost model")
+        cells.setdefault((key, 1), []).append(r)
+    by_seed = {(fleet.twin_of(r), r["manifest"]["seed"]): r for r in base}
+    for r in slowed:
+        key, c = fleet.twin_of(r), fleet.cost(r)
+        ratios = {round(c[f] / calibrated[key][f], 6) for f in fleet.COST_FIELDS}
+        if len(ratios) != 1 or not float(next(iter(ratios))).is_integer():
+            raise SystemExit(f"render_results: {r['dir'].name} does not scale every cost coefficient by one whole factor")
+        k = int(ratios.pop())
+        if k == 1:
+            twin = by_seed[(key, r["manifest"]["seed"])]
+            if twin["summary"] != r["summary"]:
+                raise SystemExit(f"render_results: {r['dir'].name} at factor 1 differs from the twin {twin['dir'].name}")
+            continue
+        cells.setdefault((key, k), []).append(r)
+    lines = ["| Replay | Policy | Cost × | Reuse ratio | Unlimited-cache ceiling | Share of the ceiling reached | "
+             "Time to first token, mean (simulated) | Wait before prefill, mean (simulated) | Source |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for (key, k) in sorted(cells, key=lambda x: (x[0][0], FLEET_ORDER.index(x[0][1]), x[1])):
+        rs = sorted(cells[(key, k)], key=lambda r: r["manifest"]["seed"])
+        if len(rs) != 3:
+            raise SystemExit(f"render_results: twin {key} at factor {k} has {len(rs)} seeds, want 3")
+        ceil = [fleet.twin_ceiling(r, ROOT) for r in rs]
+        lines.append(f"| `{key[0]}` | {key[1]} | {k} | {spread([r['summary']['reuse_ratio'] for r in rs], '{:.3f}')} | "
+                     f"{statistics.median(c['ceiling'] for c in ceil):.3f} | "
+                     f"{statistics.median(c['reached'] for c in ceil):.2f} | "
+                     f"{ms(statistics.median(r['summary']['ttft_ns']['mean'] for r in rs))} | "
+                     f"{ms(statistics.median(r['summary']['queue_ns']['mean'] for r in rs))} | {ids_of(rs)} |")
+    return lines
+
+
 # The rerun of the segment-length-256 point with no mitigation, two builds
 # of the index alternating seed by seed in one launch: the build before the
 # per-key change and the build after it. Each cell is the median over the
@@ -1078,6 +1216,11 @@ def main() -> int:
         if SCORE_BEGIN in text:
             text = fill(text, SCORE_BEGIN, SCORE_END, score_rows(Path(args.results), cairn_sim), "docs/results.md",
                         header=[])
+        for begin, end, rows_of in ((DESIGN_BEGIN, DESIGN_END, design_rows),
+                                    (STALE_SCORE_BEGIN, STALE_SCORE_END, staleness_score_rows),
+                                    (FLEET_BEGIN, FLEET_END, fleet_rows), (TWIN_BEGIN, TWIN_END, twin_rows)):
+            if begin in text:
+                text = fill(text, begin, end, rows_of(Path(args.results), cairn_sim), "docs/results.md", header=[])
         for experiment in sorted({e for e, _ in rows}):
             b, e = f"<!-- results:{experiment}:begin -->", f"<!-- results:{experiment}:end -->"
             if b in text:
