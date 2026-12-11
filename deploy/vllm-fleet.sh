@@ -7,7 +7,7 @@
 # Per policy the whole stack starts fresh, so every replay begins with
 # empty caches: etcd, the index (two shards, or none for full_replica,
 # whose router holds the whole index), one router, ENGINES vLLM engines
-# (one per GPU, each with its KV-event stream) and one cairn-agent per
+# (one per GPU by default, each with its KV-event stream) and one cairn-agent per
 # engine. Then the slice is replayed and everything is stopped.
 #
 # Run from a checkout with linux binaries in bin/ (make build):
@@ -25,6 +25,16 @@
 # GPU_UTIL is vLLM's --gpu-memory-utilization (default 0.9), which sets
 # how much of each GPU the KV cache gets; MAX_MODEL_LEN (default 40960)
 # its context limit. Caches go under CACHE, default ./.cache.
+#
+# ENGINES_PER_GPU (default 1) puts that many engines on each GPU, engine i
+# on GPU i / ENGINES_PER_GPU. Engines sharing a GPU need KV_CACHE_BYTES,
+# vLLM's --kv-cache-memory-bytes, which fixes each engine's KV cache
+# instead of deriving it from GPU_UTIL. vLLM still checks at start that the
+# GPU's free memory is at least GPU_UTIL of its total, so GPU_UTIL must then
+# leave room for the engines already running (0.2 for four on one GPU, say),
+# and engines sharing a GPU start one after another. The KV cache size each
+# engine logs is written to kv-cache.txt; with KV_CACHE_BYTES set, every
+# engine must log one, and the same one.
 #
 # WARMUP_START (whole seconds, e.g. 720s, before START) first replays the
 # trace from there up to START through the same stack, so that requests in
@@ -53,6 +63,13 @@ ENGINES=${ENGINES:-4}
 POLICIES=${POLICIES:-random least-loaded full-replica cairn}
 START=${START:-0s} TIME_SCALE=${TIME_SCALE:-1} MAX_OUTPUT=${MAX_OUTPUT:-0}
 GPU_UTIL=${GPU_UTIL:-0.9} MAX_MODEL_LEN=${MAX_MODEL_LEN:-40960}
+ENGINES_PER_GPU=${ENGINES_PER_GPU:-1} KV_CACHE_BYTES=${KV_CACHE_BYTES:-}
+[[ $ENGINES_PER_GPU =~ ^[1-9][0-9]*$ ]] || { echo "ENGINES_PER_GPU must be a positive whole number; got $ENGINES_PER_GPU" >&2; exit 1; }
+[ -z "$KV_CACHE_BYTES" ] || [[ $KV_CACHE_BYTES =~ ^[1-9][0-9]*$ ]] || { echo "KV_CACHE_BYTES must be a whole number of bytes; got $KV_CACHE_BYTES" >&2; exit 1; }
+if [ "$ENGINES_PER_GPU" -gt 1 ] && [ -z "$KV_CACHE_BYTES" ]; then
+	echo "ENGINES_PER_GPU=$ENGINES_PER_GPU needs KV_CACHE_BYTES: each engine would otherwise size its KV cache from GPU_UTIL of the whole GPU" >&2
+	exit 1
+fi
 WARMUP_START=${WARMUP_START:-} WARMUP_SCALE=${WARMUP_SCALE:-1} WARMUP_MAX_OUTPUT=${WARMUP_MAX_OUTPUT:-1}
 WARMUP_MAX_P50_MS=${WARMUP_MAX_P50_MS:-2000}
 warmup_duration=
@@ -72,7 +89,8 @@ for p in $POLICIES; do
 	[ -f "bench/configs/vllm-fleet/$p.yaml" ] || { echo "no config bench/configs/vllm-fleet/$p.yaml" >&2; exit 1; }
 done
 gpus=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)
-[ "$(wc -l <<<"$gpus")" -ge "$ENGINES" ] || { echo "$ENGINES engines need as many GPUs; found: $gpus" >&2; exit 1; }
+need=$(((ENGINES + ENGINES_PER_GPU - 1) / ENGINES_PER_GPU))
+[ "$(wc -l <<<"$gpus")" -ge "$need" ] || { echo "$ENGINES engines, $ENGINES_PER_GPU per GPU, need $need GPUs; found: $gpus" >&2; exit 1; }
 commit=${COMMIT:-$(go version -m "$B/cairnctl" 2>/dev/null | awk '$2 == "vcs.revision" {print substr($3, 1, 7)}' || true)}
 out=results/vllm-fleet/$(date -u +%Y%m%dT%H%M%SZ)-${commit:-unknown}
 mkdir -p "$out"
@@ -87,7 +105,7 @@ export no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
 mkdir -p "$CACHE"
 
 version=$("$PY" -c 'import vllm; print(vllm.__version__)')
-echo "vLLM $version, model $MODEL, $ENGINES engines, cairn ${commit:-unknown}"
+echo "vLLM $version, model $MODEL, $ENGINES engines, $ENGINES_PER_GPU per GPU, cairn ${commit:-unknown}"
 echo "$gpus"
 [ "$version" = 0.32.0 ] || echo "warning: the agent's adapter targets vLLM 0.32.0; this is $version" >&2
 
@@ -151,19 +169,33 @@ run_policy() { # POLICY
 	bg "$dir" router.log "$B/cairn-router" -etcd 127.0.0.1:2379 -config "$cfg" -node router-1 -listen 127.0.0.1:7100 \
 		-advertise 127.0.0.1:7100 -metrics 127.0.0.1:9150
 	for ((i = 0; i < ENGINES; i++)); do
-		bg "$dir" "vllm-$((i + 1)).log" env CUDA_VISIBLE_DEVICES=$i "$VENV/bin/vllm" serve "$MODEL" --port $((8000 + i)) \
-			--block-size 16 --gpu-memory-utilization "$GPU_UTIL" --max-model-len "$MAX_MODEL_LEN" \
-			--enable-prompt-tokens-details --kv-events-config \
+		bg "$dir" "vllm-$((i + 1)).log" env CUDA_VISIBLE_DEVICES=$((i / ENGINES_PER_GPU)) "$VENV/bin/vllm" serve "$MODEL" \
+			--port $((8000 + i)) --block-size 16 --gpu-memory-utilization "$GPU_UTIL" --max-model-len "$MAX_MODEL_LEN" \
+			${KV_CACHE_BYTES:+--kv-cache-memory-bytes "$KV_CACHE_BYTES"} --enable-prompt-tokens-details --kv-events-config \
 			"{\"enable_kv_cache_events\": true, \"publisher\": \"zmq\", \"endpoint\": \"tcp://*:$((5600 + i))\", \"replay_endpoint\": \"tcp://*:$((5700 + i))\"}"
+		# Each engine checks the GPU's free memory as it starts, so one that
+		# shares its GPU waits until the engine before it is up.
+		if [ "$ENGINES_PER_GPU" -gt 1 ]; then
+			wait_for "vllm serve $((i + 1)) on GPU $((i / ENGINES_PER_GPU))" 900 curl -sf "http://127.0.0.1:$((8000 + i))/health" || return 1
+		fi
 	done
+	: >"$dir/kv-cache.txt"
 	for ((i = 0; i < ENGINES; i++)); do
-		wait_for "vllm serve on GPU $i" 900 curl -sf "http://127.0.0.1:$((8000 + i))/health" || return 1
+		wait_for "vllm serve $((i + 1)) on GPU $((i / ENGINES_PER_GPU))" 900 curl -sf "http://127.0.0.1:$((8000 + i))/health" || return 1
+		echo "$((i + 1)) $(grep -o 'KV cache size: [0-9,]* tokens' "$dir/vllm-$((i + 1)).log" | head -1 | tr -cd '0-9')" >>"$dir/kv-cache.txt"
 		# Workers are numbered from 1; engine i serves worker i + 1.
 		bg "$dir" "agent-$((i + 1)).log" "$B/cairn-agent" -config "$cfg" -worker $((i + 1)) -etcd 127.0.0.1:2379 \
 			-vllm-events "tcp://127.0.0.1:$((5600 + i))" -vllm-replay "tcp://127.0.0.1:$((5700 + i))" \
 			-vllm-metrics "http://127.0.0.1:$((8000 + i))/metrics"
 		engines+=${engines:+,}$((i + 1))=http://127.0.0.1:$((8000 + i))
 	done
+	if [ -n "$KV_CACHE_BYTES" ] && { awk 'NF < 2' "$dir/kv-cache.txt" | grep -q . ||
+		[ "$(awk '{print $2}' "$dir/kv-cache.txt" | sort -u | wc -l)" -ne 1 ]; }; then
+		echo "with KV_CACHE_BYTES=$KV_CACHE_BYTES every engine should log vLLM's 'KV cache size: N tokens' line" \
+			"with the same N; engine and tokens:" >&2
+		cat "$dir/kv-cache.txt" >&2
+		return 1
+	fi
 	wait_for "every component healthy" 120 "$B/cairnctl" status -etcd 127.0.0.1:2379 -routers 1 || {
 		"$B/cairnctl" status -etcd 127.0.0.1:2379 -routers 1 >"$dir/status-before.txt" 2>&1 || true
 		return 1
@@ -175,7 +207,7 @@ run_policy() { # POLICY
 		"$B/cairnctl" replay -config "$cfg" -router 127.0.0.1:7100 -trace "$TRACE" -start "$WARMUP_START" \
 			-duration "$warmup_duration" -time-scale "$WARMUP_SCALE" -model "$MODEL" -vocab "$VOCAB" \
 			-max-model-len "$MAX_MODEL_LEN" -max-output "$WARMUP_MAX_OUTPUT" -engines "$engines" -out "$dir/warmup" \
-			-notes "warm-up, not scored; vllm $version; $ENGINES engines on $(head -1 <<<"$gpus"); policy $policy" || return 1
+			-notes "warm-up, not scored; vllm $version; $ENGINES engines, $ENGINES_PER_GPU per GPU, on $(head -1 <<<"$gpus")${KV_CACHE_BYTES:+; kv-cache-memory-bytes $KV_CACHE_BYTES}; policy $policy" || return 1
 		local p50
 		p50=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["ttft_us"]["p50"] / 1000)' \
 			"$dir/warmup/summary.json") || return 1
@@ -191,7 +223,7 @@ run_policy() { # POLICY
 	"$B/cairnctl" replay -config "$cfg" -router 127.0.0.1:7100 -trace "$TRACE" -start "$START" -duration "$DURATION" \
 		-time-scale "$TIME_SCALE" -model "$MODEL" -vocab "$VOCAB" -max-model-len "$MAX_MODEL_LEN" -max-output "$MAX_OUTPUT" \
 		-engines "$engines" -out "$dir/replay" \
-		-notes "vllm $version; $ENGINES engines on $(head -1 <<<"$gpus"); gpu-memory-utilization $GPU_UTIL; policy $policy" || rc=$?
+		-notes "vllm $version; $ENGINES engines, $ENGINES_PER_GPU per GPU, on $(head -1 <<<"$gpus")${KV_CACHE_BYTES:+; kv-cache-memory-bytes $KV_CACHE_BYTES}; gpu-memory-utilization $GPU_UTIL; policy $policy" || rc=$?
 	"$B/cairnctl" status -etcd 127.0.0.1:2379 -routers 1 >"$dir/status-after.txt" 2>&1 || true
 	for ((i = 0; i < ENGINES; i++)); do curl -sf "http://127.0.0.1:$((8000 + i))/metrics" >"$dir/vllm-$((i + 1))-metrics.txt" || true; done
 	return "$rc"
@@ -206,7 +238,8 @@ for policy in $POLICIES; do
 	# A warm-up that fell behind would fall behind for every policy.
 	[ "$rc" != 3 ] || break
 done
-printf '{"vllm": "%s", "model": "%s", "engines": %s, "gpus": "%s", "gpu_memory_utilization": %s, "cairn_commit": "%s"}\n' \
-	"$version" "$MODEL" "$ENGINES" "$(tr '\n' ';' <<<"$gpus")" "$GPU_UTIL" "${commit:-unknown}" >"$out/host.json"
+printf '{"vllm": "%s", "model": "%s", "engines": %s, "engines_per_gpu": %s, "gpus": "%s", "gpu_memory_utilization": %s, "kv_cache_memory_bytes": %s, "cairn_commit": "%s"}\n' \
+	"$version" "$MODEL" "$ENGINES" "$ENGINES_PER_GPU" "$(tr '\n' ';' <<<"$gpus")" "$GPU_UTIL" "${KV_CACHE_BYTES:-null}" \
+	"${commit:-unknown}" >"$out/host.json"
 echo "results in $out"
 exit "$status"
